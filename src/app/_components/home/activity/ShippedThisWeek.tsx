@@ -82,7 +82,7 @@ export function ShippedThisWeek({ selectedPersonId = null, personHref }: Shipped
   const pager = useWeekPager();
   const [showAll, setShowAll] = useState(false);
 
-  const { data, isLoading } = api.workspace.getWeekShipped.useQuery(
+  const { data, isLoading, isError, refetch } = api.workspace.getWeekShipped.useQuery(
     { workspaceId: workspaceId ?? '', ...pager.weekInput },
     { enabled: !!workspaceId },
   );
@@ -154,7 +154,15 @@ export function ShippedThisWeek({ selectedPersonId = null, personHref }: Shipped
         </div>
       </div>
 
-      {isLoading || !data ? (
+      {isError ? (
+        // A failed read must not look like loading forever.
+        <p className="wsa-feed__empty" role="alert">
+          Couldn&apos;t load what shipped.{' '}
+          <button type="button" className="wsa-feed__footer-btn" onClick={() => void refetch()}>
+            Try again
+          </button>
+        </p>
+      ) : isLoading || !data ? (
         <Skeleton height={140} />
       ) : (
         <>

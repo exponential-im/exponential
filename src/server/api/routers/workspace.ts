@@ -2255,18 +2255,8 @@ export const workspaceRouter = createTRPCRouter({
   // count for the last week, agents rolled up under their owner.
   getActivityPeople: protectedProcedure
     .input(z.object({ workspaceId: z.string() }))
+    .use(requireWorkspaceMembership("view"))
     .query(async ({ ctx, input }) => {
-      const membership = await getWorkspaceMembership(
-        ctx.db,
-        ctx.session.user.id,
-        input.workspaceId,
-      );
-      if (!membership) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "You are not a member of this workspace",
-        });
-      }
       const people = await getActivityPeople(ctx.db, {
         workspaceId: input.workspaceId,
       });
@@ -2284,18 +2274,8 @@ export const workspaceRouter = createTRPCRouter({
         isoWeek: z.number().int().min(1).max(53).optional(),
       }),
     )
+    .use(requireWorkspaceMembership("view"))
     .query(async ({ ctx, input }) => {
-      const membership = await getWorkspaceMembership(
-        ctx.db,
-        ctx.session.user.id,
-        input.workspaceId,
-      );
-      if (!membership) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "You are not a member of this workspace",
-        });
-      }
       return getWeekShipped(ctx.db, {
         workspaceId: input.workspaceId,
         isoYear: input.isoYear,
