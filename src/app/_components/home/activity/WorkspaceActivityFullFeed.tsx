@@ -8,11 +8,7 @@ import { useWorkspace } from '~/providers/WorkspaceProvider';
 import { api } from '~/trpc/react';
 import { ActivityRow, type FeedRowEvent } from './activityRow';
 import { SourceSwitcher } from './SourceSwitcher';
-import {
-  ActorSwitcher,
-  parseActivityActor,
-  type ActivityActor,
-} from './ActorSwitcher';
+import { PeopleFilter } from './PeopleFilter';
 
 import './activity-home.css';
 import { Panel } from "~/app/_components/ui";
@@ -36,7 +32,9 @@ export function WorkspaceActivityFullFeed() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const source = searchParams.get('source') ?? 'all';
-  const actor = parseActivityActor(searchParams.get('who'));
+  // `?who=` is a person or agent id; the older `?who=mine` still works.
+  const who = searchParams.get('who');
+  const splitAgents = searchParams.get('agents') === 'split';
 
   const [cursor, setCursor] = useState<string | null>(null);
   const [accumulated, setAccumulated] = useState<FeedRowEvent[]>([]);
@@ -46,7 +44,13 @@ export function WorkspaceActivityFullFeed() {
   useEffect(() => {
     setCursor(null);
     setAccumulated([]);
-  }, [source, actor]);
+  }, [source, who, splitAgents]);
+
+  const { data: people } = api.workspace.getActivityPeople.useQuery(
+    { workspaceId: workspaceId ?? '' },
+    { enabled: !!workspaceId },
+  );
+  const actorId = who === 'mine' ? (people?.viewerId ?? null) : who;
 
   const { data, isLoading } = api.workspace.getActivityFeed.useQuery(
     {
@@ -54,9 +58,11 @@ export function WorkspaceActivityFullFeed() {
       cursor: cursor ?? undefined,
       limit: PAGE_SIZE,
       source,
-      mine: actor === 'mine',
+      actorId: actorId ?? undefined,
+      splitAgents,
     },
-    { enabled: !!workspaceId },
+    // `?who=mine` needs the viewer's id from the people query first.
+    { enabled: !!workspaceId && (who !== 'mine' || !!people) },
   );
 
   const { data: sources } = api.workspace.getActivitySources.useQuery(
@@ -73,7 +79,26 @@ export function WorkspaceActivityFullFeed() {
     router.replace(qs ? `${pathname}?${qs}` : pathname);
   }
   const setSource = (next: string) => setParam('source', next, 'all');
-  const setActor = (next: ActivityActor) => setParam('who', next, 'everyone');
+  const setActor = (next: string | null) => setParam('who', next ?? '', '');
+  const setSplitAgents = (split: boolean) => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (split) params.set('agents', 'split');
+    else params.delete('agents');
+    // An agent's own chip goes away when agents fold back under their owner.
+    const selectedAgent = people?.people.some((person) =>
+      person.agents.some((agent) => agent.id === actorId),
+    );
+    if (!split && selectedAgent) params.delete('who');
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname);
+  };
+
+  const selected = actorId
+    ? (people?.people
+        .flatMap((person) => [person, ...person.agents])
+        .find((entry) => entry.id === actorId) ?? null)
+    : null;
+  const selectedName = selected?.name?.trim().split(/\s+/)[0] ?? null;
 
   if (workspaceLoading || !workspace) {
     return (
@@ -115,8 +140,8 @@ export function WorkspaceActivityFullFeed() {
             Activity
           </Title>
           <Text size="sm" className="text-text-secondary" mt={6}>
-            Every event in this workspace, newest first. Click an event for more
-            once entity links land.
+            What the team has been doing, newest first. Pick a teammate to see
+            only their work.
           </Text>
         </div>
 
@@ -124,7 +149,13 @@ export function WorkspaceActivityFullFeed() {
           <div className="wsa-card__head">
             <h2 className="wsa-card__title">
               <IconClipboardList size={14} stroke={1.8} />
-              {actor === 'mine' ? 'Your activity' : 'All workspace activity'}
+              {!actorId
+                ? 'All workspace activity'
+                : actorId === people?.viewerId
+                  ? 'Your activity'
+                  : selectedName
+                    ? `${selectedName}\u2019s activity`
+                    : 'Activity'}
               {data ? (
                 <span className="wsa-card__count">
                   {display.length}
@@ -132,8 +163,18 @@ export function WorkspaceActivityFullFeed() {
                 </span>
               ) : null}
             </h2>
-            <ActorSwitcher value={actor} onChange={setActor} />
           </div>
+
+          {people ? (
+            <PeopleFilter
+              people={people.people}
+              value={actorId}
+              onChange={setActor}
+              splitAgents={splitAgents}
+              onSplitAgentsChange={setSplitAgents}
+              windowDays={people.windowDays}
+            />
+          ) : null}
 
           <SourceSwitcher
             value={source}
@@ -163,10 +204,12 @@ export function WorkspaceActivityFullFeed() {
                 </div>
               ))}
             </Stack>
-          ) : isEmpty && actor === 'mine' ? (
+          ) : isEmpty && actorId ? (
             <p className="wsa-feed__empty">
-              Nothing from you yet{source === 'all' ? '' : ' in this source'}.
-              What you create, update, complete, or comment on shows up here.
+              Nothing from{' '}
+              {actorId === people?.viewerId ? 'you' : (selectedName ?? 'them')}{' '}
+              yet{source === 'all' ? '' : ' in this source'}. Anything created,
+              updated, completed, or commented on shows up here.
             </p>
           ) : isEmpty ? (
             <p className="wsa-feed__empty">
@@ -182,6 +225,7 @@ export function WorkspaceActivityFullFeed() {
                   key={event.id}
                   event={event}
                   workspaceSlug={workspaceSlug ?? undefined}
+                  groupAgents={!splitAgents}
                 />
               ))}
 

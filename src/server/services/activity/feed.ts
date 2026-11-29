@@ -11,6 +11,13 @@ import {
 } from "./deriveActivitySource";
 import { buildKnowledgePageAccessWhere } from "~/server/services/access/resolvers/knowledgePageResolver";
 import { PAGE_ENTITY_TYPE } from "./pageActivity";
+import {
+  buildActorWhere,
+  resolveAgentOwners,
+  resolveGithubPeople,
+  type ActorVia,
+  type PersonRef,
+} from "./feedIdentity";
 
 /**
  * Channel-summary detail (ADR-0023) attached to `channel_summary` rows so the
@@ -87,6 +94,15 @@ export interface ActivityFeedEvent {
     /** True when the actor is an External agent's shadow user (ADR-0049). */
     isAgent: boolean;
   } | null;
+  /**
+   * The human behind the event: the actor themselves, the owner of the agent
+   * that acted, or the member who holds the GitHub login on a row the webhook
+   * could not pair with a user. `null` when nobody is known (channel rows, a
+   * deleted actor, an outside contributor).
+   */
+  person: PersonRef | null;
+  /** Set when `person` acted through an agent or is known only by GitHub login. */
+  via: ActorVia | null;
   /**
    * Originating workspace. Only populated by the aggregated cross-workspace
    * reader (`getAggregatedActivityFeed`); the single-workspace reader leaves
@@ -263,7 +279,7 @@ function deriveDrawerParam(row: FeedRow): string | null {
  * Notion ticket-sync runs are operational noise at feed altitude — the synced
  * tickets themselves already surface as regular ticket events.
  */
-const HIDDEN_ENTITY_TYPES = ["ticket_sync_run"] as const;
+export const HIDDEN_ENTITY_TYPES = ["ticket_sync_run"] as const;
 
 /**
  * Translate a `source` filter into a Prisma `where` fragment. `undefined`/`all`
@@ -316,6 +332,8 @@ interface FeedRow {
 async function toFeedEvents(
   db: PrismaClient,
   rows: FeedRow[],
+  /** Set by the single-workspace reader: GitHub logins resolve per workspace. */
+  workspaceId?: string,
 ): Promise<ActivityFeedEvent[]> {
   const projectIds = new Set<string>();
   for (const row of rows) {
@@ -334,8 +352,41 @@ async function toFeedEvents(
       : [];
   const projectById = new Map(projects.map((p) => [p.id, p]));
 
+  // Who is behind each row (see feedIdentity.ts). Both lookups are skipped
+  // when the page has no agent actor / no unattributed GitHub row.
+  const agentOwners = await resolveAgentOwners(db, [
+    ...new Set(rows.flatMap((row) => (row.user?.isAgent ? [row.user.id] : []))),
+  ]);
+  const needsGithubPeople =
+    workspaceId !== undefined &&
+    rows.some(
+      (row) =>
+        row.user === null && row.entityType.startsWith(GITHUB_ENTITY_PREFIX),
+    );
+  const githubPeople = needsGithubPeople
+    ? await resolveGithubPeople(db, workspaceId)
+    : new Map<string, PersonRef>();
+
   return rows.map((row) => {
     const source = deriveActivitySource(row);
+    let person: PersonRef | null = null;
+    let via: ActorVia | null = null;
+    if (row.user) {
+      const owned = row.user.isAgent ? agentOwners.get(row.user.id) : undefined;
+      if (owned) {
+        person = owned.owner;
+        via = { kind: "agent", name: owned.agentName };
+      } else if (!row.user.isAgent) {
+        person = { id: row.user.id, name: row.user.name, image: row.user.image };
+      }
+    } else if (source === GITHUB_SOURCE) {
+      const login = readMetaString(row.metadata, "author");
+      const holder = login ? githubPeople.get(login.toLowerCase()) : undefined;
+      if (login && holder) {
+        person = holder;
+        via = { kind: "github", login };
+      }
+    }
     let channel: ChannelSummaryRef | null = null;
     if (row.entityType === "channel_summary") {
       const projectId = readMetaString(row.metadata, "projectId");
@@ -358,6 +409,8 @@ async function toFeedEvents(
       hint: resolveFeedHint(row.entityType, row.action),
       entityRef: describeEntityRef(row.entityId, row.metadata),
       actor: row.user,
+      person,
+      via,
       workspace: row.workspace ?? null,
       source,
       channel,
@@ -466,6 +519,10 @@ async function readFeedPage(
     limit?: number;
     source?: string;
     actorUserId?: string;
+    /** A ready-made "events by this person" clause; see `buildActorWhere`. */
+    actorWhere?: Prisma.WorkspaceActivityEventWhereInput;
+    /** Resolve GitHub logins against this workspace's members. */
+    identityWorkspaceId?: string;
     window?: { from: Date; to: Date };
   },
 ): Promise<ActivityFeedPage> {
@@ -488,20 +545,20 @@ async function readFeedPage(
         ? { createdAt: { gte: args.window.from, lte: args.window.to } }
         : {}),
       ...olderThan(cursor),
-      // `AND` so it composes with the `NOT` the source filter may carry.
-      ...(inaccessible.size > 0
-        ? {
-            AND: [
-              {
-                NOT: {
-                  entityType: PAGE_ENTITY_TYPE,
-                  entityId: { in: [...inaccessible] },
-                },
-              },
-            ],
-          }
-        : {}),
     };
+    // `AND` so these compose with the `NOT` the source filter may carry and
+    // the `OR` the cursor clause already uses.
+    const and: Prisma.WorkspaceActivityEventWhereInput[] = [];
+    if (args.actorWhere) and.push(args.actorWhere);
+    if (inaccessible.size > 0) {
+      and.push({
+        NOT: {
+          entityType: PAGE_ENTITY_TYPE,
+          entityId: { in: [...inaccessible] },
+        },
+      });
+    }
+    if (and.length > 0) where.AND = and;
 
     // Fetch one extra row so we can decide whether nextCursor should be set
     // without a second COUNT query.
@@ -539,7 +596,10 @@ async function readFeedPage(
       page,
     );
     if (visible.length > 0 || !hasMore) {
-      return { events: await toFeedEvents(db, visible), nextCursor };
+      return {
+        events: await toFeedEvents(db, visible, args.identityWorkspaceId),
+        nextCursor,
+      };
     }
     // Every row on this page was a page the viewer cannot open. Keep going
     // from where this fetch ended, skipping those pages' other rows.
@@ -579,8 +639,23 @@ export async function getActivityFeed(
     source?: string;
     /** Only events this user performed (the "Mine" filter). */
     actorUserId?: string;
+    /**
+     * Only events by this person, rolled up: their own, their agents', and
+     * GitHub rows under their login. An agent's shadow user id selects that
+     * agent alone. Wins over `actorUserId`.
+     */
+    actorId?: string;
+    /** With `actorId`: leave the person's agents out (they are shown apart). */
+    splitAgents?: boolean;
   },
 ): Promise<ActivityFeedPage> {
+  const actorWhere = args.actorId
+    ? await buildActorWhere(db, {
+        workspaceId: args.workspaceId,
+        actorId: args.actorId,
+        splitAgents: args.splitAgents,
+      })
+    : undefined;
   return readFeedPage(db, {
     scope: { workspaceId: args.workspaceId },
     withWorkspace: false,
@@ -588,7 +663,9 @@ export async function getActivityFeed(
     cursor: args.cursor,
     limit: args.limit,
     source: args.source,
-    actorUserId: args.actorUserId,
+    actorUserId: actorWhere ? undefined : args.actorUserId,
+    actorWhere,
+    identityWorkspaceId: args.workspaceId,
   });
 }
 

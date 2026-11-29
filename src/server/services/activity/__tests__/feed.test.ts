@@ -35,6 +35,12 @@ describe("getActivityFeed — channel summaries + source filter", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    // Identity lookups (feedIdentity.ts): nobody owns or claims anything here.
+    db.externalAgent.findMany.mockResolvedValue([] as never);
+    db.workspaceUser.findMany.mockResolvedValue([] as never);
+    db.integration.findMany.mockResolvedValue([] as never);
+    db.integrationUserMapping.findMany.mockResolvedValue([] as never);
+    db.user.findMany.mockResolvedValue([] as never);
   });
 
   it("maps a channel_summary row to a channel ref with the routed project", async () => {
@@ -311,6 +317,12 @@ describe("agent-run rows", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    // Identity lookups (feedIdentity.ts): nobody owns or claims anything here.
+    db.externalAgent.findMany.mockResolvedValue([] as never);
+    db.workspaceUser.findMany.mockResolvedValue([] as never);
+    db.integration.findMany.mockResolvedValue([] as never);
+    db.integrationUserMapping.findMany.mockResolvedValue([] as never);
+    db.user.findMany.mockResolvedValue([] as never);
   });
 
   function agentRunRow(overrides: Record<string, unknown> = {}) {
@@ -615,5 +627,168 @@ describe("time window", () => {
     // the cursor. The cursor clause lives under `OR`, not `createdAt`.
     expect(where.createdAt).toEqual({ gte: from, lte: to });
     expect(where.OR).toHaveLength(2);
+  });
+});
+
+describe("getActivityFeed — the person behind an event", () => {
+  let db: DeepMockProxy<PrismaClient>;
+
+  beforeEach(() => {
+    db = mockDeep<PrismaClient>();
+    mockReset(db);
+    db.externalAgent.findMany.mockResolvedValue([] as never);
+    db.workspaceUser.findMany.mockResolvedValue([] as never);
+    db.integration.findMany.mockResolvedValue([] as never);
+    db.integrationUserMapping.findMany.mockResolvedValue([] as never);
+    db.user.findMany.mockResolvedValue([] as never);
+  });
+
+  const JAMES = { id: "user-james", name: "James Farrell", image: "james.png" };
+
+  function row(overrides: Record<string, unknown>) {
+    return {
+      id: "evt-1",
+      createdAt: new Date("2026-06-17T00:00:00.000Z"),
+      entityType: "ticket",
+      entityId: "ticket-1",
+      action: "commented",
+      metadata: null,
+      user: null,
+      ...overrides,
+    };
+  }
+
+  it("puts an agent's event under the agent's owner", async () => {
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ user: { id: "shadow-1", name: "James (desktop)", image: null, isAgent: true } }),
+    ] as never);
+    db.externalAgent.findMany.mockResolvedValue([
+      { name: "James (desktop)", shadowUserId: "shadow-1", owner: JAMES },
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]!.actor?.id).toBe("shadow-1");
+    expect(events[0]!.person).toEqual(JAMES);
+    expect(events[0]!.via).toEqual({ kind: "agent", name: "James (desktop)" });
+  });
+
+  it("a person's own event is theirs, with no via", async () => {
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ user: { ...JAMES, isAgent: false } }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]!.person).toEqual(JAMES);
+    expect(events[0]!.via).toBeNull();
+    expect(db.externalAgent.findMany).not.toHaveBeenCalled();
+  });
+
+  it("puts a GitHub row with no user under the member who claimed the login", async () => {
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({
+        entityType: "github_push",
+        entityId: "push-1",
+        action: "pushed",
+        metadata: { author: "Positonic", repoFullName: "acme/app" },
+      }),
+    ] as never);
+    db.workspaceUser.findMany.mockResolvedValue([{ user: JAMES }] as never);
+    db.user.findMany.mockResolvedValue([
+      { id: JAMES.id, githubLogin: "positonic" },
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]!.actor).toBeNull();
+    expect(events[0]!.person).toEqual(JAMES);
+    expect(events[0]!.via).toEqual({ kind: "github", login: "Positonic" });
+  });
+
+  it("leaves a GitHub login nobody here holds without a person", async () => {
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({
+        entityType: "github_push",
+        entityId: "push-1",
+        action: "pushed",
+        metadata: { author: "dependabot[bot]", repoFullName: "acme/app" },
+      }),
+    ] as never);
+    db.workspaceUser.findMany.mockResolvedValue([{ user: JAMES }] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]!.person).toBeNull();
+    expect(events[0]!.via).toBeNull();
+  });
+});
+
+describe("getActivityFeed — the person filter (actorId)", () => {
+  let db: DeepMockProxy<PrismaClient>;
+
+  beforeEach(() => {
+    db = mockDeep<PrismaClient>();
+    mockReset(db);
+    db.workspaceActivityEvent.findMany.mockResolvedValue([] as never);
+    db.externalAgent.findMany.mockResolvedValue([] as never);
+    db.integration.findMany.mockResolvedValue([] as never);
+    db.integrationUserMapping.findMany.mockResolvedValue([] as never);
+    db.user.findMany.mockResolvedValue([] as never);
+  });
+
+  function actorClause() {
+    const call = db.workspaceActivityEvent.findMany.mock.calls[0]![0]!;
+    expect(call.where).not.toHaveProperty("userId");
+    return (call.where!.AND as Array<{ OR: unknown[] }>)[0]!.OR;
+  }
+
+  it("covers the person, their agents and GitHub rows under their login", async () => {
+    db.externalAgent.findMany.mockResolvedValue([
+      { shadowUserId: "shadow-1" },
+      { shadowUserId: "shadow-2" },
+    ] as never);
+    db.user.findMany.mockResolvedValue([
+      { id: "user-james", githubLogin: "Positonic" },
+    ] as never);
+
+    await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID, actorId: "user-james" });
+
+    expect(actorClause()).toEqual([
+      { userId: { in: ["user-james", "shadow-1", "shadow-2"] } },
+      {
+        userId: null,
+        entityType: { startsWith: "github" },
+        OR: [
+          { metadata: { path: ["author"], equals: "Positonic" } },
+          { metadata: { path: ["author"], equals: "positonic" } },
+        ],
+      },
+    ]);
+  });
+
+  it("leaves the agents out when they are shown separately", async () => {
+    await getActivityFeed(db, {
+      viewerId: VIEWER_ID,
+      workspaceId: WORKSPACE_ID,
+      actorId: "user-james",
+      splitAgents: true,
+    });
+
+    expect(db.externalAgent.findMany).not.toHaveBeenCalled();
+    expect(actorClause()).toEqual([{ userId: { in: ["user-james"] } }]);
+  });
+
+  it("keeps the cursor's OR alongside the person clause", async () => {
+    const cursor = Buffer.from(
+      JSON.stringify({ createdAt: "2026-06-17T00:00:00.000Z", id: "evt-9" }),
+      "utf8",
+    ).toString("base64url");
+
+    await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID, actorId: "user-james", cursor });
+
+    const call = db.workspaceActivityEvent.findMany.mock.calls[0]![0]!;
+    expect(call.where!.OR).toHaveLength(2);
+    expect(call.where!.AND).toHaveLength(1);
   });
 });

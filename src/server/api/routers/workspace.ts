@@ -41,6 +41,7 @@ import {
   GITHUB_SOURCE,
 } from "~/server/services/activity/deriveActivitySource";
 import { getWorkspaceTimeline } from "~/server/services/activity/workspaceTimeline";
+import { getActivityPeople } from "~/server/services/activity/activityPeople";
 import {
   getOrGenerateWeeklyWorkDigest,
   DigestRateLimitError,
@@ -2203,6 +2204,13 @@ export const workspaceRouter = createTRPCRouter({
         source: z.string().optional(),
         /** Only the caller's own events — the feed's "Mine" filter. */
         mine: z.boolean().optional(),
+        /**
+         * Only this person's events, with their agents and GitHub login folded
+         * in. An agent's shadow user id selects that agent alone.
+         */
+        actorId: z.string().optional(),
+        /** With `actorId`: do not fold the person's agents in. */
+        splitAgents: z.boolean().optional(),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -2237,7 +2245,31 @@ export const workspaceRouter = createTRPCRouter({
         limit: input.limit ?? FEED_PAGE_SIZE,
         source: input.source,
         actorUserId: input.mine ? ctx.session.user.id : undefined,
+        actorId: input.actorId,
+        splitAgents: input.splitAgents,
       });
+    }),
+
+  // The people strip on the activity page: every teammate with their event
+  // count for the last week, agents rolled up under their owner.
+  getActivityPeople: protectedProcedure
+    .input(z.object({ workspaceId: z.string() }))
+    .query(async ({ ctx, input }) => {
+      const membership = await getWorkspaceMembership(
+        ctx.db,
+        ctx.session.user.id,
+        input.workspaceId,
+      );
+      if (!membership) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "You are not a member of this workspace",
+        });
+      }
+      const people = await getActivityPeople(ctx.db, {
+        workspaceId: input.workspaceId,
+      });
+      return { ...people, viewerId: ctx.session.user.id };
     }),
 
   // Per-workspace shipping timeline: merged PRs and commits across every repo
