@@ -1,8 +1,7 @@
 "use client";
 
 import { NavLinks, GlobalNavLinks } from "./NavLinks";
-import { FavouritesNav } from "./FavouritesNav";
-import { RecentsNav, RecentsRecorder } from "./RecentsNav";
+import { RecentsRecorder } from "./RecentsNav";
 import { SidebarModeProvider, type SidebarMode } from "./sidebarMode";
 import { IconMenu2, IconSearch, IconAdjustmentsHorizontal } from "@tabler/icons-react";
 import { useState, useEffect, useRef } from 'react';
@@ -194,8 +193,8 @@ export default function Sidebar({ session, domain = 'forceflow.com' }: { session
           </div>
 
           <GlobalNavLinks />
-          <FavouritesNav />
-          <RecentsNav />
+          {/* Favourites and Recents are sections of the saved layout, so
+              NavLinks places them (and they fold, move and hide like the rest). */}
           <NavLinks onCustomize={canCustomize ? () => setIsCustomizing(true) : undefined} />
           <RecentsRecorder />
         </nav>

@@ -38,6 +38,12 @@ export const navSectionSchema = z.object({
    * on layouts saved before sections could collapse, which reads as open.
    */
   collapsed: z.boolean().optional(),
+  /**
+   * How many rows a list section (Favourites, Recents) shows, chosen from its
+   * heading's menu. Absent means {@link DEFAULT_LIST_LIMITS}. Ignored on
+   * ordinary sections, which always show every item they hold.
+   */
+  limit: z.number().int().min(1).max(100).optional(),
   items: z.array(navItemSchema),
 });
 
@@ -52,6 +58,38 @@ export type NavSection = z.infer<typeof navSectionSchema>;
  * is created on demand by {@link addShortcut}.
  */
 export const SHORTCUTS_SECTION_ID = 'shortcuts';
+
+/**
+ * Reserved ids for the two list sections. Their rows are not stored in the
+ * layout (Favourites come from the server, Recents from this device): the
+ * layout holds only where they sit, their name, fold, visibility and how many
+ * rows they show. They never hold items.
+ */
+export const FAVOURITES_SECTION_ID = 'favourites';
+export const RECENTS_SECTION_ID = 'recents';
+export const LIST_SECTION_IDS: readonly string[] = [FAVOURITES_SECTION_ID, RECENTS_SECTION_ID];
+
+export function isListSection(sectionId: string): boolean {
+  return LIST_SECTION_IDS.includes(sectionId);
+}
+
+/** The row counts a list section's "Show" menu offers. */
+export const SECTION_LIMIT_OPTIONS = [5, 10, 15, 20, 50, 100] as const;
+
+/**
+ * Rows shown before a person picks a number. Recents keeps the five it has
+ * always shown; Favourites starts high so nobody's favourites disappear
+ * behind a cap they never set.
+ */
+export const DEFAULT_LIST_LIMITS: Record<string, number> = {
+  [FAVOURITES_SECTION_ID]: 50,
+  [RECENTS_SECTION_ID]: 5,
+};
+
+/** How many rows a list section shows. */
+export function sectionLimit(section: NavSection): number {
+  return section.limit ?? DEFAULT_LIST_LIMITS[section.id] ?? 10;
+}
 
 /** A custom shortcut is any item that carries its own href. */
 export function isCustomNavItem(item: NavItem): item is NavItem & { href: string } {
@@ -71,6 +109,8 @@ export function isCustomNavItem(item: NavItem): item is NavItem & { href: string
  * order for whoever switches it on.
  */
 export const DEFAULT_NAV_LAYOUT: NavSection[] = [
+  { id: FAVOURITES_SECTION_ID, name: 'Favourites', hidden: false, items: [] },
+  { id: RECENTS_SECTION_ID, name: 'Recent', hidden: false, items: [] },
   {
     id: 'align',
     name: 'Plan',
@@ -210,7 +250,10 @@ export const NAV_ITEM_CONFIG: Record<string, NavItemConfig> = {
  * shortcuts (items with their own `href`) are kept as they are. An item that
  * appears twice keeps only its first occurrence.
  */
-function mergeWithDefaults(saved: NavSection[]): NavSection[] {
+function mergeWithDefaults(rawSaved: NavSection[]): NavSection[] {
+  // List sections never hold items; anything that slipped into one is dropped
+  // here and, if it is a built-in, re-appended to its default section below.
+  const saved = rawSaved.map((s) => (isListSection(s.id) && s.items.length > 0 ? { ...s, items: [] } : s));
   // An item placed anywhere (moved to another section, pinned as a shortcut)
   // counts as present: only items missing from the whole layout are appended.
   const placedItemIds = new Set(saved.flatMap((s) => s.items.map((i) => i.id)));
@@ -236,14 +279,18 @@ function mergeWithDefaults(saved: NavSection[]): NavSection[] {
   });
 
   const existingSectionIds = new Set(saved.map((s) => s.id));
-  const missingSections = DEFAULT_NAV_LAYOUT.filter(
-    (d) => !existingSectionIds.has(d.id),
-  ).map((s) => ({
-    ...s,
-    items: s.items.filter((i) => !placedItemIds.has(i.id)).map((i) => ({ ...i })),
-  }));
+  const missing = DEFAULT_NAV_LAYOUT.filter((d) => !existingSectionIds.has(d.id));
+  const missingSections = missing
+    .filter((d) => !isListSection(d.id))
+    .map((s) => ({
+      ...s,
+      items: s.items.filter((i) => !placedItemIds.has(i.id)).map((i) => ({ ...i })),
+    }));
+  // Layouts saved before Favourites and Recents lived in the layout get them
+  // where they always were: first, above any pinned shortcuts.
+  const missingListSections = missing.filter((d) => isListSection(d.id)).map((s) => ({ ...s, items: [] }));
 
-  return [...merged, ...missingSections];
+  return [...missingListSections, ...merged, ...missingSections];
 }
 
 /**
@@ -329,6 +376,35 @@ export function removeNavItem(layout: NavSection[], itemId: string): NavSection[
 export function removeSection(layout: NavSection[], sectionId: string): NavSection[] {
   if (DEFAULT_NAV_LAYOUT.some((d) => d.id === sectionId)) return layout;
   return layout.filter((s) => s.id !== sectionId);
+}
+
+/**
+ * Moves a section one place up or down among the sections the sidebar
+ * actually shows, as the "Move up" / "Move down" entries in a section's menu
+ * do. `isShown` says which sections render (a section whose items are all
+ * hidden does not), so a move never seems to do nothing by hopping over an
+ * invisible neighbour. The pinned shortcuts section has no heading, so it is
+ * never the one moved. Returns the layout unchanged when there is nowhere to go.
+ */
+export function moveSection(
+  layout: NavSection[],
+  sectionId: string,
+  direction: 'up' | 'down',
+  isShown: (section: NavSection) => boolean = (s) => !s.hidden,
+): NavSection[] {
+  const from = layout.findIndex((s) => s.id === sectionId);
+  if (from === -1 || sectionId === SHORTCUTS_SECTION_ID) return layout;
+  const step = direction === 'up' ? -1 : 1;
+  let to = from + step;
+  while (to >= 0 && to < layout.length) {
+    if (isShown(layout[to]!)) break;
+    to += step;
+  }
+  if (to < 0 || to >= layout.length) return layout;
+  const next = [...layout];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved!);
+  return next;
 }
 
 // --- Choosing what is in the sidebar -----------------------------------------

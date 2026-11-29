@@ -16,7 +16,16 @@ import {
   removeSection,
   shortcutCandidates,
   visibleNavItemIds,
+  FAVOURITES_SECTION_ID,
+  RECENTS_SECTION_ID,
+  isListSection,
+  moveSection,
+  sectionLimit,
+  type NavSection,
 } from "../navLayout";
+
+/** The layout without Favourites and Recents, which every parsed layout carries. */
+const withoutLists = (layout: NavSection[]) => layout.filter((s) => !isListSection(s.id));
 
 describe("parseNavLayout", () => {
   it("returns the defaults for null or invalid input", () => {
@@ -37,7 +46,7 @@ describe("parseNavLayout", () => {
         ],
       },
     ];
-    const [align] = parseNavLayout(saved);
+    const [align] = withoutLists(parseNavLayout(saved));
     expect(align?.items.map((i) => i.id)).toEqual(["goals", "decisions"]);
   });
 
@@ -53,7 +62,7 @@ describe("parseNavLayout", () => {
         ],
       },
     ];
-    const [align] = parseNavLayout(saved);
+    const [align] = withoutLists(parseNavLayout(saved));
     expect(align?.items.map((i) => i.id)).toEqual(["goals", "decisions"]);
   });
 
@@ -69,7 +78,7 @@ describe("parseNavLayout", () => {
         ],
       },
     ];
-    const layout = parseNavLayout(saved);
+    const layout = withoutLists(parseNavLayout(saved));
     expect(layout[0]).toMatchObject({ id: "deliver", name: "Build", hidden: true });
     expect(layout[0]?.items.slice(0, 2)).toEqual([
       { id: "projects", hidden: true },
@@ -79,7 +88,7 @@ describe("parseNavLayout", () => {
   });
 
   it("names the default sections after what they hold, not a verb", () => {
-    expect(DEFAULT_NAV_LAYOUT.map((s) => s.name)).toEqual(["Plan", "Work", "People", "Tools"]);
+    expect(withoutLists(DEFAULT_NAV_LAYOUT).map((s) => s.name)).toEqual(["Plan", "Work", "People", "Tools"]);
   });
 
   it("keeps a section's fold, and reads a layout saved before folds as open", () => {
@@ -87,7 +96,7 @@ describe("parseNavLayout", () => {
       { id: "align", name: "Plan", hidden: false, collapsed: true, items: [{ id: "goals", hidden: false }] },
       { id: "deliver", name: "Work", hidden: false, items: [{ id: "actions", hidden: false }] },
     ];
-    const [align, deliver] = parseNavLayout(saved);
+    const [align, deliver] = withoutLists(parseNavLayout(saved));
     expect(align?.collapsed).toBe(true);
     expect(deliver?.collapsed).toBeUndefined();
   });
@@ -269,7 +278,7 @@ describe("applyNavVisibility", () => {
     );
     const next = applyNavVisibility(saved, ["projects"]);
     expect(next.map((s) => s.id)).toEqual(saved.map((s) => s.id));
-    expect(next[0]?.items).toEqual([{ id: "link-1", hidden: false, label: "Docs", href: "https://example.com" }]);
+    expect(next.find((s) => s.id === SHORTCUTS_SECTION_ID)?.items).toEqual([{ id: "link-1", hidden: false, label: "Docs", href: "https://example.com" }]);
     const build = next.find((s) => s.id === "deliver");
     expect(build).toMatchObject({ name: "Build", collapsed: true });
     expect(build?.items.slice(0, 2)).toEqual([
@@ -292,5 +301,84 @@ describe("applyNavVisibility", () => {
       { id: "align", name: "Plan", hidden: true, items: [{ id: "goals", hidden: false }] },
     ]);
     expect(visibleNavItemIds(saved)).not.toContain("goals");
+  });
+});
+
+describe("Favourites and Recents sections", () => {
+  it("puts them first in layouts saved before they were sections, above pinned shortcuts", () => {
+    const saved = addShortcut(
+      [{ id: "align", name: "Plan", hidden: false, items: [{ id: "goals", hidden: false }] }],
+      { itemId: "pages" },
+    );
+    expect(parseNavLayout(saved).map((s) => s.id).slice(0, 4)).toEqual([
+      FAVOURITES_SECTION_ID,
+      RECENTS_SECTION_ID,
+      SHORTCUTS_SECTION_ID,
+      "align",
+    ]);
+  });
+
+  it("keeps where a person moved them, and their fold, name and row count", () => {
+    const saved = [
+      { id: "align", name: "Plan", hidden: false, items: [{ id: "goals", hidden: false }] },
+      { id: RECENTS_SECTION_ID, name: "Lately", hidden: false, collapsed: true, limit: 20, items: [] },
+    ];
+    const layout = parseNavLayout(saved);
+    expect(layout.map((s) => s.id).slice(0, 3)).toEqual([FAVOURITES_SECTION_ID, "align", RECENTS_SECTION_ID]);
+    expect(layout[2]).toMatchObject({ name: "Lately", collapsed: true, limit: 20 });
+  });
+
+  it("never holds items: a built-in that slipped in goes back to its own section", () => {
+    const saved = [{ id: FAVOURITES_SECTION_ID, name: "Favourites", hidden: false, items: [{ id: "goals", hidden: false }] }];
+    const layout = parseNavLayout(saved);
+    expect(layout.find((s) => s.id === FAVOURITES_SECTION_ID)?.items).toEqual([]);
+    expect(layout.find((s) => s.id === "align")?.items.map((i) => i.id)).toContain("goals");
+  });
+
+  it("show five recents and fifty favourites until a person picks a number", () => {
+    const favourites = DEFAULT_NAV_LAYOUT.find((s) => s.id === FAVOURITES_SECTION_ID)!;
+    const recents = DEFAULT_NAV_LAYOUT.find((s) => s.id === RECENTS_SECTION_ID)!;
+    expect(sectionLimit(favourites)).toBe(50);
+    expect(sectionLimit(recents)).toBe(5);
+    expect(sectionLimit({ ...recents, limit: 15 })).toBe(15);
+  });
+
+  it("rejects a row count outside 1–100", () => {
+    const layout = [{ id: RECENTS_SECTION_ID, name: "Recent", hidden: false, limit: 500, items: [] }];
+    expect(parseNavLayout(layout)).toBe(DEFAULT_NAV_LAYOUT);
+  });
+
+  it("add nothing to the built-in item lists", () => {
+    expect(BUILT_IN_NAV_ITEM_IDS).not.toContain(FAVOURITES_SECTION_ID);
+    expect(visibleNavItemIds(DEFAULT_NAV_LAYOUT)).toEqual([...DEFAULT_VISIBLE_NAV_ITEM_IDS]);
+  });
+});
+
+describe("moveSection", () => {
+  const layout: NavSection[] = [
+    { id: "a", name: "A", hidden: false, items: [] },
+    { id: "b", name: "B", hidden: true, items: [] },
+    { id: "c", name: "C", hidden: false, items: [] },
+  ];
+
+  it("moves past a section the sidebar does not show, so the move is visible", () => {
+    expect(moveSection(layout, "a", "down").map((s) => s.id)).toEqual(["b", "c", "a"]);
+    expect(moveSection(layout, "c", "up").map((s) => s.id)).toEqual(["c", "a", "b"]);
+  });
+
+  it("returns the same layout when there is nowhere to go", () => {
+    expect(moveSection(layout, "a", "up")).toBe(layout);
+    expect(moveSection(layout, "c", "down")).toBe(layout);
+    expect(moveSection(layout, "missing", "up")).toBe(layout);
+  });
+
+  it("uses the caller's idea of what is shown", () => {
+    const shown = (s: NavSection) => s.id !== "c";
+    expect(moveSection(layout, "a", "down", shown).map((s) => s.id)).toEqual(["b", "a", "c"]);
+  });
+
+  it("never moves the pinned shortcuts section, which has no heading", () => {
+    const withShortcuts = addShortcut(layout, { itemId: "goals" });
+    expect(moveSection(withShortcuts, SHORTCUTS_SECTION_ID, "down")).toBe(withShortcuts);
   });
 });

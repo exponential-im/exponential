@@ -52,6 +52,7 @@ import { notifications } from "@mantine/notifications";
 import {
   parseNavLayout,
   DEFAULT_NAV_LAYOUT,
+  isListSection,
   MENU_PICKER_HREF,
   NAV_ITEM_CONFIG,
   type NavSection,
@@ -374,6 +375,8 @@ export default function NavigationSettingsPage(): React.ReactElement {
       const target = prev.find((s) => s.id === targetSectionId);
       if (!source || !target) return prev;
       if (source.id === targetSectionId) return prev;
+      // Favourites and Recents list their own rows; they take no items.
+      if (isListSection(targetSectionId)) return prev;
 
       const item = source.items.find((i) => i.id === activeItemId);
       if (!item) return prev;

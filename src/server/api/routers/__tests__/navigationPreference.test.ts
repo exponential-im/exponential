@@ -21,7 +21,7 @@ vi.mock("~/server/auth", () => ({ auth: () => null, handlers: {}, signIn: vi.fn(
 vi.mock("~/server/db", () => ({ db: {} }));
 
 import { createCallerFactory } from "~/server/api/trpc";
-import { visibleNavItemIds, type NavSection } from "~/lib/navLayout";
+import { isListSection, visibleNavItemIds, type NavSection } from "~/lib/navLayout";
 import { navigationPreferenceRouter } from "../navigationPreference";
 
 const createCaller = createCallerFactory(navigationPreferenceRouter);
@@ -90,7 +90,8 @@ describe("navigationPreference.setVisibleItems", () => {
 
     const { navLayout } = await caller().setVisibleItems({ visibleItemIds: ["goals"] });
 
-    expect(navLayout.slice(0, 2).map((s) => s.name)).toEqual(["Kit", "Plan"]);
+    // Favourites and Recents come first; the person's own order follows.
+    expect(navLayout.filter((s) => !isListSection(s.id)).slice(0, 2).map((s) => s.name)).toEqual(["Kit", "Plan"]);
     expect(visibleNavItemIds(navLayout)).toEqual(["goals"]);
   });
 

@@ -25,7 +25,12 @@ export interface RecentEntry {
   at: number;
 }
 
-export const RECENTS_LIMIT = 5;
+/**
+ * How many visits are kept per workspace: the most a Recents section can be
+ * set to show. The section's own "Show" setting decides how many of these
+ * appear.
+ */
+export const RECENTS_LIMIT = 100;
 
 const STORAGE_VERSION = 'v1';
 

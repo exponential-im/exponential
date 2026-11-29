@@ -12,6 +12,7 @@ const {
   mockUpdateWorkspaceLayout,
   mockSetWorkspaceLayoutData,
   mockPillarList,
+  mockFavouriteList,
 } = vi.hoisted(() => ({
   mockUseWorkspace: vi.fn(),
   mockUsePathname: vi.fn(() => '/today'),
@@ -21,6 +22,7 @@ const {
   mockUpdateWorkspaceLayout: vi.fn(() => Promise.resolve()),
   mockSetWorkspaceLayoutData: vi.fn(),
   mockPillarList: vi.fn(() => ({ data: [] as { id: string; name: string }[] })),
+  mockFavouriteList: vi.fn(() => ({ data: [] as unknown[] })),
 }));
 
 vi.mock('~/providers/WorkspaceProvider', () => ({
@@ -50,6 +52,10 @@ vi.mock('~/trpc/react', () => ({
     project: { navChildren: { useQuery: () => ({ data: [], isLoading: false }) } },
     goal: { navChildren: { useQuery: () => ({ data: [], isLoading: false }) } },
     pillar: { list: { useQuery: () => mockPillarList() } },
+    favorite: {
+      list: { useQuery: () => mockFavouriteList() },
+      toggle: { useMutation: () => ({ mutate: vi.fn() }) },
+    },
   },
 }));
 
@@ -356,5 +362,109 @@ describe('NavLinks — More', () => {
     mockUseWorkspace.mockReturnValue({ workspaceSlug: 'test', workspaceId: 'ws1', userRole: 'guest' });
     render(<NavLinks />);
     expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument();
+  });
+});
+
+describe('NavLinks — section menu', () => {
+  type SavedLayout = Array<{ id: string; hidden: boolean; collapsed?: boolean; limit?: number }>;
+  const lastSaved = (): SavedLayout | undefined =>
+    (mockUpdateWorkspaceLayout.mock.calls.at(-1) as unknown as [{ layout: SavedLayout }] | undefined)?.[0]
+      .layout;
+  const favourite = (n: number) => ({
+    id: `fav-${n}`,
+    entityType: 'page',
+    entityId: `pages/doc-${n}`,
+    title: `Doc ${n}`,
+    icon: null,
+  });
+
+  beforeEach(() => {
+    mockUseWorkspace.mockReturnValue({ workspaceSlug: 'test', workspaceId: 'ws1', userRole: 'member' });
+    mockGetPreferences.mockReturnValue({ data: { navLayout: null }, isLoading: false });
+    mockGetWorkspaceLayout.mockReturnValue({ data: { navLayout: null }, isLoading: false });
+    mockUpdateWorkspaceLayout.mockClear();
+    mockFavouriteList.mockReturnValue({ data: [] });
+  });
+
+  afterEach(() => {
+    cleanup();
+    mockFavouriteList.mockReturnValue({ data: [] });
+  });
+
+  it('gives Favourites a heading that folds, like the other sections', async () => {
+    mockFavouriteList.mockReturnValue({ data: [favourite(1)] });
+    render(<NavLinks />);
+    const heading = screen.getByRole('button', { name: 'Favourites' });
+    expect(screen.getByRole('link', { name: 'Doc 1' })).toBeInTheDocument();
+
+    fireEvent.click(heading);
+
+    await waitFor(() => expect(mockUpdateWorkspaceLayout).toHaveBeenCalled());
+    expect(lastSaved()?.find((s) => s.id === 'favourites')?.collapsed).toBe(true);
+  });
+
+  it('shows only as many favourites as the section is set to', () => {
+    mockFavouriteList.mockReturnValue({ data: [1, 2, 3, 4, 5, 6].map(favourite) });
+    mockGetWorkspaceLayout.mockReturnValue({
+      isLoading: false,
+      data: { navLayout: [{ id: 'favourites', name: 'Favourites', hidden: false, limit: 5, items: [] }] },
+    });
+    render(<NavLinks />);
+    expect(screen.getByRole('link', { name: 'Doc 5' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Doc 6' })).not.toBeInTheDocument();
+  });
+
+  it('sets the row count from Show', async () => {
+    mockFavouriteList.mockReturnValue({ data: [favourite(1)] });
+    render(<NavLinks />);
+    fireEvent.click(screen.getByRole('button', { name: 'Favourites section options' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Show/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '20 items' }));
+
+    await waitFor(() => expect(mockUpdateWorkspaceLayout).toHaveBeenCalled());
+    expect(lastSaved()?.find((s) => s.id === 'favourites')?.limit).toBe(20);
+  });
+
+  it('moves a section down past the next one the sidebar shows, and cannot move the first one up', async () => {
+    render(<NavLinks />);
+    // Favourites and Recents are empty, so Plan is the first section drawn.
+    fireEvent.click(screen.getByRole('button', { name: 'Plan section options' }));
+    expect(await screen.findByRole('menuitem', { name: 'Move up' })).toBeDisabled();
+    // Plain sections have no row count to choose.
+    expect(screen.queryByRole('menuitem', { name: /Show/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move down' }));
+
+    await waitFor(() => expect(mockUpdateWorkspaceLayout).toHaveBeenCalled());
+    const ids = lastSaved()?.map((s) => s.id) ?? [];
+    expect(ids.indexOf('align')).toBe(ids.indexOf('deliver') + 1);
+  });
+
+  it('hides a section, and More offers to bring a hidden Favourites back', async () => {
+    mockFavouriteList.mockReturnValue({ data: [favourite(1)] });
+    render(<NavLinks />);
+    fireEvent.click(screen.getByRole('button', { name: 'Favourites section options' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide section' }));
+
+    await waitFor(() => expect(mockUpdateWorkspaceLayout).toHaveBeenCalled());
+    expect(lastSaved()?.find((s) => s.id === 'favourites')?.hidden).toBe(true);
+    cleanup();
+
+    mockGetWorkspaceLayout.mockReturnValue({
+      isLoading: false,
+      data: { navLayout: [{ id: 'favourites', name: 'Favourites', hidden: true, items: [] }] },
+    });
+    render(<NavLinks />);
+    expect(screen.queryByRole('link', { name: 'Doc 1' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByRole('menuitem', { name: 'Show Favourites' })).toBeInTheDocument();
+  });
+
+  it('offers Customize sidebar only where the shell can open it', async () => {
+    const onCustomize = vi.fn();
+    render(<NavLinks onCustomize={onCustomize} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Plan section options' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Customize sidebar' }));
+    expect(onCustomize).toHaveBeenCalled();
   });
 });

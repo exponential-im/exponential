@@ -253,7 +253,7 @@ html[data-titlebar="overlay"] {
 }
 
 .sb-section-header__label {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -277,6 +277,60 @@ html[data-titlebar="overlay"] {
 
 .sb-section-header[aria-expanded="false"] .sb-section-header__chevron {
   transform: rotate(-90deg);
+}
+
+/* A heading row: the fold button across the width, and the section's ⋯
+   menu laid over its right end, shown on hover or focus (as in Notion). */
+.sb-section-head {
+  position: relative;
+}
+
+.sb-section-head--menu .sb-section-header {
+  padding-right: 28px;
+}
+
+.sb-section-head__menu {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--sb-faint);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.sb-section-head:hover .sb-section-head__menu,
+.sb-section-head__menu:focus-visible,
+.sb-section-head__menu[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.sb-section-head__menu:hover {
+  background: var(--sb-wash-strong);
+  color: var(--sb-text);
+}
+
+.sb-section-head__menu:focus-visible {
+  outline: 2px solid var(--sb-accent);
+  outline-offset: -2px;
+}
+
+/* The current row count beside "Show", Notion-style. */
+.sb-section-menu__value {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--color-text-muted);
+  font-size: 12px;
 }
 
 /* ============================================================
@@ -509,6 +563,7 @@ html[data-titlebar="overlay"] {
 
 .app-sidebar--rail .sb-nav-item__label,
 .app-sidebar--rail .sb-section-label,
+.app-sidebar--rail .sb-section-head,
 .app-sidebar--rail .sb-section-header,
 .app-sidebar--rail .sb-nav-children,
 .app-sidebar--rail .sb-row-action,
