@@ -51,8 +51,10 @@ export function repoFromUrl(url: string | null | undefined): string | null {
     segments = ssh[1]!.split("/");
   } else {
     let parsed: URL;
+    const text = url.trim();
     try {
-      parsed = new URL(url.trim());
+      // Accept a stored value without a scheme, e.g. `github.com/o/n/pull/1`.
+      parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
     } catch {
       return null;
     }

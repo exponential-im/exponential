@@ -529,6 +529,11 @@ export class FakeSyncDb {
   private ticketView(t: FakeTicket) {
     return {
       id: t.id,
+      // Read by the label rules after an inbound type change (#1007).
+      productId: this.config.productId,
+      epicId: null,
+      prUrl: null,
+      product: { workspaceId: this.config.product.workspaceId },
       number: t.number,
       title: t.title,
       body: t.body,
