@@ -16,6 +16,11 @@ import {
   setPillarDri as setPillarDriService,
 } from "~/server/services/pillars/PillarService";
 import { PILLAR_CATEGORY, TAG_DESCRIPTION_MAX } from "~/types/tag";
+import {
+  createTicketLabelRule,
+  deleteTicketLabelRule,
+  listTicketLabelRules,
+} from "~/server/services/tags/ticketLabelRuleAdmin";
 
 const tagEntityTypeSchema = z.enum([
   "action",
@@ -117,6 +122,33 @@ export const tagRouter = createTRPCRouter({
         allTags: [...globalTags, ...workspaceTags],
       };
     }),
+
+  // Ticket label rules (#1007): add a label to every ticket whose repo,
+  // epic, type or product matches. Members read; owners and admins edit.
+  listTicketLabelRules: protectedProcedure
+    .input(z.object({ workspaceId: z.string() }))
+    .query(({ ctx, input }) =>
+      listTicketLabelRules({ db: ctx.db, userId: ctx.session.user.id, workspaceId: input.workspaceId }),
+    ),
+
+  createTicketLabelRule: protectedProcedure
+    .input(
+      z.object({
+        workspaceId: z.string(),
+        kind: z.enum(["REPO", "EPIC", "TYPE", "PRODUCT"]),
+        match: z.string().trim().min(1).max(300),
+        tagId: z.string(),
+      }),
+    )
+    .mutation(({ ctx, input }) =>
+      createTicketLabelRule({ db: ctx.db, userId: ctx.session.user.id, ...input }),
+    ),
+
+  deleteTicketLabelRule: protectedProcedure
+    .input(z.object({ id: z.string() }))
+    .mutation(({ ctx, input }) =>
+      deleteTicketLabelRule({ db: ctx.db, userId: ctx.session.user.id, ruleId: input.id }),
+    ),
 
   // Get a single tag by ID
   getById: protectedProcedure

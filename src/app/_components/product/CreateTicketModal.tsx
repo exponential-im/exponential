@@ -36,6 +36,7 @@ import { STATUS_OPTIONS, type TicketStatus } from "~/lib/ticket-statuses";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { PersonPicker } from "~/app/_components/shared/PersonPicker";
 import "@mantine/tiptap/styles.css";
+import { showTicketWarnings } from "./showTicketWarnings";
 import { invalidateTicketLists } from "~/app/_components/product/invalidateTicketLists";
 
 // ---------------------------------------------------------------------------
@@ -162,6 +163,7 @@ export function CreateTicketModal({
 
   const createTicket = api.product.ticket.create.useMutation({
     onSuccess: async (ticket) => {
+      showTicketWarnings(ticket.warnings);
       await invalidateTicketLists(utils, { productId });
       resetForm();
       onClose();

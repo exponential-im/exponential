@@ -5,6 +5,7 @@ import {
   toGitHubFeedEvent,
   type GitHubFeedInput,
 } from "./activity/githubFeedEvent";
+import { applyTicketLabelRules, changedRuleKinds } from "~/server/services/tags/ticketLabelRules";
 
 interface PushEventCommit {
   id: string;
@@ -258,14 +259,23 @@ async function linkPrToTickets(
     for (const number of numbers) {
       const matches = await prisma.ticket.findMany({
         where: { number, productId: { in: productIds } },
-        select: { id: true },
+        select: { id: true, productId: true, type: true, epicId: true, prUrl: true },
       });
       // 0 = not a ticket number here; >1 = ambiguous across products → skip.
       if (matches.length !== 1) continue;
+      const before = matches[0]!;
 
-      await prisma.ticket.update({
-        where: { id: matches[0]!.id },
+      const updated = await prisma.ticket.update({
+        where: { id: before.id },
         data: { prUrl: pr.html_url, branchName: pr.head.ref },
+      });
+      // A PR on a branch is how a branch's repo reaches the ticket: the REPO
+      // label rules (#1007) run on the new PR URL. Add only; never throws.
+      await applyTicketLabelRules(prisma, {
+        ticketId: before.id,
+        workspaceId,
+        ticket: updated,
+        kinds: changedRuleKinds(before, updated),
       });
       console.log(
         `[GitHubActivity] Linked PR #${pr.number} → ticket #${number} (${pr.html_url})`,

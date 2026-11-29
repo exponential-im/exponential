@@ -7,6 +7,7 @@ import type {
 } from "@prisma/client";
 import { generateFunId } from "~/lib/fun-ids";
 import { recordActivity } from "~/server/services/activity/recordActivity";
+import { applyTicketLabelRules } from "~/server/services/tags/ticketLabelRules";
 
 /**
  * Fields a caller supplies to create a Ticket. Mirrors the writable columns of
@@ -17,8 +18,9 @@ export interface CreateTicketInput {
   /** Product the ticket belongs to. Its `ticketCounter` is incremented. */
   productId: string;
   /**
-   * Workspace the product lives in — used only for the activity-feed write.
-   * The caller already has this (it loaded the product), so we don't re-query.
+   * Workspace the product lives in — used for the activity-feed write and to
+   * load the workspace's label rules. The caller already has this (it loaded
+   * the product), so we don't re-query.
    */
   workspaceId: string;
   /**
@@ -63,6 +65,10 @@ export interface CreateTicketInput {
  * the Sentry bug webhook (ADR-0016: collapse the duplicate copies; ADR-0027:
  * the webhook builds on this). Access control stays at the call boundary — this
  * function trusts `createdById`.
+ *
+ * The workspace's label rules (#1007) run here, after the create, so every
+ * creation path gets the same labels. They only add tags and never fail the
+ * create.
  */
 export async function createTicketWithNumber(
   db: PrismaClient,
@@ -111,6 +117,12 @@ export async function createTicketWithNumber(
       assigneeId: input.assigneeId ?? undefined,
       createdById: input.createdById,
     },
+  });
+
+  await applyTicketLabelRules(db, {
+    ticketId: ticket.id,
+    workspaceId: input.workspaceId,
+    ticket,
   });
 
   // Workspace activity feed instrumentation — non-fatal if it fails.

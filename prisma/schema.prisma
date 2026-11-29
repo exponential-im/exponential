@@ -660,6 +660,7 @@ model Workspace {
   favorites               Favorite[]
   // Tag relations
   tags                    Tag[]
+  ticketLabelRules        TicketLabelRule[]
   weeklyReviewCompletions WeeklyReviewCompletion[]
   weeklyFocuses           WorkspaceWeeklyFocus[]
   okrCheckins             OkrCheckin[]
@@ -3248,6 +3249,7 @@ model Tag {
   recurringTasks RecurringTaskTag[]
   positions PillarPosition[] // Positions accountable for a Pillar (shown, never routed)
   metrics   Metric[] // A Pillar's standing numbers (ADR-0087)
+  ticketLabelRules TicketLabelRule[] // Rules that add this tag to tickets
 
   // Global tags: unique by slug (when workspaceId is null)
   // Workspace tags: unique by slug within workspace
@@ -6134,6 +6136,37 @@ model Retrospective {
 // ---------------------------------------------------------------------------
 // Tag join tables for Product plugin entities
 // ---------------------------------------------------------------------------
+
+/// What a ticket label rule matches on (#1007).
+enum TicketLabelRuleKind {
+  /// `match` is a GitHub repo, `owner/name`, found in the ticket's PR URL.
+  REPO
+  /// `match` is an Epic id.
+  EPIC
+  /// `match` is a TicketType value, e.g. `BUG`.
+  TYPE
+  /// `match` is a Product id.
+  PRODUCT
+}
+
+/// A workspace rule that adds a tag to a ticket whose field matches (#1007).
+/// Rules run in `applyTicketLabelRules` on every ticket create and on updates
+/// that change the matched field. They only ever add a tag.
+model TicketLabelRule {
+  id          String              @id @default(cuid())
+  workspaceId String
+  kind        TicketLabelRuleKind
+  match       String
+  tagId       String
+  createdAt   DateTime            @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  tag       Tag       @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, kind, match, tagId])
+  @@index([workspaceId, kind])
+  @@index([tagId])
+}
 
 model TicketTag {
   id        String   @id @default(cuid())

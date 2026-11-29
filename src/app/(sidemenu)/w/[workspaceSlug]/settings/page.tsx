@@ -48,6 +48,7 @@ import {
   IconPlus,
   IconShieldExclamation,
   IconSparkles,
+  IconWand,
   IconSend,
   IconBug,
   IconServer,
@@ -94,6 +95,7 @@ import {
 } from '~/app/_components/settings/SettingsShell';
 import { WorkspaceUpdatesSettings } from '~/app/_components/settings/WorkspaceUpdatesSettings';
 import { WorkspacePillarsSettings } from '~/app/_components/settings/WorkspacePillarsSettings';
+import { WorkspaceLabelRulesSettings } from '~/app/_components/settings/WorkspaceLabelRulesSettings';
 import { PillarIcon } from '~/app/_components/pillars/PillarIcon';
 import { AiFeaturesSettings } from '~/app/_components/settings/AiFeaturesSettings';
 import { BillingSettings } from '~/app/_components/settings/BillingSettings';
@@ -103,6 +105,7 @@ const SECTION_IDS = [
   'members',
   'teams',
   'pillars',
+  'labelRules',
   'features',
   'integrations',
   'plugins',
@@ -724,7 +727,10 @@ export default function WorkspaceSettingsPage() {
         { id: 'members', label: 'Members', icon: IconUsers, badge: memberCount },
         { id: 'teams', label: 'Teams', icon: IconUsers },
         ...(userRole === 'owner' || userRole === 'admin'
-          ? [{ id: 'pillars' as const, label: 'Pillars', icon: PillarIcon }]
+          ? [
+              { id: 'pillars' as const, label: 'Pillars', icon: PillarIcon },
+              { id: 'labelRules' as const, label: 'Label rules', icon: IconWand },
+            ]
           : []),
       ],
     },
@@ -1768,6 +1774,10 @@ export default function WorkspaceSettingsPage() {
 
         {section === 'pillars' && (userRole === 'owner' || userRole === 'admin') && (
           <WorkspacePillarsSettings workspaceId={workspace.id} workspaceSlug={workspace.slug} />
+        )}
+
+        {section === 'labelRules' && (userRole === 'owner' || userRole === 'admin') && (
+          <WorkspaceLabelRulesSettings workspaceId={workspace.id} />
         )}
 
         {section === 'updates' && (userRole === 'owner' || userRole === 'admin') && (
