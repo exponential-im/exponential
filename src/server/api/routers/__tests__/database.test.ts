@@ -546,6 +546,20 @@ describe("database.listRows, update and get", () => {
       expect(result.views.map((v) => v.id)).toEqual(["v2", "v1"]);
     });
 
+    it("compatibility (one release): update {view} writes the first view's settings, keeping its id and name and every other view; reads return view = views[0]", async () => {
+      const caller = createMockCaller({ userId: OWNER, db });
+      const legacy = { filters: [{ propertyId: STATUS_ID, op: "isEmpty" as const }], hiddenPropertyIds: [], propertyOrder: [STATUS_ID, TITLE_ID] };
+      const result = await caller.database.update({ id: DB_ID, view: legacy });
+      const [first, second] = writtenViews();
+      expect(first).toMatchObject({ id: "v1", name: "Table", layout: "table", ...legacy });
+      expect(second).toEqual(twoViews().views[1]);
+      expect(result.view).toEqual(result.views[0]);
+      expect(result.view).toMatchObject({ id: "v1", ...legacy });
+
+      const read = await caller.database.get({ id: DB_ID });
+      expect(read.view).toEqual(read.views[0]);
+    });
+
     it("property changes reach every view: add grows each explicit order, remove scrubs each view, reorder rewrites each order", async () => {
       const caller = createMockCaller({ userId: OWNER, db });
       const { property } = await caller.database.addProperty({ id: DB_ID, name: "Score", type: "number" });
