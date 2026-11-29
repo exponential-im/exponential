@@ -96,7 +96,7 @@ export function relativeTime(date: Date, now: Date = new Date()): string {
   return RTF.format(Math.round(deltaSec / 60), 'minute');
 }
 
-function initialsOf(name: string | null): string {
+export function initialsOf(name: string | null): string {
   if (!name) return '?';
   const parts = name.trim().split(/\s+/);
   if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
@@ -109,6 +109,11 @@ interface SentenceProps {
   entityRef: string;
   /** Renders the "agent" chip after the actor name (ADR-0049). */
   actorIsAgent?: boolean;
+  /**
+   * The chip's text. Defaults to "agent"; a row shown under the agent's owner
+   * names the agent here instead.
+   */
+  agentLabel?: string;
   /** When set, the actor name links to this in-app URL (their Person page). */
   actorHref?: string | null;
   /** When set, `{entityRef}` renders as a link to this URL. */
@@ -126,6 +131,7 @@ function Sentence({
   actor,
   entityRef,
   actorIsAgent = false,
+  agentLabel = 'agent',
   actorHref = null,
   entityHref = null,
   entityIsInternal = false,
@@ -164,7 +170,7 @@ function Sentence({
               {actorIsAgent && (
                 <span className="ml-1 inline-flex items-center gap-0.5 rounded border border-border-primary px-1 align-middle text-[10px] text-text-muted">
                   <IconRobotFace size={10} aria-hidden="true" />
-                  agent
+                  {agentLabel}
                 </span>
               )}
             </span>
@@ -217,6 +223,10 @@ export interface FeedRowEvent {
   hint: { template: string; iconKind: IconKind };
   entityRef: string;
   actor: { id: string; name: string | null; image: string | null; isAgent?: boolean } | null;
+  /** The human behind the event (an agent's owner, a GitHub login's holder). */
+  person?: { id: string; name: string | null; image: string | null } | null;
+  /** How `person` acted when not under their own user. */
+  via?: { kind: 'agent'; name: string } | { kind: 'github'; login: string } | null;
   workspace: { id: string; name: string; slug: string } | null;
   source: string;
   /** OKR drawer target (`objective:{id}` / `keyResult:{id}`); null otherwise. */
@@ -253,6 +263,11 @@ interface ActivityRowProps {
   workspaceSlug?: string;
   /** Render the originating-workspace badge (aggregated cross-workspace feed). */
   showWorkspaceBadge?: boolean;
+  /**
+   * Show an agent's work under the person who owns it: their face and name,
+   * with the agent named in the chip. Off, the agent is its own actor.
+   */
+  groupAgents?: boolean;
 }
 
 /**
@@ -265,6 +280,7 @@ export function ActivityRow({
   event,
   workspaceSlug,
   showWorkspaceBadge = false,
+  groupAgents = false,
 }: ActivityRowProps) {
   const slug = event.workspace?.slug ?? workspaceSlug;
 
@@ -347,11 +363,17 @@ export function ActivityRow({
   // login rather than the anonymous "Someone" — the login is the more useful
   // identity here, and "Someone merged PR 497" helps nobody.
   const github = event.github ?? null;
-  const actorName =
-    event.actor?.name ?? github?.author ?? 'Someone';
+  // Who the row is shown as. An agent's row goes under its owner when grouping
+  // is on; a GitHub row with no user goes under whoever holds the login.
+  const viaAgent = event.via?.kind === 'agent' ? event.via : null;
+  const asOwner = groupAgents && viaAgent !== null && event.person != null;
+  const who = asOwner ? event.person! : (event.actor ?? event.person ?? null);
+  const actorName = who?.name ?? github?.author ?? 'Someone';
   // Only a real user has a Person page. A deleted actor (null) and a GitHub
-  // login with no mapped user stay plain text.
-  const actorHref = event.actor ? personHref(event.actor.id) : null;
+  // login nobody here holds stay plain text.
+  const actorHref = who ? personHref(who.id) : null;
+  const showAgentChip = asOwner || (event.actor?.isAgent ?? false);
+  const agentLabel = asOwner ? viaAgent.name : 'agent';
 
   if (github) {
     const href = github.prUrl ?? github.commitUrl ?? github.repoUrl;
@@ -363,19 +385,38 @@ export function ActivityRow({
 
     return (
       <div className="wsa-feed__row" data-kind={event.hint.iconKind}>
-        <div
-          className="wsa-feed__avatar wsa-feed__avatar--channel"
-          data-provider="github"
-          aria-hidden="true"
-        >
-          <IconBrandGithub size={16} stroke={1.8} />
-        </div>
+        {who && actorHref ? (
+          // A known teammate gets their face; the GitHub mark stays on the
+          // row's right-hand icon.
+          <Link
+            href={actorHref}
+            className="wsa-feed__avatar"
+            aria-hidden="true"
+            tabIndex={-1}
+          >
+            {who.image ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={who.image} alt="" />
+            ) : (
+              initialsOf(who.name)
+            )}
+          </Link>
+        ) : (
+          <div
+            className="wsa-feed__avatar wsa-feed__avatar--channel"
+            data-provider="github"
+            aria-hidden="true"
+          >
+            <IconBrandGithub size={16} stroke={1.8} />
+          </div>
+        )}
         <div className="wsa-feed__body">
           <Sentence
             template={event.hint.template}
             actor={actorName}
             entityRef={event.entityRef}
-            actorIsAgent={event.actor?.isAgent ?? false}
+            actorIsAgent={showAgentChip}
+            agentLabel={agentLabel}
             actorHref={actorHref}
             entityHref={href}
           />
@@ -431,11 +472,11 @@ export function ActivityRow({
       ? `/w/${slug}/goals?tab=okrs&drawer=${encodeURIComponent(event.drawerParam)}`
       : null;
 
-  const avatar = event.actor?.image ? (
+  const avatar = who?.image ? (
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={event.actor.image} alt="" />
+    <img src={who.image} alt="" />
   ) : (
-    initialsOf(event.actor?.name ?? null)
+    initialsOf(who?.name ?? null)
   );
 
   return (
@@ -466,7 +507,8 @@ export function ActivityRow({
           template={event.hint.template}
           actor={actorName}
           entityRef={event.entityRef}
-          actorIsAgent={event.actor?.isAgent ?? false}
+          actorIsAgent={showAgentChip}
+          agentLabel={agentLabel}
           actorHref={actorHref}
           entityHref={drawerHref}
           entityIsInternal

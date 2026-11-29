@@ -543,6 +543,93 @@
   color: var(--color-text-primary);
 }
 
+/* People strip on the activity page: one chip per teammate (face, first name,
+   events this week). Pills like the source switcher, so the two filter rows
+   read as one control group. */
+.wsa-people {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.wsa-people__chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.wsa-people__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 3px 10px 3px 3px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-surface-primary);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.wsa-people__chip--all {
+  padding: 3px 12px;
+  min-height: 32px;
+}
+.wsa-people__chip:hover {
+  background: var(--color-surface-hover);
+}
+.wsa-people__chip[data-active='true'] {
+  background: var(--color-surface-hover);
+  border-color: var(--color-brand-primary);
+  color: var(--color-text-primary);
+}
+.wsa-people__chip:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+/* A teammate with nothing this week stays in the row, quieter. */
+.wsa-people__chip[data-idle='true']:not([data-active='true']) {
+  opacity: 0.55;
+}
+.wsa-people__avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-full);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-text-inverse);
+  background: var(--color-brand-primary);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.wsa-people__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.wsa-people__avatar[data-agent='true'] {
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+}
+.wsa-people__name {
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsa-people__count {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.wsa-people__split {
+  flex-shrink: 0;
+}
+
 .wsa-projects__seg-count {
   font-size: 11px;
   padding: 0 6px;
@@ -897,8 +984,8 @@
 .wsa-feed__avatar--channel[data-provider='whatsapp'] {
   color: var(--color-brand-success);
 }
-/* GitHub rows reuse the squared-off source tile: the actor is a repo identity,
-   not a person, even when we managed to map the login to a user. */
+/* A GitHub row from a login no teammate holds (an outside contributor, a bot)
+   keeps the squared-off source tile; a known teammate gets their face. */
 .wsa-feed__avatar--channel[data-provider='github'] {
   color: var(--color-text-primary);
 }
