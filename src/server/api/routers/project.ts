@@ -150,6 +150,8 @@ export const projectRouter = createTRPCRouter({
       workspaceId: z.string().optional(),
       goalId: z.number().optional(),
       status: z.array(z.string()).optional(),
+      /** Case-insensitive "name contains". */
+      query: z.string().trim().min(1).max(200).optional(),
     }).optional())
     .query(async ({ ctx, input }) => {
       console.log('🔍 [PROJECT.GETALL DEBUG] Query started', {
@@ -184,6 +186,7 @@ export const projectRouter = createTRPCRouter({
           ...(input?.status && input.status.length > 0
             ? { status: { in: input.status } }
             : {}),
+          ...(input?.query ? { name: { contains: input.query, mode: "insensitive" as const } } : {}),
           ...accessWhere,
         },
         orderBy: {
@@ -251,6 +254,63 @@ export const projectRouter = createTRPCRouter({
       });
 
       return sortedProjects;
+    }),
+
+  /**
+   * One page of the projects the caller can see, for agents and API clients
+   * (D-0104): optional workspace and case-insensitive name search, newest
+   * first with the id as tie-break, `limit` (default 50, max 100) and an
+   * id cursor. `nextCursor` is null on the last page. Same visibility as
+   * `getAll` (a workspace guest sees only the projects they're a member of);
+   * `getAll` stays the UI's unpaged array.
+   */
+  list: protectedProcedure
+    .input(
+      z
+        .object({
+          workspaceId: z.string().optional(),
+          query: z.string().trim().min(1).max(200).optional(),
+          status: z.array(z.string()).optional(),
+          limit: z.number().int().min(1).max(100).default(50),
+          cursor: z.string().optional(),
+        })
+        .optional(),
+    )
+    .query(async ({ ctx, input }) => {
+      const userId = ctx.session.user.id;
+      const limit = input?.limit ?? 50;
+      const isGuest = input?.workspaceId
+        ? await isWorkspaceGuest(ctx.db, userId, input.workspaceId)
+        : false;
+      const accessWhere = isGuest
+        ? { projectMembers: { some: { userId } } }
+        : buildProjectAccessWhere(userId);
+
+      const rows = await ctx.db.project.findMany({
+        where: {
+          ...(input?.workspaceId ? { workspaceId: input.workspaceId } : {}),
+          ...(input?.status && input.status.length > 0 ? { status: { in: input.status } } : {}),
+          ...(input?.query ? { name: { contains: input.query, mode: "insensitive" as const } } : {}),
+          ...accessWhere,
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: limit + 1,
+        ...(input?.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          status: true,
+          priority: true,
+          progress: true,
+          workspaceId: true,
+          createdAt: true,
+          workspace: { select: { slug: true, name: true } },
+        },
+      });
+      const hasMore = rows.length > limit;
+      const items = hasMore ? rows.slice(0, limit) : rows;
+      return { items, nextCursor: hasMore ? items[items.length - 1]!.id : null };
     }),
 
   /**

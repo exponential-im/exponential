@@ -182,6 +182,66 @@ describe("project router", () => {
     });
   });
 
+  describe("list — search and paging for agents (D-0104)", () => {
+    it("pages newest first with a cursor, default 50, and searches by name", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "proj-list-paging" });
+      const names = ["Kitchen remodel", "Garden", "kitchen lights", "Office", "Backyard kitchen", "Garage"];
+      for (const [i, name] of names.entries()) {
+        await createProject(db, {
+          createdById: user.id,
+          workspaceId: ws.id,
+          name,
+          createdAt: new Date(Date.UTC(2026, 0, 1 + i)),
+        });
+      }
+      const caller = createTestCaller(user.id);
+
+      const first = await caller.project.list({ workspaceId: ws.id, query: "kitchen", limit: 2 });
+      expect(first.items.map((p) => p.name)).toEqual(["Backyard kitchen", "kitchen lights"]);
+      expect(first.nextCursor).not.toBeNull();
+
+      const second = await caller.project.list({
+        workspaceId: ws.id,
+        query: "kitchen",
+        limit: 2,
+        cursor: first.nextCursor!,
+      });
+      expect(second.items.map((p) => p.name)).toEqual(["Kitchen remodel"]);
+      expect(second.nextCursor).toBeNull();
+
+      const all = await caller.project.list({ workspaceId: ws.id });
+      expect(all.items).toHaveLength(6);
+      expect(all.nextCursor).toBeNull();
+    });
+
+    it("caps limit at 100", async () => {
+      const user = await createUser(db);
+      await expect(createTestCaller(user.id).project.list({ limit: 101 })).rejects.toThrow(TRPCError);
+    });
+
+    it("lists only projects the caller can see", async () => {
+      const owner = await createUser(db);
+      const stranger = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug: "proj-list-access" });
+      await createProject(db, { createdById: owner.id, workspaceId: ws.id, name: "Private kitchen" });
+
+      const res = await createTestCaller(stranger.id).project.list({ query: "kitchen" });
+      expect(res.items).toHaveLength(0);
+    });
+
+    it("getAll takes the same name search and still returns an array", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "proj-getall-query" });
+      await createProject(db, { createdById: user.id, workspaceId: ws.id, name: "Kitchen" });
+      await createProject(db, { createdById: user.id, workspaceId: ws.id, name: "Garden" });
+
+      const res = await createTestCaller(user.id).project.getAll({ workspaceId: ws.id, query: "KITCH" });
+      expect(Array.isArray(res)).toBe(true);
+      expect(res.map((p) => p.name)).toEqual(["Kitchen"]);
+    });
+  });
+
   describe("getStatusCounts", () => {
     it("returns per-status totals scoped to the workspace", async () => {
       const user = await createUser(db);
