@@ -4,7 +4,7 @@ description: "The Decision Log: every choice your workspace made, where it came 
 section: plan
 order: 4
 icon: IconFlag
-updated: 2026-11-27
+updated: 2026-11-29
 ---
 
 A decision is a recorded choice: a short title stating the outcome, one line saying what was decided, the context and alternatives behind it, who decided and when, and where it came from, whether a meeting, a person, or an agent. The Decision Log keeps them beside the architecture decision records (ADRs) of the repositories your workspace tracks, so "why did we do it this way?" has one answer for product and engineering alike. An open question is simply a decision that has not been made yet.
@@ -46,7 +46,7 @@ The decision's page shows the title (the pencil beside it edits the title), the 
 
 ## How a Pillar groups its decisions
 
-A Pillar's page groups its decisions by what each is linked to: one group for each scope, feature or ticket. A scope's group is named with its feature, for example "Geocoding of signals > V5: Dataminr text location". Each group header shows the count and the newest decided date.
+A [Pillar](/docs/plan/pillars) is a standing area of work with its own page. A Pillar's page groups its decisions by what each is linked to: one group for each scope, feature or ticket. A scope's group is named with its feature, for example "Geocoding of signals > V5: Dataminr text location". Each group header shows the count and the newest decided date.
 
 - **General** holds the decisions with no link, the ones that apply to the whole Pillar. It is always first and starts open.
 - The other groups start collapsed, newest first. Click a header to open it.
