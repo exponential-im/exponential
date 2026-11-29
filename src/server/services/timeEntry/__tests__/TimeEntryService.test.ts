@@ -1085,7 +1085,10 @@ describe("TimeEntryService.confirmDay", () => {
       }),
     );
     expect(dbMock.timeEntry.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ["p1", "p2", "p3"] } },
+      where: {
+        status: "PROPOSED",
+        OR: rows.map((row) => ({ id: row.id, updatedAt: row.updatedAt })),
+      },
       data: { status: "CONFIRMED" },
     });
     // One increment per Action: 30 + 22 on action-1, 52 on action-2.
@@ -1120,6 +1123,93 @@ describe("TimeEntryService.confirmDay", () => {
     expect(dbMock.timeEntry.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ workspaceId: "ws-1" }) }),
     );
+  });
+
+  it("refuses rather than double-counts when a row changed since it was read", async () => {
+    const rows = [buildProposed({ id: "p1" }), buildProposed({ id: "p2" })];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.timeEntry.findMany.mockResolvedValueOnce(rows as any);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.timeEntry.updateMany.mockResolvedValueOnce({ count: 1 } as any);
+    const svc = new TimeEntryService(dbMock);
+    await expect(svc.confirmDay({ userId: "user-1", dayStart, dayEnd })).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(dbMock.action.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("TimeEntryService.autoConfirmDue (ADR-0088)", () => {
+  const now = new Date("2026-11-29T12:00:00Z");
+  const cutoff = new Date("2026-11-27T12:00:00Z");
+
+  it("confirms only opted-in people's high-confidence, placed, untouched-for-48h worklog time", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.user.findMany.mockResolvedValueOnce([{ id: "user-1" }] as any);
+    const row = buildProposed({
+      id: "p1",
+      actionId: "action-1",
+      startedAt: new Date("2026-11-26T09:00:00Z"),
+      endedAt: new Date("2026-11-26T09:45:00Z"),
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.timeEntry.findMany.mockResolvedValueOnce([row] as any);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.timeEntry.updateMany.mockResolvedValueOnce({ count: 1 } as any);
+
+    const svc = new TimeEntryService(dbMock);
+    expect(await svc.autoConfirmDue({ now })).toEqual({ users: 1, confirmed: 1, failedUserIds: [] });
+
+    expect(dbMock.user.findMany).toHaveBeenCalledWith({
+      where: { timeAutoConfirm: true },
+      select: { id: true },
+    });
+    expect(dbMock.timeEntry.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: "user-1",
+          source: "claude-desktop",
+          placementConfidence: "high",
+          createdByAgentId: { not: null },
+          updatedAt: { lte: cutoff },
+          action: { OR: [{ ticketId: { not: null } }, { projectId: { not: null } }] },
+          status: "PROPOSED",
+          endedAt: { not: null },
+        },
+      }),
+    );
+    expect(dbMock.timeEntry.updateMany).toHaveBeenCalledWith({
+      where: { status: "PROPOSED", OR: [{ id: "p1", updatedAt: row.updatedAt }] },
+      data: { autoConfirmedAt: now, status: "CONFIRMED" },
+    });
+    expect(dbMock.action.update).toHaveBeenCalledWith({
+      where: { id: "action-1" },
+      data: { timeSpentMins: { increment: 45 } },
+    });
+  });
+
+  it("one person's failure doesn't skip the people after them", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.user.findMany.mockResolvedValueOnce([{ id: "user-1" }, { id: "user-2" }] as any);
+    const r1 = buildProposed({ id: "p1" });
+    const r2 = buildProposed({ id: "p2", userId: "user-2" });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.timeEntry.findMany.mockResolvedValueOnce([r1] as any).mockResolvedValueOnce([r2] as any);
+    // user-1's row changed mid-run (CONFLICT); user-2's goes through.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.timeEntry.updateMany.mockResolvedValueOnce({ count: 0 } as any).mockResolvedValueOnce({ count: 1 } as any);
+
+    const svc = new TimeEntryService(dbMock);
+    expect(await svc.autoConfirmDue({ now })).toEqual({ users: 2, confirmed: 1, failedUserIds: ["user-1"] });
+  });
+
+  it("does nothing when nobody opted in", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.user.findMany.mockResolvedValueOnce([] as any);
+    const svc = new TimeEntryService(dbMock);
+    expect(await svc.autoConfirmDue({ now })).toEqual({ users: 0, confirmed: 0, failedUserIds: [] });
+    expect(dbMock.timeEntry.findMany).not.toHaveBeenCalled();
   });
 });
 

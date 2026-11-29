@@ -96,6 +96,8 @@ const explicitEntryInput = z
     status: z.enum(["PROPOSED", "CONFIRMED"]).optional(),
     sourceRef: z.string().min(1).max(500).optional(),
     note: z.string().max(1000).optional(),
+    /** How sure the writer was of the Action placement; only "high" is auto-confirmable (ADR-0088). */
+    placementConfidence: z.enum(["high", "medium", "low"]).optional(),
   })
   .refine((v) => v.endedAt.getTime() > v.startedAt.getTime(), {
     message: "endedAt must be after startedAt",
@@ -125,6 +127,7 @@ export const timeEntryRouter = createTRPCRouter({
         sourceRef: input.sourceRef,
         note: input.note,
         createdByAgentId: principal.createdByAgentId,
+        placementConfidence: input.placementConfidence ?? null,
       });
     }),
 
@@ -294,6 +297,7 @@ export const timeEntryRouter = createTRPCRouter({
         sourceRef: input.sourceRef,
         note: input.note,
         createdByAgentId: principal.createdByAgentId,
+        placementConfidence: input.placementConfidence ?? null,
       });
     }),
 
@@ -319,6 +323,32 @@ export const timeEntryRouter = createTRPCRouter({
         dayEnd: new Date(input.date.getTime() + 24 * 60 * 60 * 1000),
         workspaceId: input.workspaceId ?? null,
       });
+    }),
+
+  /** Whether the person has opted in to auto-confirm (ADR-0088). */
+  getAutoConfirm: apiKeyMiddleware.query(async ({ ctx }) => {
+    const principal = await resolveTimeEntryPrincipal(ctx);
+    const user = await ctx.db.user.findUnique({
+      where: { id: principal.ownerUserId },
+      select: { timeAutoConfirm: true },
+    });
+    return { enabled: user?.timeAutoConfirm ?? false };
+  }),
+
+  /**
+   * Opt in or out of auto-confirm: high-confidence Proposed time untouched
+   * for 48h is confirmed by the hourly cron (ADR-0088). Human-only — it hands
+   * confirmation to a rule, which only the person can decide.
+   */
+  setAutoConfirm: apiKeyMiddleware
+    .input(z.object({ enabled: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      await assertHumanPrincipal(ctx);
+      await ctx.db.user.update({
+        where: { id: ctx.userId },
+        data: { timeAutoConfirm: input.enabled },
+      });
+      return { enabled: input.enabled };
     }),
 
   /**

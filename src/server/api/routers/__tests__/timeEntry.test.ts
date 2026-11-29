@@ -804,6 +804,62 @@ describe("timeEntry.confirmDay — human-only", () => {
   });
 });
 
+describe("timeEntry auto-confirm (ADR-0088)", () => {
+  let db: DeepMockProxy<PrismaClient>;
+
+  beforeEach(() => {
+    db = getDbMock();
+    mockReset(db);
+    vi.mocked(recordActivity).mockClear();
+    withTransaction(db);
+  });
+
+  it("the agent's placementConfidence is stored on the Proposed entry", async () => {
+    arrangeAgent(db);
+    arrangeAction(db, OWNER_ID);
+    db.timeEntry.findFirst.mockResolvedValue(null);
+    db.timeEntry.findMany.mockResolvedValueOnce([] as never).mockResolvedValueOnce([] as never);
+    db.timeEntry.create.mockResolvedValue(entryRow({ sourceRef: "claude-session:s1#0" }) as never);
+
+    await agentCaller(db).timeEntry.upsertBySourceRef({
+      actionId: ACTION_ID,
+      startedAt: START,
+      endedAt: END,
+      source: "claude-desktop",
+      sourceRef: "claude-session:s1#0",
+      placementConfidence: "high",
+    });
+
+    expect(db.timeEntry.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ placementConfidence: "high", status: "PROPOSED" }),
+      }),
+    );
+  });
+
+  it("an agent key cannot opt the person in", async () => {
+    await expect(agentCaller(db).timeEntry.setAutoConfirm({ enabled: true })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it.each(ZOE_TOKEN_TYPES)("a %s token cannot opt the person in (ADR-0070)", async (tokenType) => {
+    db.user.findUnique.mockResolvedValue({ isAgent: false } as never);
+    await expect(callerWithToken(db, tokenType).timeEntry.setAutoConfirm({ enabled: true })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(db.user.update).not.toHaveBeenCalled();
+  });
+
+  it("the person opts in, and reads it back", async () => {
+    db.user.findUnique.mockResolvedValue({ isAgent: false, timeAutoConfirm: true } as never);
+    expect(await humanCaller(db).timeEntry.setAutoConfirm({ enabled: true })).toEqual({ enabled: true });
+    expect(db.user.update).toHaveBeenCalledWith({ where: { id: OWNER_ID }, data: { timeAutoConfirm: true } });
+    expect(await humanCaller(db).timeEntry.getAutoConfirm()).toEqual({ enabled: true });
+  });
+});
+
 describe("timeEntry.listByDateRange under an agent key", () => {
   it("lists the OWNER's entries, not the shadow user's", async () => {
     const db = getDbMock();

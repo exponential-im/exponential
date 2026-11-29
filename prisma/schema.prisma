@@ -103,6 +103,9 @@ model User {
   onboardingStep                 Int                             @default(1)
   welcomeCompletedAt             DateTime?
   welcomeSetupState              Json?
+  /// Opt-in: Proposed time placed at high confidence and untouched for 48h is
+  /// confirmed by the hourly cron (ADR-0088). Off by default.
+  timeAutoConfirm                Boolean                         @default(false)
   /// Deprecated (unread since the onboarding wizard was retired for the /welcome flow — ADR-0044); dropped in a later migration (V4).
   projectSetupCompletedAt        DateTime?
   /// Deprecated (unread since the onboarding wizard was retired for the /welcome flow — ADR-0044); dropped in a later migration (V4).
@@ -1412,6 +1415,12 @@ model TimeEntry {
   sourceRef   String?
   /// One line shown in the day view and list row.
   note        String?
+  /// How sure the writer was of the entry's Action placement: "high" |
+  /// "medium" | "low"; null for human-made entries. Only "high" is eligible
+  /// for auto-confirm (ADR-0088).
+  placementConfidence String?
+  /// Set when the auto-confirm cron, not the person, confirmed the entry.
+  autoConfirmedAt     DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 

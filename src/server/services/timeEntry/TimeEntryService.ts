@@ -102,7 +102,14 @@ export interface CreateInput {
   note?: string | null;
   /** The ExternalAgent that wrote the row; null for human-made entries. */
   createdByAgentId?: string | null;
+  /** How sure the writer was of the Action placement; only "high" can be auto-confirmed (ADR-0088). */
+  placementConfidence?: PlacementConfidence | null;
 }
+
+export type PlacementConfidence = "high" | "medium" | "low";
+
+/** Proposed time older than this, untouched, is auto-confirmed for people who opted in (ADR-0088). */
+export const AUTO_CONFIRM_AFTER_MS = 48 * 60 * 60 * 1000;
 
 interface GetActiveInput {
   userId: string;
@@ -348,6 +355,7 @@ export class TimeEntryService {
           sourceRef: input.sourceRef ?? null,
           note: input.note ?? null,
           createdByAgentId: input.createdByAgentId ?? null,
+          placementConfidence: input.placementConfidence ?? null,
         },
         include: {
           action: {
@@ -527,6 +535,9 @@ export class TimeEntryService {
               source: input.source,
               note: input.note ?? null,
               createdByAgentId: input.createdByAgentId ?? null,
+              // A re-run re-states its confidence; a placement that got weaker
+              // must stop being eligible for auto-confirm.
+              placementConfidence: input.placementConfidence ?? null,
             },
             include: ACTION_INCLUDE,
           }),
@@ -565,23 +576,93 @@ export class TimeEntryService {
     dayEnd: Date;
     workspaceId?: string | null;
   }): Promise<{ confirmed: number }> {
+    return this.confirmWhere({
+      userId: input.userId,
+      startedAt: { gte: input.dayStart, lt: input.dayEnd },
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+    });
+  }
+
+  /**
+   * Auto-confirm (ADR-0088): for every person who opted in (`User.timeAutoConfirm`),
+   * confirm their Proposed Daily worklog time that an agent placed at **high**
+   * confidence on an Action that still has a Ticket or Project, and that nobody
+   * has touched for 48 hours. Same effects as `confirmDay` (spent time, activity),
+   * plus `autoConfirmedAt` so the day view can tell it apart from a person's
+   * confirmation. Called by the hourly cron; never by an agent principal.
+   */
+  async autoConfirmDue(input: {
+    now: Date;
+  }): Promise<{ users: number; confirmed: number; failedUserIds: string[] }> {
+    const cutoff = new Date(input.now.getTime() - AUTO_CONFIRM_AFTER_MS);
+    const users = await this.db.user.findMany({
+      where: { timeAutoConfirm: true },
+      select: { id: true },
+    });
+    let confirmed = 0;
+    const failedUserIds: string[] = [];
+    for (const user of users) {
+      // One person's failure (a CONFLICT from a concurrent edit, a bad row)
+      // must not skip everyone after them; their entries retry next hour.
+      try {
+        confirmed += await this.autoConfirmUser(user.id, cutoff, input.now);
+      } catch (error) {
+        failedUserIds.push(user.id);
+        console.error(`[autoConfirmDue] user ${user.id} failed:`, error);
+      }
+    }
+    return { users: users.length, confirmed, failedUserIds };
+  }
+
+  private async autoConfirmUser(userId: string, cutoff: Date, now: Date): Promise<number> {
+    const result = await this.confirmWhere(
+      {
+        userId,
+        source: "claude-desktop",
+        placementConfidence: "high",
+        createdByAgentId: { not: null },
+        updatedAt: { lte: cutoff },
+        action: { OR: [{ ticketId: { not: null } }, { projectId: { not: null } }] },
+      },
+      { autoConfirmedAt: now },
+    );
+    return result.confirmed;
+  }
+
+  /**
+   * Confirm every completed PROPOSED entry matching `where`: status flips to
+   * CONFIRMED, each affected Action's `timeSpentMins` is incremented ONCE by the
+   * sum of its newly-confirmed durations, all in one transaction; one
+   * `time_entry` activity event per entry is emitted after commit.
+   */
+  private async confirmWhere(
+    where: Prisma.TimeEntryWhereInput,
+    extra: Prisma.TimeEntryUpdateManyMutationInput = {},
+  ): Promise<{ confirmed: number }> {
     const confirmedRows = await this.db.$transaction(async (tx) => {
       const rows = await tx.timeEntry.findMany({
-        where: {
-          userId: input.userId,
-          status: "PROPOSED",
-          startedAt: { gte: input.dayStart, lt: input.dayEnd },
-          endedAt: { not: null },
-          ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-        },
+        where: { ...where, status: "PROPOSED", endedAt: { not: null } },
         include: { action: { select: { name: true } } },
       });
       if (rows.length === 0) return rows;
 
-      await tx.timeEntry.updateMany({
-        where: { id: { in: rows.map((row) => row.id) } },
-        data: { status: "CONFIRMED" },
+      // Write only the versions just read: if a person confirmed or edited a
+      // row, or a worklog re-run moved it or lowered its confidence, since the
+      // read, its `updatedAt` no longer matches and nothing is confirmed —
+      // so spent time is never counted twice or from a stale Action/duration.
+      const flipped = await tx.timeEntry.updateMany({
+        where: {
+          status: "PROPOSED",
+          OR: rows.map((row) => ({ id: row.id, updatedAt: row.updatedAt })),
+        },
+        data: { ...extra, status: "CONFIRMED" },
       });
+      if (flipped.count !== rows.length) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "Some entries changed while being confirmed; try again",
+        });
+      }
 
       const minutesByAction = new Map<string, number>();
       for (const row of rows) {
