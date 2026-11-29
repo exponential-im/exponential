@@ -14,9 +14,11 @@ const shots = only.length ? DOC_SHOTS.filter((s) => only.includes(s.file)) : DOC
 
 function resolvePath(shot: DocShot): string {
   const fixture = loadFixture();
+  const okrYear = new URL(fixture.okrUrl, "http://localhost").searchParams.get("year") ?? "";
   return shot.path
     .replace("{ws}", fixture.workspaceSlug)
-    .replace("{product}", fixture.productSlug);
+    .replace("{product}", fixture.productSlug)
+    .replace("{okrYear}", okrYear);
 }
 
 for (const scheme of ["dark", "light"] as const) {
