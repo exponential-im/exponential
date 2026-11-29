@@ -85,6 +85,11 @@ export function useWorkspaceNavLayout(workspaceId: string | null) {
   const saveLayout = useCallback(
     (next: NavSection[]) => {
       if (!workspaceId || isLoading) return;
+      // Drop any layout fetch still in flight (the refetch after the last
+      // save): it predates this edit, and landing after the optimistic write
+      // below it would put the older server copy back, so the next edit would
+      // be built on that copy and silently undo this one.
+      void utils.navigationPreference.getWorkspaceLayout.cancel({ workspaceId });
       // Optimistic: the sidebar re-renders from the cache immediately.
       utils.navigationPreference.getWorkspaceLayout.setData(
         { workspaceId },

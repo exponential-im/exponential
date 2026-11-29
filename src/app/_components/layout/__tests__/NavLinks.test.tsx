@@ -13,6 +13,7 @@ const {
   mockSetWorkspaceLayoutData,
   mockPillarList,
   mockFavouriteList,
+  mockCancelWorkspaceLayout,
 } = vi.hoisted(() => ({
   mockUseWorkspace: vi.fn(),
   mockUsePathname: vi.fn(() => '/today'),
@@ -23,6 +24,7 @@ const {
   mockSetWorkspaceLayoutData: vi.fn(),
   mockPillarList: vi.fn(() => ({ data: [] as { id: string; name: string }[] })),
   mockFavouriteList: vi.fn(() => ({ data: [] as unknown[] })),
+  mockCancelWorkspaceLayout: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock('~/providers/WorkspaceProvider', () => ({
@@ -37,7 +39,7 @@ vi.mock('~/trpc/react', () => ({
   api: {
     useUtils: () => ({
       navigationPreference: {
-        getWorkspaceLayout: { invalidate: vi.fn(), setData: mockSetWorkspaceLayoutData },
+        getWorkspaceLayout: { invalidate: vi.fn(), cancel: mockCancelWorkspaceLayout, setData: mockSetWorkspaceLayoutData },
       },
     }),
     navigationPreference: {
@@ -172,6 +174,17 @@ describe('NavLinks — sections', () => {
     expect(call?.workspaceId).toBe('ws1');
     expect(call?.layout.find((s) => s.id === 'align')?.collapsed).toBe(true);
     expect(call?.layout.find((s) => s.id === 'deliver')?.collapsed).toBeFalsy();
+  });
+
+  it('drops a layout fetch still in flight before writing an edit, so it cannot land over the edit', () => {
+    mockGetPreferences.mockReturnValue({ data: { navLayout: null }, isLoading: false });
+    mockCancelWorkspaceLayout.mockClear();
+    render(<NavLinks />);
+    fireEvent.click(screen.getByRole('button', { name: 'Plan' }));
+    expect(mockCancelWorkspaceLayout).toHaveBeenCalledWith({ workspaceId: 'ws1' });
+    expect(mockCancelWorkspaceLayout.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSetWorkspaceLayoutData.mock.invocationCallOrder[0] ?? 0,
+    );
   });
 
   it('hides the items of a section saved as collapsed', () => {

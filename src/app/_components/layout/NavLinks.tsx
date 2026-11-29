@@ -694,7 +694,11 @@ export function NavLinks({ onCustomize }: { onCustomize?: () => void } = {}): Re
         updateSection(section.id, { hidden: true });
         notifications.show({
           title: `${section.name} hidden`,
-          message: 'Bring it back from Customize sidebar, or the More menu at the bottom.',
+          // More can unhide Favourites and Recents; for other sections it
+          // only lists their pages, so point at the customiser instead.
+          message: isListSection(section.id)
+            ? 'Bring it back from More at the bottom of the sidebar, or from Customize sidebar.'
+            : 'Bring it back from Customize sidebar. Its pages stay one click away under More.',
         });
       },
       onCustomize,
