@@ -796,7 +796,26 @@ export class TimeEntryService {
           })
         : [];
 
-    return computeDayReport(rows, products, input.dayStart, input.dayEnd);
+    // A manual entry that began before the day (an overnight Timer) is judged
+    // against the person's entries since it began, not only today's: its
+    // "first switch" may have been yesterday evening (decision 2026-11-29).
+    const earliestManual = rows
+      .filter((r) => (r.source === "plugin" || r.source === "manual") && r.startedAt < input.dayStart)
+      .reduce<Date | null>((min, r) => (min === null || r.startedAt < min ? r.startedAt : min), null);
+    const context =
+      earliestManual === null
+        ? []
+        : await this.db.timeEntry.findMany({
+            where: {
+              userId: input.userId,
+              id: { notIn: rows.map((r) => r.id) },
+              startedAt: { lt: input.dayStart },
+              endedAt: { gt: earliestManual },
+            },
+            select: { id: true, actionId: true, source: true, startedAt: true, endedAt: true },
+          });
+
+    return computeDayReport(rows, products, input.dayStart, input.dayEnd, new Date(), context);
   }
 
   /**
