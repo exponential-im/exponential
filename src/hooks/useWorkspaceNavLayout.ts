@@ -19,6 +19,15 @@ function enqueue(workspaceId: string, task: () => Promise<unknown>): void {
 }
 
 /**
+ * Saves queued or in flight per workspace. A save that lands refetches the
+ * layout only when it was the last one: refetching earlier would put the
+ * server's copy, which lacks the edits still queued, over the optimistic
+ * cache, and an edit made in that gap (a fold, then "Move up" a moment later)
+ * would be built on the stale copy and undo the queued one.
+ */
+const pendingSaves = new Map<string, number>();
+
+/**
  * The sidebar layout in effect for a workspace, and a serialised saver for it.
  *
  * Resolution order (ADR-0073): the user's layout for this workspace, then their
@@ -50,9 +59,10 @@ export function useWorkspaceNavLayout(workspaceId: string | null) {
     workspaceLayout?.navLayout ?? preferences?.navLayout ?? null,
   );
 
-  // Success and failure both refetch: on failure that rolls the optimistic
-  // cache back to what the server holds, and the toast says so, whether the
-  // edit came from the panel or from a fold in the ordinary sidebar.
+  // Failure refetches at once: that rolls the optimistic cache back to what
+  // the server holds, and the toast says so, whether the edit came from the
+  // panel or from a fold in the ordinary sidebar. Success refetches once the
+  // last queued save lands (see `pendingSaves`).
   const refetch = () => {
     if (workspaceId) {
       void utils.navigationPreference.getWorkspaceLayout.invalidate({ workspaceId });
@@ -66,10 +76,7 @@ export function useWorkspaceNavLayout(workspaceId: string | null) {
       color: "red",
     });
   };
-  const update = api.navigationPreference.updateWorkspaceLayout.useMutation({
-    onSuccess: refetch,
-    onError,
-  });
+  const update = api.navigationPreference.updateWorkspaceLayout.useMutation({ onError });
   const reset = api.navigationPreference.resetWorkspaceLayout.useMutation({
     onSuccess: refetch,
     onError,
@@ -83,7 +90,16 @@ export function useWorkspaceNavLayout(workspaceId: string | null) {
         { workspaceId },
         { navLayout: next },
       );
-      enqueue(workspaceId, () => update.mutateAsync({ workspaceId, layout: next }));
+      pendingSaves.set(workspaceId, (pendingSaves.get(workspaceId) ?? 0) + 1);
+      enqueue(workspaceId, async () => {
+        try {
+          await update.mutateAsync({ workspaceId, layout: next });
+        } finally {
+          const left = (pendingSaves.get(workspaceId) ?? 1) - 1;
+          pendingSaves.set(workspaceId, left);
+          if (left === 0) void utils.navigationPreference.getWorkspaceLayout.invalidate({ workspaceId });
+        }
+      });
     },
     [workspaceId, isLoading, update, utils],
   );

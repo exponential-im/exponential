@@ -37,6 +37,8 @@ import {
   DEFAULT_NAV_LAYOUT,
   NAV_ITEM_CONFIG,
   SHORTCUTS_SECTION_ID,
+  FAVOURITES_SECTION_ID,
+  isListSection,
   addSection,
   addShortcut,
   isCustomNavItem,
@@ -193,6 +195,13 @@ function SortableSectionBlock({ section, onToggle, onRename, onRemove, onToggleI
           </button>
         )}
       </div>
+      {isListSection(section.id) ? (
+        <div className="sb-cz-items">
+          <div className="sb-cz-empty">
+            {section.id === FAVOURITES_SECTION_ID ? "Pages you favourite" : "Pages you opened lately"}
+          </div>
+        </div>
+      ) : (
       <SortableContext items={section.items.map((i) => itmId(section.id, i.id))} strategy={verticalListSortingStrategy}>
         <div className="sb-cz-items">
           {section.items.map((item) => (
@@ -207,6 +216,7 @@ function SortableSectionBlock({ section, onToggle, onRename, onRemove, onToggleI
           {section.items.length === 0 && <div className="sb-cz-empty">Drag items here</div>}
         </div>
       </SortableContext>
+      )}
     </div>
   );
 }
@@ -290,7 +300,8 @@ export function SidebarCustomizePanel({ onDone }: SidebarCustomizePanelProps): R
       const base = prev ?? layout;
       const source = base.find((s) => s.items.some((i) => i.id === a.itemId));
       const target = base.find((s) => s.id === o.sectionId);
-      if (!source || !target || source.id === target.id) return base;
+      // Favourites and Recents list their own rows; they take no items.
+      if (!source || !target || source.id === target.id || isListSection(target.id)) return base;
       const item = source.items.find((i) => i.id === a.itemId);
       if (!item) return base;
       const overIdx = o.type === "item" ? target.items.findIndex((i) => i.id === o.itemId) : target.items.length;

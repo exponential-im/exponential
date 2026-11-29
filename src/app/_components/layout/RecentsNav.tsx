@@ -36,7 +36,7 @@ const KIND_ICONS: Record<RecentKind, Icon> = {
 const EMPTY: RecentEntry[] = [];
 
 /** The current workspace's recents, live across tabs. */
-function useRecents(workspaceId: string | null | undefined): RecentEntry[] {
+export function useRecents(workspaceId: string | null | undefined): RecentEntry[] {
   // A fresh array on every read would make useSyncExternalStore loop; cache
   // per raw storage string instead.
   return useSyncExternalStore(
@@ -136,7 +136,18 @@ export function RecentsRecorder(): null {
  * "Recents" sidebar section: the last few entities opened in this workspace
  * on this device, newest first. Hidden when empty and in the rail.
  */
-export function RecentsNav(): React.JSX.Element | null {
+export function RecentsNav({
+  heading,
+  collapsed = false,
+  limit = 5,
+}: {
+  /** The section heading; a plain label when absent (the guest view). */
+  heading?: React.ReactNode;
+  /** Folded shut: the heading shows, the rows do not. */
+  collapsed?: boolean;
+  /** At most this many rows. */
+  limit?: number;
+} = {}): React.JSX.Element | null {
   const { workspaceId } = useWorkspace();
   const mode = useSidebarMode();
   const recents = useRecents(workspaceId);
@@ -145,14 +156,16 @@ export function RecentsNav(): React.JSX.Element | null {
 
   return (
     <div className="sb-section">
-      <SectionLabel>Recent</SectionLabel>
-      <div className="sb-group sb-group--secondary">
-        {recents.map((entry) => (
-          <NavLink key={entry.href} href={entry.href} icon={KIND_ICONS[entry.kind]} title={entry.title} exact>
-            {entry.title}
-          </NavLink>
-        ))}
-      </div>
+      {heading ?? <SectionLabel>Recent</SectionLabel>}
+      {!collapsed && (
+        <div id="sb-section-recents" className="sb-group sb-group--secondary">
+          {recents.slice(0, limit).map((entry) => (
+            <NavLink key={entry.href} href={entry.href} icon={KIND_ICONS[entry.kind]} title={entry.title} exact>
+              {entry.title}
+            </NavLink>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

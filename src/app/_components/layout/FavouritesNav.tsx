@@ -35,6 +35,24 @@ const PAGE_ICONS: Record<string, Icon> = {
   settings: IconSettings,
 };
 
+/** The current user's favourites in the active workspace (shared query cache). */
+export function useFavourites() {
+  const { workspaceId } = useWorkspace();
+  return api.favorite.list.useQuery(
+    { workspaceId: workspaceId ?? undefined },
+    { enabled: !!workspaceId },
+  ).data;
+}
+
+interface ListSectionProps {
+  /** The section heading; a plain label when absent (the guest view). */
+  heading?: React.ReactNode;
+  /** Folded shut: the heading shows, the rows do not. */
+  collapsed?: boolean;
+  /** At most this many rows. */
+  limit?: number;
+}
+
 /**
  * "Favourites" sidebar section. Lists the current user's favourites scoped to
  * the active workspace (per-user dynamic data from a tRPC query). OKR rows
@@ -44,15 +62,12 @@ const PAGE_ICONS: Record<string, Icon> = {
  * control. Renders nothing when there are no favourites, and nothing in the
  * rail, where the generic page glyphs would not tell the rows apart.
  */
-export function FavouritesNav(): React.JSX.Element | null {
+export function FavouritesNav({ heading, collapsed = false, limit }: ListSectionProps = {}): React.JSX.Element | null {
   const { workspaceId, workspaceSlug } = useWorkspace();
   const mode = useSidebarMode();
   const utils = api.useUtils();
 
-  const { data: favourites } = api.favorite.list.useQuery(
-    { workspaceId: workspaceId ?? undefined },
-    { enabled: !!workspaceId },
-  );
+  const favourites = useFavourites();
 
   const toggle = api.favorite.toggle.useMutation({
     onMutate: async (vars) => {
@@ -81,9 +96,10 @@ export function FavouritesNav(): React.JSX.Element | null {
 
   return (
     <div className="sb-section">
-      <SectionLabel>Favourites</SectionLabel>
-      <div className="sb-group sb-group--secondary">
-        {favourites.map((fav) => {
+      {heading ?? <SectionLabel>Favourites</SectionLabel>}
+      {!collapsed && (
+      <div id="sb-section-favourites" className="sb-group sb-group--secondary">
+        {favourites.slice(0, limit).map((fav) => {
           const href =
             fav.entityType === "page"
               ? `/w/${workspaceSlug}/${fav.entityId}`
@@ -122,6 +138,7 @@ export function FavouritesNav(): React.JSX.Element | null {
           );
         })}
       </div>
+      )}
     </div>
   );
 }

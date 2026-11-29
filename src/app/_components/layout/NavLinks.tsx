@@ -25,9 +25,20 @@ import {
   IconDots,
   IconListCheck,
   IconAdjustmentsHorizontal,
+  IconArrowUp,
+  IconArrowDown,
+  IconEye,
+  IconEyeOff,
+  IconHash,
+  IconCheck,
+  IconChevronLeft,
   type Icon,
 } from "@tabler/icons-react";
+import { useState } from "react";
 import { Menu } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { FavouritesNav, useFavourites } from "./FavouritesNav";
+import { RecentsNav, useRecents } from "./RecentsNav";
 import { InboxCount } from "./InboxCount";
 import { PillarIcon } from "~/app/_components/pillars/PillarIcon";
 import { TodayCount } from "./TodayCount";
@@ -38,10 +49,16 @@ import { WIKI_ROUTE } from "~/lib/wiki/wikiLinks";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { api } from "~/trpc/react";
 import {
+  FAVOURITES_SECTION_ID,
   MENU_PICKER_HREF,
   NAV_ITEM_CONFIG,
+  RECENTS_SECTION_ID,
+  SECTION_LIMIT_OPTIONS,
   SHORTCUTS_SECTION_ID,
   isCustomNavItem,
+  isListSection,
+  moveSection,
+  sectionLimit,
   type NavItem,
   type NavSection,
 } from "~/lib/navLayout";
@@ -222,6 +239,163 @@ function DisclosableNavLink({
   );
 }
 
+/** What a section's ⋯ menu can do. An absent handler leaves its entry out (or disabled, for moves). */
+export interface SectionMenuActions {
+  /** Rows shown now; with `onLimit`, adds the "Show" entry (list sections only). */
+  limit?: number;
+  onLimit?: (limit: number) => void;
+  /** Absent when the section is already first / last: the entry shows disabled. */
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  onHide: () => void;
+  onCustomize?: () => void;
+}
+
+/**
+ * The ⋯ button at the right end of a section heading, shown on hover or
+ * focus, as in Notion. "Show" swaps the dropdown to the row counts (this
+ * Mantine has no nested menus) with a back row to return.
+ */
+function SectionMenu({ label, limit, onLimit, onMoveUp, onMoveDown, onHide, onCustomize }: SectionMenuActions & { label: string }): React.ReactElement {
+  const [opened, setOpened] = useState(false);
+  const [view, setView] = useState<'main' | 'show'>('main');
+  const close = () => setOpened(false);
+
+  return (
+    <Menu
+      opened={opened}
+      onChange={(next) => {
+        setOpened(next);
+        if (next) setView('main');
+      }}
+      shadow="md"
+      width={220}
+      position="bottom-end"
+      withinPortal
+    >
+      <Menu.Target>
+        <button
+          type="button"
+          className="sb-section-head__menu"
+          aria-label={`${label} section options`}
+          title="Section options"
+        >
+          <IconDots size={14} />
+        </button>
+      </Menu.Target>
+      <Menu.Dropdown>
+        {view === 'show' && onLimit ? (
+          <>
+            <Menu.Item
+              leftSection={<IconChevronLeft size={16} />}
+              closeMenuOnClick={false}
+              onClick={() => setView('main')}
+            >
+              Show
+            </Menu.Item>
+            <Menu.Divider />
+            {SECTION_LIMIT_OPTIONS.map((n) => (
+              <Menu.Item
+                key={n}
+                rightSection={n === limit ? <IconCheck size={14} /> : null}
+                aria-checked={n === limit}
+                onClick={() => {
+                  onLimit(n);
+                  close();
+                }}
+              >
+                {n} items
+              </Menu.Item>
+            ))}
+          </>
+        ) : (
+          <>
+            {onLimit && (
+              <>
+                <Menu.Item
+                  leftSection={<IconHash size={16} />}
+                  rightSection={
+                    <span className="sb-section-menu__value">
+                      {limit}
+                      <IconChevronRight size={14} />
+                    </span>
+                  }
+                  closeMenuOnClick={false}
+                  onClick={() => setView('show')}
+                >
+                  Show
+                </Menu.Item>
+                <Menu.Divider />
+              </>
+            )}
+            <Menu.Item
+              leftSection={<IconArrowUp size={16} />}
+              disabled={!onMoveUp}
+              onClick={onMoveUp}
+            >
+              Move up
+            </Menu.Item>
+            <Menu.Item
+              leftSection={<IconArrowDown size={16} />}
+              disabled={!onMoveDown}
+              onClick={onMoveDown}
+            >
+              Move down
+            </Menu.Item>
+            <Menu.Item leftSection={<IconEyeOff size={16} />} onClick={onHide}>
+              Hide section
+            </Menu.Item>
+            {onCustomize && (
+              <>
+                <Menu.Divider />
+                <Menu.Item leftSection={<IconAdjustmentsHorizontal size={16} />} onClick={onCustomize}>
+                  Customize sidebar
+                </Menu.Item>
+              </>
+            )}
+          </>
+        )}
+      </Menu.Dropdown>
+    </Menu>
+  );
+}
+
+/**
+ * A section heading: the name with a chevron beside it that folds the
+ * section, and, when `menu` is given, the ⋯ menu at the right end.
+ */
+export function SectionHeading({
+  sectionId,
+  label,
+  collapsed,
+  onToggle,
+  menu,
+}: {
+  sectionId: string;
+  label: string;
+  collapsed: boolean;
+  onToggle: () => void;
+  menu?: SectionMenuActions;
+}): React.ReactElement {
+  return (
+    <div className={`sb-section-head ${menu ? 'sb-section-head--menu' : ''}`}>
+      <button
+        type="button"
+        className="sb-section-header"
+        aria-expanded={!collapsed}
+        aria-controls={`sb-section-${sectionId}`}
+        onClick={onToggle}
+      >
+        <span className="sb-section-header__label">{label}</span>
+        <span className="sb-section-header__chevron" aria-hidden="true">
+          <IconChevronDown size={12} />
+        </span>
+      </button>
+      {menu && <SectionMenu label={label} {...menu} />}
+    </div>
+  );
+}
+
 /**
  * One configurable section: a heading that folds the items under it, the
  * fold persisted on the user's nav layout so it follows them between
@@ -234,12 +408,14 @@ function NavSectionBlock({
   section,
   items,
   onToggleCollapsed,
+  menu,
   workspaceId,
   workspaceSlug,
 }: {
   section: NavSection;
   items: NavItem[];
   onToggleCollapsed: (sectionId: string) => void;
+  menu?: SectionMenuActions;
   workspaceId: string;
   workspaceSlug: string;
 }): React.ReactElement {
@@ -252,18 +428,13 @@ function NavSectionBlock({
   return (
     <div className="sb-section">
       {showHeading && (
-        <button
-          type="button"
-          className="sb-section-header"
-          aria-expanded={!collapsed}
-          aria-controls={itemsId}
-          onClick={() => onToggleCollapsed(section.id)}
-        >
-          <span className="sb-section-header__label">{section.name}</span>
-          <span className="sb-section-header__chevron" aria-hidden="true">
-            <IconChevronDown size={12} />
-          </span>
-        </button>
+        <SectionHeading
+          sectionId={section.id}
+          label={section.name}
+          collapsed={collapsed}
+          onToggle={() => onToggleCollapsed(section.id)}
+          menu={menu}
+        />
       )}
       {!collapsed && (
         <div id={itemsId} className="sb-group">
@@ -322,10 +493,15 @@ function NavSectionBlock({
  */
 function MoreNavMenu({
   hiddenItemIds,
+  hiddenListSections = [],
+  onShowSection,
   workspaceSlug,
   onCustomize,
 }: {
   hiddenItemIds: string[];
+  /** Hidden Favourites / Recents: they hold no pages to list, so each gets a "Show" entry. */
+  hiddenListSections?: NavSection[];
+  onShowSection?: (sectionId: string) => void;
   workspaceSlug: string;
   onCustomize?: () => void;
 }): React.ReactElement {
@@ -363,6 +539,16 @@ function MoreNavMenu({
               );
             })}
             {hiddenItemIds.length > 0 && <Menu.Divider />}
+            {hiddenListSections.map((section) => (
+              <Menu.Item
+                key={section.id}
+                leftSection={<IconEye size={16} />}
+                onClick={() => onShowSection?.(section.id)}
+              >
+                Show {section.name}
+              </Menu.Item>
+            ))}
+            {hiddenListSections.length > 0 && <Menu.Divider />}
             <Menu.Item
               component={Link}
               href={MENU_PICKER_HREF}
@@ -465,19 +651,64 @@ export function NavLinks({ onCustomize }: { onCustomize?: () => void } = {}): Re
   // is still loading, when it would only be the defaults and would erase the
   // user's renames, order and hidden items.
   const { layout, saveLayout } = useWorkspaceNavLayout(workspaceId);
+  const mode = useSidebarMode();
+  const favourites = useFavourites();
+  const recents = useRecents(workspaceId);
+
+  const updateSection = (sectionId: string, patch: Partial<NavSection>) => {
+    saveLayout(layout.map((s) => (s.id === sectionId ? { ...s, ...patch } : s)));
+  };
   const toggleCollapsed = (sectionId: string) => {
-    saveLayout(
-      layout.map((s) =>
-        s.id === sectionId ? { ...s, collapsed: !(s.collapsed ?? false) } : s,
-      ),
-    );
+    const section = layout.find((s) => s.id === sectionId);
+    updateSection(sectionId, { collapsed: !(section?.collapsed ?? false) });
+  };
+
+  const isPluginEnabled = (plugin?: string) => !plugin || (enabledPlugins?.includes(plugin) ?? false);
+  const visibleItemsOf = (section: NavSection) =>
+    section.items.filter((item) => {
+      if (item.hidden) return false;
+      if (isCustomNavItem(item)) return true;
+      const config = NAV_ITEM_CONFIG[item.id];
+      if (!config) return false;
+      return isPluginEnabled(config.requiresPlugin);
+    });
+
+  /** Whether a section renders at all right now, so moves skip the ones that do not. */
+  const isShown = (section: NavSection): boolean => {
+    if (section.hidden) return false;
+    if (section.id === FAVOURITES_SECTION_ID) return (favourites?.length ?? 0) > 0;
+    if (section.id === RECENTS_SECTION_ID) return recents.length > 0;
+    return visibleItemsOf(section).length > 0;
+  };
+
+  const menuFor = (section: NavSection): SectionMenuActions => {
+    const up = moveSection(layout, section.id, 'up', isShown);
+    const down = moveSection(layout, section.id, 'down', isShown);
+    return {
+      ...(isListSection(section.id)
+        ? { limit: sectionLimit(section), onLimit: (limit: number) => updateSection(section.id, { limit }) }
+        : {}),
+      onMoveUp: up !== layout ? () => saveLayout(up) : undefined,
+      onMoveDown: down !== layout ? () => saveLayout(down) : undefined,
+      onHide: () => {
+        updateSection(section.id, { hidden: true });
+        notifications.show({
+          title: `${section.name} hidden`,
+          message: 'Bring it back from Customize sidebar, or the More menu at the bottom.',
+        });
+      },
+      onCustomize,
+    };
   };
 
   if (!workspaceSlug) return <></>;
 
-  // Guest: only projects
+  // Guest: favourites, recents and projects; no layout to arrange.
   if (isGuest) {
     return (
+      <>
+      <FavouritesNav />
+      <RecentsNav />
       <div className="sb-section">
         <div className="sb-group">
           <NavLink href={`/w/${workspaceSlug}/projects`} icon={IconStack2}>
@@ -485,6 +716,7 @@ export function NavLinks({ onCustomize }: { onCustomize?: () => void } = {}): Re
           </NavLink>
         </div>
       </div>
+      </>
     );
   }
 
@@ -502,36 +734,60 @@ export function NavLinks({ onCustomize }: { onCustomize?: () => void } = {}): Re
       .map((item) => item.id),
   );
 
+  const renderSection = (section: NavSection): React.ReactNode => {
+    if (section.hidden) return null;
+
+    if (isListSection(section.id)) {
+      const collapsed = mode === 'full' && (section.collapsed ?? false);
+      const heading = (
+        <SectionHeading
+          sectionId={section.id}
+          label={section.name}
+          collapsed={collapsed}
+          onToggle={() => toggleCollapsed(section.id)}
+          menu={menuFor(section)}
+        />
+      );
+      const limit = sectionLimit(section);
+      return section.id === FAVOURITES_SECTION_ID
+        ? <FavouritesNav key={section.id} heading={heading} collapsed={collapsed} limit={limit} />
+        : <RecentsNav key={section.id} heading={heading} collapsed={collapsed} limit={limit} />;
+    }
+
+    const visibleItems = visibleItemsOf(section);
+    if (visibleItems.length === 0) return null;
+
+    return (
+      <NavSectionBlock
+        key={section.id}
+        section={section}
+        items={visibleItems}
+        onToggleCollapsed={toggleCollapsed}
+        menu={menuFor(section)}
+        workspaceId={workspaceId ?? ''}
+        workspaceSlug={workspaceSlug}
+      />
+    );
+  };
+  const pillarsAt = layout.findIndex((s) => !isListSection(s.id));
+
   return (
     <>
-      <PillarsNavSlot workspaceId={workspaceId} workspaceSlug={workspaceSlug} />
-      {layout.map((section) => {
-        if (section.hidden) return null;
-
-        const visibleItems = section.items.filter((item) => {
-          if (item.hidden) return false;
-          if (isCustomNavItem(item)) return true;
-          const config = NAV_ITEM_CONFIG[item.id];
-          if (!config) return false;
-          if (config.requiresPlugin && !enabledPlugins?.includes(config.requiresPlugin)) return false;
-          return true;
-        });
-
-        if (visibleItems.length === 0) return null;
-
-        return (
-          <NavSectionBlock
-            key={section.id}
-            section={section}
-            items={visibleItems}
-            onToggleCollapsed={toggleCollapsed}
-            workspaceId={workspaceId ?? ''}
-            workspaceSlug={workspaceSlug}
-          />
-        );
+      {layout.map((section, index) => {
+        // The Pillars row keeps its fixed slot: under Favourites and Recents,
+        // above everything else.
+        const pillars = index === pillarsAt
+          ? <PillarsNavSlot key="pillars" workspaceId={workspaceId} workspaceSlug={workspaceSlug} />
+          : null;
+        const block = renderSection(section);
+        return pillars ? [pillars, block] : block;
       })}
+      {pillarsAt === -1 && <PillarsNavSlot workspaceId={workspaceId} workspaceSlug={workspaceSlug} />}
+
       <MoreNavMenu
         hiddenItemIds={hiddenItemIds}
+        hiddenListSections={layout.filter((s) => s.hidden && isListSection(s.id))}
+        onShowSection={(sectionId) => updateSection(sectionId, { hidden: false })}
         workspaceSlug={workspaceSlug}
         onCustomize={onCustomize}
       />
