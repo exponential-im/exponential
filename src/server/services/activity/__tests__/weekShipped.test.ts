@@ -120,17 +120,33 @@ describe("getWeekShipped", () => {
     ]);
     db.action.findMany.mockResolvedValue([{ id: "action-1", name: "Book the venue" }] as never);
 
-    const result = await getWeekShipped(db, { workspaceId: WORKSPACE_ID, now: NOW });
+    const result = await getWeekShipped(db, {
+      workspaceId: WORKSPACE_ID,
+      now: NOW,
+      viewerId: "viewer-1",
+    });
 
     expect(result.totals.actionsDone).toBe(1);
     expect(result.items.map((i) => [i.kind, i.title, i.path])).toEqual([
       ["action", "Book the venue", "/actions/action-1"],
     ]);
     expect(result.people[0]).toMatchObject({ id: JAMES.id, actionsDone: 1 });
-    expect(db.action.findMany.mock.calls[0]![0]!.where).toEqual({
-      id: { in: ["action-1"] },
-      workspaceId: WORKSPACE_ID,
-    });
+    // Scoped to the workspace and to what the viewer may open.
+    const where = db.action.findMany.mock.calls[0]![0]!.where as { AND: unknown[] };
+    expect(where.AND[0]).toEqual({ id: { in: ["action-1"] }, workspaceId: WORKSPACE_ID });
+    expect(JSON.stringify(where.AND[1])).toContain('"createdById":"viewer-1"');
+  });
+
+  it("counts but does not name an unnamed completion when there is no viewer", async () => {
+    outcomeRows([
+      event({ entityType: "action", entityId: "action-1", metadata: { from: "ACTIVE", to: "COMPLETED" } }),
+    ]);
+
+    const result = await getWeekShipped(db, { workspaceId: WORKSPACE_ID, now: NOW });
+
+    expect(result.totals.actionsDone).toBe(1);
+    expect(result.items).toEqual([]);
+    expect(db.action.findMany).not.toHaveBeenCalled();
   });
 
   it("reads tickets from this workspace only", async () => {

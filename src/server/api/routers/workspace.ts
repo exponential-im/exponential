@@ -2278,6 +2278,7 @@ export const workspaceRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       return getWeekShipped(ctx.db, {
         workspaceId: input.workspaceId,
+        viewerId: ctx.session.user.id,
         isoYear: input.isoYear,
         isoWeek: input.isoWeek,
       });

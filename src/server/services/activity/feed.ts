@@ -10,6 +10,7 @@ import {
   GITHUB_SOURCE,
 } from "./deriveActivitySource";
 import { buildKnowledgePageAccessWhere } from "~/server/services/access/resolvers/knowledgePageResolver";
+import { buildActionAccessWhere } from "~/server/services/access/resolvers/actionResolver";
 import { PAGE_ENTITY_TYPE } from "./pageActivity";
 import {
   buildActorWhere,
@@ -359,10 +360,16 @@ async function loadTickets(
  * Names of the actions whose rows carry none: a status change or an edit
  * records only what changed. Keyed by action id, and — like tickets — read
  * only from the rows' own workspaces.
+ *
+ * An action is not readable by every member (a personal action, one in a
+ * restricted project), so the name is read through the same access clause
+ * every other action listing uses. A viewer who cannot open the action keeps
+ * seeing the id slice.
  */
 async function loadActionNames(
   db: PrismaClient,
   rows: FeedRow[],
+  viewerId: string,
   workspaceId?: string,
 ): Promise<Map<string, string>> {
   const ids = new Set<string>();
@@ -375,7 +382,12 @@ async function loadActionNames(
   if (ids.size === 0 || workspaceIds.size === 0) return new Map();
 
   const actions = await db.action.findMany({
-    where: { id: { in: [...ids] }, workspaceId: { in: [...workspaceIds] } },
+    where: {
+      AND: [
+        { id: { in: [...ids] }, workspaceId: { in: [...workspaceIds] } },
+        buildActionAccessWhere(viewerId),
+      ],
+    },
     select: { id: true, name: true },
   });
   return new Map(actions.map((action) => [action.id, action.name]));
@@ -508,6 +520,8 @@ interface FeedRow {
 async function toFeedEvents(
   db: PrismaClient,
   rows: FeedRow[],
+  /** Who is reading: an action's name is shown only if they can open it. */
+  viewerId: string,
   /** Set by the single-workspace reader: GitHub logins resolve per workspace. */
   workspaceId?: string,
 ): Promise<ActivityFeedEvent[]> {
@@ -535,7 +549,7 @@ async function toFeedEvents(
   // Who is behind each row (see feedIdentity.ts).
   const personOf = await createPersonResolver(db, rows, workspaceId);
   const tickets = await loadTickets(db, rows, workspaceId);
-  const actionNames = await loadActionNames(db, rows, workspaceId);
+  const actionNames = await loadActionNames(db, rows, viewerId, workspaceId);
 
   return rows.map((row) => {
     const source = deriveActivitySource(row);
@@ -764,7 +778,12 @@ async function readFeedPage(
     );
     if (visible.length > 0 || !hasMore) {
       return {
-        events: await toFeedEvents(db, visible, args.identityWorkspaceId),
+        events: await toFeedEvents(
+          db,
+          visible,
+          args.viewerId,
+          args.identityWorkspaceId,
+        ),
         nextCursor,
       };
     }

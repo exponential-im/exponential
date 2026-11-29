@@ -17,6 +17,7 @@ import {
   setISOWeekYear,
   startOfISOWeek,
 } from "date-fns";
+import { buildActionAccessWhere } from "~/server/services/access/resolvers/actionResolver";
 import { getActivityPeople, type ActivityPerson } from "./activityPeople";
 import { createPersonResolver, type PersonRef } from "./feedIdentity";
 
@@ -99,6 +100,13 @@ export async function getWeekShipped(
     isoYear?: number;
     isoWeek?: number;
     now?: Date;
+    /**
+     * Who is reading. A live action completion carries no name, and an
+     * action is not readable by every member, so its name is looked up only
+     * for a known viewer and only if they can open it. Without one (the
+     * shared week summary) such completions are counted but not named.
+     */
+    viewerId?: string;
   },
 ): Promise<WeekShipped> {
   const now = args.now ?? new Date();
@@ -164,7 +172,8 @@ export async function getWeekShipped(
     .filter((row) => row.entityType === "ticket")
     .map((row) => row.entityId);
   // A live completion carries only the two statuses, so its name is read
-  // from the action — this workspace's actions only.
+  // from the action: this workspace's, and only those the viewer can open.
+  const viewerId = args.viewerId;
   const unnamedActionIds = outcomes
     .filter(
       (row) =>
@@ -188,9 +197,14 @@ export async function getWeekShipped(
           },
         })
       : Promise.resolve([]),
-    unnamedActionIds.length > 0
+    viewerId && unnamedActionIds.length > 0
       ? db.action.findMany({
-          where: { id: { in: unnamedActionIds }, workspaceId: args.workspaceId },
+          where: {
+            AND: [
+              { id: { in: unnamedActionIds }, workspaceId: args.workspaceId },
+              buildActionAccessWhere(viewerId),
+            ],
+          },
           select: { id: true, name: true },
         })
       : Promise.resolve([]),

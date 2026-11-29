@@ -921,10 +921,25 @@ describe("getActivityFeed — titles, links and subjects", () => {
       entityPath: "/actions/action-1",
       statusChange: { from: "ACTIVE", to: "COMPLETED" },
     });
-    expect(db.action.findMany.mock.calls[0]![0]!.where).toEqual({
+    // Scoped to the workspace and to what the viewer may open.
+    const where = db.action.findMany.mock.calls[0]![0]!.where as { AND: unknown[] };
+    expect(where.AND[0]).toEqual({
       id: { in: ["action-1"] },
       workspaceId: { in: [WORKSPACE_ID] },
     });
+    expect(JSON.stringify(where.AND[1])).toContain(`"createdById":"${VIEWER_ID}"`);
+  });
+
+  it("keeps the id slice for an action the viewer cannot open", async () => {
+    // The access clause filtered it out: no row comes back.
+    db.action.findMany.mockResolvedValue([] as never);
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ entityType: "action", entityId: "cmprivate0001", metadata: { from: "ACTIVE", to: "COMPLETED" } }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]!.entityRef).toBe("cmprivat");
   });
 
   it("links actions and pages, and never a deleted entity", async () => {
