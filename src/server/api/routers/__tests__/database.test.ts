@@ -560,6 +560,30 @@ describe("database.listRows, update and get", () => {
       expect(read.view).toEqual(read.views[0]);
     });
 
+    it("compatibility: update {view} replaces the first view's settings whole — a sort or widths the caller left out are cleared", async () => {
+      const sorted = databaseRow({
+        views: [
+          {
+            id: "v1",
+            name: "Table",
+            layout: "table",
+            sort: { propertyId: STATUS_ID, direction: "desc" },
+            filters: [],
+            hiddenPropertyIds: [],
+            propertyOrder: [],
+            columnWidths: { [STATUS_ID]: 220 },
+          },
+        ],
+      });
+      db.pageDatabase.findUnique.mockResolvedValue(sorted as never);
+      db.pageDatabase.update.mockImplementation(((args: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...sorted, ...args.data })) as never);
+      const caller = createMockCaller({ userId: OWNER, db });
+      await caller.database.update({ id: DB_ID, view: { filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID] } });
+      const [first] = writtenViews();
+      expect(first).toEqual({ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID] });
+    });
+
     it("property changes reach every view: add grows each explicit order, remove scrubs each view, reorder rewrites each order", async () => {
       const caller = createMockCaller({ userId: OWNER, db });
       const { property } = await caller.database.addProperty({ id: DB_ID, name: "Score", type: "number" });

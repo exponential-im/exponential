@@ -915,8 +915,19 @@ export const databaseRouter = createTRPCRouter({
       if (input.view) {
         const settings = pruneStaleWidths(properties, input.view);
         assertViewResolves(properties, settings);
+        // Whole replacement, as before named views: the first view keeps its
+        // identity and layout options, but a setting the caller left out
+        // (an optional sort or widths) is cleared, not inherited.
         const [first, ...rest] = parseViews(database.views);
-        views = [{ ...first!, ...settings }, ...rest];
+        const {
+          sort: _sort,
+          filters: _filters,
+          hiddenPropertyIds: _hidden,
+          propertyOrder: _order,
+          columnWidths: _widths,
+          ...identity
+        } = first!;
+        views = [{ ...identity, ...settings }, ...rest];
       }
       const updated = await writeDefinition(ctx.db, database.id, {
         ...(input.name !== undefined ? { name: input.name.trim() } : {}),
