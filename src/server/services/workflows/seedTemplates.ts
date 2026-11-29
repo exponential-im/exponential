@@ -1,13 +1,10 @@
 import { type PrismaClient } from "@prisma/client";
-import { contentGenerationTemplate } from "./templates/contentGeneration";
 import { pmStandupSummaryTemplate } from "./templates/pmStandupSummary";
 import { pmSprintPlanningTemplate } from "./templates/pmSprintPlanning";
 import { pmProjectHealthReportTemplate } from "./templates/pmProjectHealthReport";
 import { pmMeetingPrepTemplate } from "./templates/pmMeetingPrep";
 
 const SYSTEM_TEMPLATES = [
-  // Content
-  contentGenerationTemplate,
   // PM
   pmStandupSummaryTemplate,
   pmSprintPlanningTemplate,

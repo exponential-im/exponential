@@ -18,7 +18,6 @@ import {
   IconBriefcase,
   IconLayoutKanban,
   IconDeviceProjector,
-  IconWriting,
   IconTarget,
 } from '@tabler/icons-react';
 import Image from 'next/image';
@@ -269,16 +268,6 @@ export function WorkspaceSwitcher({
               >
                 Projects
               </Menu.Item>
-              {!isGuest && (
-                <Menu.Item
-                  leftSection={<IconWriting size={14} />}
-                  component={Link}
-                  href={`/w/${workspace.slug}/content`}
-                  className="text-text-primary hover:bg-surface-hover"
-                >
-                  Content
-                </Menu.Item>
-              )}
               {!isGuest && (
                 <Menu.Item
                   leftSection={<IconSettings size={14} />}
