@@ -148,7 +148,16 @@ async function connectedAccounts(
   workspaceId: string,
 ): Promise<{ userId: string; login: string }[]> {
   const integrations = await db.integration.findMany({
-    where: { workspaceId, provider: "github", userId: { not: null } },
+    where: {
+      workspaceId,
+      provider: "github",
+      userId: { not: null },
+      // The workspace's App installation also has provider "github" and a
+      // userId (whoever installed it), but its metadata login is the account
+      // the App is installed on — usually an org. It is nobody's personal
+      // login, so it must not attribute PRs/commits to the installer.
+      type: { not: GITHUB_INSTALLATION_TYPE },
+    },
     orderBy: { updatedAt: "desc" },
     select: {
       userId: true,

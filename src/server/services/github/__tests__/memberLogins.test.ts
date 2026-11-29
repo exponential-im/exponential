@@ -49,6 +49,25 @@ describe("resolveGithubIdentities", () => {
     expect(identities.has("u3")).toBe(false);
   });
 
+  it("does not treat the workspace's App installation as the installer's own account", async () => {
+    const db = {
+      integration: { findMany: vi.fn().mockResolvedValue([]) },
+      integrationUserMapping: { findMany: vi.fn().mockResolvedValue([]) },
+      user: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as PrismaClient;
+
+    await resolveGithubIdentities(db, "ws-1", ["u1"]);
+
+    // The installation row's metadata login is the org the App is installed
+    // on, so it must be filtered out of the "connected accounts" query.
+    const where = (db.integration.findMany as ReturnType<typeof vi.fn>).mock.calls[0]![0].where;
+    expect(where).toMatchObject({
+      workspaceId: "ws-1",
+      provider: "github",
+      type: { not: "github_app_installation" },
+    });
+  });
+
   it("ignores a workspace-set username that is another member's connected account", async () => {
     const db = {
       integration: {

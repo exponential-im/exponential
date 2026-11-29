@@ -180,7 +180,10 @@ export interface ContributorRow {
   image: string | null;
   /** False for an assignee/time-logger who is no longer a workspace member. */
   isMember: boolean;
-  /** Whether a GitHub login is known — without one, PRs/commits read as 0. */
+  /**
+   * Whether a GitHub login is known. Without one, commits read as 0 and PRs
+   * count only through Tickets that link them.
+   */
   githubLinked: boolean;
   /** The login PRs/commits are matched on, when known. */
   githubLogin: string | null;
@@ -193,7 +196,10 @@ export interface ContributorRow {
   completedTickets: number;
   completedPoints: number;
   totalPoints: number;
-  /** PRs merged inside the cycle window(s), deduped by repo + PR number. */
+  /**
+   * PRs merged inside the cycle window(s), deduped by repo + PR number. By
+   * author login, else by the assignee of the Ticket that links the PR.
+   */
   mergedPrs: number;
   /** Commits pushed inside the cycle window(s), deduped by SHA. */
   commits: number;
@@ -788,6 +794,50 @@ export class SprintAnalyticsService {
   }
 
   /**
+   * For merged PRs no linked GitHub login claims, the assignee of the Ticket
+   * whose `prUrl` names the PR, keyed by `repo#number`. A PR linked from
+   * Tickets with different assignees is left out rather than guessed.
+   */
+  private async assigneesOfLinkedTickets(
+    workspaceId: string,
+    prs: Pick<MergedPrDuration, "key">[],
+  ): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    if (prs.length === 0) return result;
+    // The canonical URL GitHub (and the CLI's `--pr`) writes. Queried as-is,
+    // matched case-insensitively in case an owner/repo's casing drifted.
+    const urls: string[] = [];
+    const keyByUrl = new Map<string, string>();
+    for (const { key } of prs) {
+      const hash = key.lastIndexOf("#");
+      const url = `https://github.com/${key.slice(0, hash)}/pull/${key.slice(hash + 1)}`;
+      urls.push(url);
+      keyByUrl.set(url.toLowerCase(), key);
+    }
+    const tickets = await this.prisma.ticket.findMany({
+      where: {
+        product: { workspaceId },
+        assigneeId: { not: null },
+        prUrl: { in: urls },
+      },
+      select: { prUrl: true, assigneeId: true },
+    });
+    const ambiguous = new Set<string>();
+    for (const { prUrl, assigneeId } of tickets) {
+      const key = prUrl ? keyByUrl.get(prUrl.toLowerCase()) : undefined;
+      if (!key || !assigneeId || ambiguous.has(key)) continue;
+      const existing = result.get(key);
+      if (existing && existing !== assigneeId) {
+        result.delete(key);
+        ambiguous.add(key);
+      } else {
+        result.set(key, assigneeId);
+      }
+    }
+    return result;
+  }
+
+  /**
    * Merged PRs for a workspace with their opened→merged duration, deduped by
    * (repo, PR number). Optionally restricted to a merge-time window.
    *
@@ -1097,8 +1147,10 @@ export class SprintAnalyticsService {
    *
    * Scope is one cycle (`cycleId`) or, when omitted, every cycle holding a
    * ticket — the same set the all-cycles roll-up sums. Tickets attribute by
-   * assignee; PRs merged and commits pushed by GitHub login (members without a
-   * linked login get 0 and `githubLinked: false`); time by who logged it.
+   * assignee; PRs merged by the author's linked GitHub login, else by the
+   * assignee of the Ticket linking the PR; commits by GitHub login only
+   * (members without a linked login get `githubLinked: false`); time by who
+   * logged it.
    * PRs/commits/time count only inside the cycle window(s). Computed live,
    * batched, nothing persisted (ADR-0047). Returns every row — the page
    * filters to selected members client-side so one fetch serves any filter.
@@ -1236,9 +1288,16 @@ export class SprintAnalyticsService {
       }
     }
 
-    for (const pr of prs) {
-      if (!pr.author || !inAnyWindow(pr.mergedAt, windows)) continue;
-      const userId = userByLogin.get(pr.author);
+    const prsInWindow = prs.filter((pr) => inAnyWindow(pr.mergedAt, windows));
+    const assigneeByPr = await this.assigneesOfLinkedTickets(
+      workspaceId,
+      prsInWindow.filter((pr) => !pr.author || !userByLogin.has(pr.author)),
+    );
+    for (const pr of prsInWindow) {
+      // The author's linked login wins; a PR nobody's login matches falls
+      // back to the assignee of the Ticket that links it (`Ticket.prUrl`).
+      const userId =
+        (pr.author ? userByLogin.get(pr.author) : undefined) ?? assigneeByPr.get(pr.key);
       if (userId) rowFor(userId).mergedPrs += 1;
     }
 
