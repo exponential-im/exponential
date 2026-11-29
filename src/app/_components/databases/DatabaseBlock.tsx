@@ -12,6 +12,7 @@ import { IconTable, IconUpload } from "@tabler/icons-react";
 import { api, type RouterOutputs } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { DatabaseNode } from "~/lib/prd/database-node";
+import { refreshCachedAttrs } from "~/lib/prd/cache-refresh";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { usePageEditorContext } from "~/app/_components/pages/PageEditorContext";
 import type { DatabaseView, PropertyDef } from "~/lib/databases/schema";
@@ -39,7 +40,7 @@ type Row = RowsPage["rows"][number];
  * property) if refused. While the doc is editable the live name is synced
  * back into the attr so the atom's fallback rendering stays current.
  */
-function DatabaseBlock({ node, editor, updateAttributes, selected }: NodeViewProps) {
+function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
   const databaseId = node.attrs.databaseId as string | null;
   const cachedName = (node.attrs.name as string | null) ?? "Database";
   const pageCtx = usePageEditorContext();
@@ -101,9 +102,10 @@ function DatabaseBlock({ node, editor, updateAttributes, selected }: NodeViewPro
 
   useEffect(() => {
     if (editor.isEditable && liveName && liveName !== cachedName) {
-      updateAttributes({ name: liveName });
+      // A cache refresh, not an edit: it must not autosave the page.
+      refreshCachedAttrs(editor, getPos, { name: liveName });
     }
-  }, [editor.isEditable, liveName, cachedName, updateAttributes]);
+  }, [editor, editor.isEditable, liveName, cachedName, getPos]);
 
   /** Edit the cached rows across every loaded page; `append` adds to the last page. */
   const setRows = useCallback(

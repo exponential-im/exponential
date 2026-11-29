@@ -203,6 +203,13 @@ export interface SeededFixture {
   /** A prose-only page for the YouTube embed spec, kept apart from the database one. Reset on every seed. */
   youtubePageId: string;
   youtubePageUrl: string;
+  /**
+   * A page written as Markdown (no stored doc) holding a database marker and
+   * a page link with empty cached names, for the phantom-save spec. Reset on
+   * every seed.
+   */
+  phantomPageId: string;
+  phantomPageUrl: string;
 }
 
 interface TicketSpec {
@@ -1276,12 +1283,62 @@ export async function seedDevFixture(db: PrismaClient): Promise<SeededFixture> {
         select: { id: true },
       });
 
+  // The phantom-save spec opens a page an agent wrote as Markdown: a database
+  // marker and a page link whose cached names are empty, so their node views
+  // refresh them on mount. Opening it must not save it.
+  const phantomPageTitle = "Phantom save fixture";
+  const existingPhantomPage = await db.knowledgePage.findFirst({
+    where: { workspaceId: workspace.id, createdById: user.id, title: phantomPageTitle, databaseId: null },
+    select: { id: true },
+  });
+  const phantomPage = existingPhantomPage
+    ? await db.knowledgePage.update({
+        where: { id: existingPhantomPage.id },
+        data: { body: "", bodyDoc: Prisma.DbNull, docVersion: { increment: 1 } },
+        select: { id: true },
+      })
+    : await db.knowledgePage.create({
+        data: { workspaceId: workspace.id, createdById: user.id, title: phantomPageTitle, body: "" },
+        select: { id: true },
+      });
+  await db.knowledgePageRevision.deleteMany({ where: { pageId: phantomPage.id } });
+  await db.pageDatabase.deleteMany({ where: { pageId: phantomPage.id } });
+  const phantomTitleProperty = { id: "phantomtitle", name: "Name", type: "title" };
+  const phantomDatabase = await db.pageDatabase.create({
+    data: {
+      pageId: phantomPage.id,
+      workspaceId: workspace.id,
+      name: "Phantom fixture table",
+      properties: [phantomTitleProperty],
+      view: { filters: [], hiddenPropertyIds: [], propertyOrder: [phantomTitleProperty.id] },
+      titlePropertyId: phantomTitleProperty.id,
+      createdById: user.id,
+    },
+    select: { id: true },
+  });
+  await db.knowledgePage.update({
+    where: { id: phantomPage.id },
+    data: {
+      body: [
+        "# Phantom save fixture",
+        "",
+        `<!-- database:${phantomDatabase.id} -->`,
+        "",
+        `<div data-type="page-link" data-page-id="${databasePage.id}"></div>`,
+        "",
+        "Written as Markdown, like an agent would.",
+      ].join("\n"),
+    },
+  });
+
   const base = `/w/${FIXTURE.workspaceSlug}/products/${FIXTURE.productSlug}`;
   return {
     databasePageId: databasePage.id,
     databasePageUrl: `/w/${FIXTURE.workspaceSlug}/pages/${databasePage.id}`,
     youtubePageId: youtubePage.id,
     youtubePageUrl: `/w/${FIXTURE.workspaceSlug}/pages/${youtubePage.id}`,
+    phantomPageId: phantomPage.id,
+    phantomPageUrl: `/w/${FIXTURE.workspaceSlug}/pages/${phantomPage.id}`,
     tagId: tag.id,
     tagName: FIXTURE.tagName,
     assistantName: FIXTURE.assistantName,
