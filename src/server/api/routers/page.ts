@@ -26,7 +26,7 @@ import { docHasCommentMarks } from "~/lib/prd/comment-anchor";
 import { markdownToDocServer } from "~/server/services/prd/markdown-doc";
 import { withCarriedCommentMarks } from "~/server/services/prd/anchor-comment";
 import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServer";
-import { uploadToBlob } from "~/lib/blob";
+import { uploadBufferToBlob } from "~/lib/blob";
 import { getEmbeddingTriggerService } from "~/server/services/embedding/EmbeddingTriggerService";
 import {
   findLinkingPages,
@@ -42,6 +42,11 @@ import {
   type PageForAccess,
 } from "~/server/services/pages/access";
 import { pageWebUrl, withPageUrl } from "~/server/services/pages/pageUrl";
+import {
+  checkImageBytes,
+  decodeBase64Image,
+  PageImageError,
+} from "~/server/services/pages/pageImage";
 import {
   expandDatabaseMarkers,
   projectRowPage,
@@ -1628,24 +1633,38 @@ export const pageRouter = createTRPCRouter({
    * Gated by the same edit check as saving.
    */
   uploadImage: protectedProcedure
-    .input(z.object({ id: z.string(), base64Data: z.string().min(1) }))
+    .input(
+      z
+        .object({
+          id: z.string(),
+          /** The image file, base64 (a `data:` URL prefix is fine). */
+          base64: z.string().min(1).optional(),
+          /** The editor's paste/drop path; same as `base64`. */
+          base64Data: z.string().min(1).optional(),
+          /** Informational: the type is decided by the bytes, never by this. */
+          mimeType: z.string().max(100).optional(),
+        })
+        .refine((v) => (v.base64 ?? v.base64Data) !== undefined, { message: "Send base64" }),
+    )
     .mutation(async ({ ctx, input }) => {
       const page = await loadPageForAccess(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, page, "edit");
 
-      // Same 5MB cap as feature.uploadImage (base64 is ~4/3 the byte size).
-      const approxBytes = Math.floor((input.base64Data.length * 3) / 4);
-      if (approxBytes > 5 * 1024 * 1024) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Image too large. Please use an image under 5MB.",
-        });
+      // PNG/JPEG/GIF/WebP by content sniffing, 20 MB decoded (D-0105).
+      let stored: { url: string };
+      try {
+        const bytes = decodeBase64Image((input.base64 ?? input.base64Data)!);
+        const image = checkImageBytes(bytes);
+        const timestamp = new Date().toISOString().replace(/[/:]/g, "-");
+        const filename = `screenshots/pages/${input.id}/${timestamp}.${image.extension}`;
+        stored = await uploadBufferToBlob(bytes, filename, image.mimeType);
+      } catch (error) {
+        if (error instanceof PageImageError) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+        }
+        throw error;
       }
-
-      const timestamp = new Date().toISOString().replace(/[/:]/g, "-");
-      const filename = `screenshots/pages/${input.id}/${timestamp}.png`;
-      const blob = await uploadToBlob(input.base64Data, filename);
-      return { url: blob.url };
+      return { url: stored.url };
     }),
 
   /**

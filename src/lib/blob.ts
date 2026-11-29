@@ -11,6 +11,15 @@ export async function uploadToBlob(
   return blob;
 }
 
+/** Upload raw bytes with an explicit content type. */
+export async function uploadBufferToBlob(
+  buffer: Buffer,
+  filename: string,
+  contentType: string,
+): Promise<PutBlobResult> {
+  return put(filename, buffer, { access: "public", contentType });
+}
+
 export async function deleteFromBlob(url: string): Promise<void> {
   await del(url);
 } 

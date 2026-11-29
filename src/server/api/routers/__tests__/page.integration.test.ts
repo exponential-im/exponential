@@ -1,4 +1,15 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+const uploadBufferToBlob = vi.hoisted(() =>
+  vi.fn(async (_buffer: Buffer, filename: string, contentType: string) => ({
+    url: `https://blob.test/${filename}`,
+    contentType,
+  })),
+);
+vi.mock("~/lib/blob", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/lib/blob")>()),
+  uploadBufferToBlob,
+}));
 import { readFileSync } from "fs";
 import path from "path";
 import { TRPCError } from "@trpc/server";
@@ -471,6 +482,68 @@ describe("page router", () => {
       await expect(resolveGoPageWorkspaceSlug(db, stranger.id, `pages/${page.id}`)).resolves.toBeNull();
       await expect(resolveGoPageWorkspaceSlug(db, owner.id, "pages/nope")).resolves.toBeNull();
       await expect(resolveGoPageWorkspaceSlug(db, owner.id, "goals")).resolves.toBeNull();
+    });
+  });
+
+  describe("uploadImage — by file (D-0105)", () => {
+    const IMAGES: Record<string, { bytes: number[]; ext: string; mime: string }> = {
+      png: { bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], ext: "png", mime: "image/png" },
+      jpeg: { bytes: [0xff, 0xd8, 0xff, 0xe0], ext: "jpg", mime: "image/jpeg" },
+      gif: { bytes: [...Buffer.from("GIF89a")], ext: "gif", mime: "image/gif" },
+      webp: { bytes: [...Buffer.from("RIFF"), 0, 0, 0, 0, ...Buffer.from("WEBP")], ext: "webp", mime: "image/webp" },
+    };
+    const base64Of = (head: number[]) => Buffer.concat([Buffer.from(head), Buffer.alloc(64, 7)]).toString("base64");
+
+    async function editablePage(slug: string) {
+      const owner = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug });
+      const page = await createPage(db, { createdById: owner.id, workspaceId: ws.id });
+      return { owner, page, caller: createTestCaller(owner.id) };
+    }
+
+    it.each(Object.entries(IMAGES))("keeps the original format: %s", async (name, image) => {
+      const { page, caller } = await editablePage(`pg-img-${name}`);
+      uploadBufferToBlob.mockClear();
+      // A lying mimeType changes nothing: the bytes decide.
+      const res = await caller.page.uploadImage({ id: page.id, base64: base64Of(image.bytes), mimeType: "image/png" });
+      expect(res.url).toMatch(new RegExp(`^https://blob\\.test/screenshots/pages/${page.id}/.+\\.${image.ext}$`));
+      expect(uploadBufferToBlob.mock.calls[0]?.[2]).toBe(image.mime);
+    });
+
+    it("the editor's base64Data path still works", async () => {
+      const { page, caller } = await editablePage("pg-img-editor");
+      const res = await caller.page.uploadImage({ id: page.id, base64Data: base64Of(IMAGES.png!.bytes) });
+      expect(res.url).toMatch(/\.png$/);
+    });
+
+    it("refuses something that isn't a PNG, JPEG, GIF or WebP", async () => {
+      const { page, caller } = await editablePage("pg-img-svg");
+      const svg = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>").toString("base64");
+      await expect(caller.page.uploadImage({ id: page.id, base64: svg, mimeType: "image/png" })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining("PNG, JPEG, GIF or WebP") as string,
+      });
+    });
+
+    it("refuses 21 MB and accepts just under 20 MB", async () => {
+      const { page, caller } = await editablePage("pg-img-size");
+      const big = Buffer.concat([Buffer.from(IMAGES.png!.bytes), Buffer.alloc(21 * 1024 * 1024)]).toString("base64");
+      await expect(caller.page.uploadImage({ id: page.id, base64: big })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining("20 MB") as string,
+      });
+      const fits = Buffer.concat([Buffer.from(IMAGES.png!.bytes), Buffer.alloc(20 * 1024 * 1024 - 64)]).toString("base64");
+      await expect(caller.page.uploadImage({ id: page.id, base64: fits })).resolves.toMatchObject({
+        url: expect.stringMatching(/\.png$/) as string,
+      });
+    });
+
+    it("needs edit access", async () => {
+      const { page } = await editablePage("pg-img-access");
+      const stranger = await createUser(db);
+      await expect(
+        createTestCaller(stranger.id).page.uploadImage({ id: page.id, base64: base64Of(IMAGES.png!.bytes) }),
+      ).rejects.toThrow(TRPCError);
     });
   });
 
