@@ -96,6 +96,7 @@ function pageRow(overrides: Record<string, unknown> = {}) {
     createdById: OWNER,
     projectId: null,
     workspaceId: WORKSPACE_ID,
+    workspace: { slug: "ws" },
     isInviteOnly: false,
     includeInSearch: true,
     isPublic: false,

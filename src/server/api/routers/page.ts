@@ -41,6 +41,7 @@ import {
   pageAccessDeniedError,
   type PageForAccess,
 } from "~/server/services/pages/access";
+import { pageWebUrl, withPageUrl } from "~/server/services/pages/pageUrl";
 import {
   expandDatabaseMarkers,
   projectRowPage,
@@ -762,22 +763,29 @@ export const pageRouter = createTRPCRouter({
         });
       }
 
-      return ctx.db.knowledgePage.findMany({
-        where: { AND: filters },
-        orderBy: { updatedAt: "desc" },
-        select: {
-          id: true,
-          title: true,
-          projectId: true,
-          includeInSearch: true,
-          source: true,
-          asOf: true,
-          docVersion: true,
-          updatedAt: true,
-          createdAt: true,
-          project: { select: { id: true, name: true } },
-        },
-      });
+      const [pages, workspace] = await Promise.all([
+        ctx.db.knowledgePage.findMany({
+          where: { AND: filters },
+          orderBy: { updatedAt: "desc" },
+          select: {
+            id: true,
+            title: true,
+            projectId: true,
+            includeInSearch: true,
+            source: true,
+            asOf: true,
+            docVersion: true,
+            updatedAt: true,
+            createdAt: true,
+            project: { select: { id: true, name: true } },
+          },
+        }),
+        ctx.db.workspace.findUnique({ where: { id: input.workspaceId }, select: { slug: true } }),
+      ]);
+      return pages.map((page) => ({
+        ...page,
+        url: workspace ? pageWebUrl(workspace.slug, page.id) : null,
+      }));
     }),
 
   /**
@@ -910,6 +918,7 @@ export const pageRouter = createTRPCRouter({
           project: { select: { id: true, name: true, slug: true } },
           createdBy: { select: { id: true, name: true, image: true } },
           ceremonyOccurrence: OCCURRENCE_CRUMB_SELECT,
+          workspace: { select: { slug: true } },
         },
       });
       if (!page) {
@@ -960,8 +969,11 @@ export const pageRouter = createTRPCRouter({
       const bodyDoc =
         input.format === "full" && !input.section ? page.bodyDoc : null;
 
+      const { workspace, ...pageFields } = page;
       return {
-        ...page,
+        ...pageFields,
+        /** The page's full web link (D-0104). */
+        url: pageWebUrl(workspace.slug, page.id),
         bodyDoc,
         body,
         bodyBytes: markdownBytes(fullBody),
@@ -1182,7 +1194,7 @@ export const pageRouter = createTRPCRouter({
       if (input.body?.trim()) {
         getEmbeddingTriggerService(ctx.db).triggerPageEmbedding(page.id);
       }
-      return page;
+      return withPageUrl(ctx.db, page.workspaceId, page);
     }),
 
   /**
@@ -1490,7 +1502,7 @@ export const pageRouter = createTRPCRouter({
         // Body changed → re-index after a settle delay (embeds, or clears when
         // includeInSearch is off / body emptied). Fire-and-forget.
         getEmbeddingTriggerService(ctx.db).triggerPageEmbedding(id);
-        return { id, docVersion: decision.nextVersion };
+        return withPageUrl(ctx.db, page.workspaceId, { id, docVersion: decision.nextVersion });
       }
 
       // A Markdown-source write replaces the doc (carried, or nulled for lazy
@@ -1570,9 +1582,10 @@ export const pageRouter = createTRPCRouter({
       if (markdownSourceWrite || input.includeInSearch !== undefined) {
         getEmbeddingTriggerService(ctx.db).triggerPageEmbedding(id);
       }
+      const withUrl = await withPageUrl(ctx.db, page.workspaceId, updated);
       return mergedOver !== undefined
-        ? { ...updated, merged: true as const, mergedOver }
-        : updated;
+        ? { ...withUrl, merged: true as const, mergedOver }
+        : withUrl;
     }),
 
   /**

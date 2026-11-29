@@ -3,6 +3,7 @@ import { readFileSync } from "fs";
 import path from "path";
 import { TRPCError } from "@trpc/server";
 import { syncPageLinks } from "~/server/services/pages/page-links";
+import { resolveGoPageWorkspaceSlug } from "~/server/services/goLinks";
 import { getTestDb } from "~/test/test-db";
 import { createTestCaller } from "~/test/trpc-helpers";
 import {
@@ -415,6 +416,61 @@ describe("page router", () => {
       const stored = await db.knowledgePage.findUniqueOrThrow({ where: { id: page.id } });
       expect(stored.docVersion).toBe(1);
       expect(stored.body).toBe(winner === 0 ? "first" : "second");
+    });
+  });
+
+  describe("url — every page response carries its full web link (D-0104)", () => {
+    it("get, list, create and both update paths return an absolute url", async () => {
+      const owner = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug: "pg-url" });
+      const caller = createTestCaller(owner.id);
+      const expected = (id: string) => new RegExp(`^https?://[^/]+/w/pg-url/pages/${id}$`);
+
+      const created = await caller.page.create({ workspaceId: ws.id, title: "Linked", body: "hello" });
+      expect(created.url).toMatch(expected(created.id));
+
+      const got = await caller.page.get({ id: created.id });
+      expect(got.url).toMatch(expected(created.id));
+
+      const listed = await caller.page.list({ workspaceId: ws.id });
+      expect(listed.find((p) => p.id === created.id)?.url).toMatch(expected(created.id));
+
+      const mdUpdate = await caller.page.update({ id: created.id, body: "new body", baseVersion: got.docVersion });
+      expect(mdUpdate.url).toMatch(expected(created.id));
+
+      const { docVersion } = await db.knowledgePage.findUniqueOrThrow({ where: { id: created.id } });
+      const docUpdate = await caller.page.update({
+        id: created.id,
+        baseVersion: docVersion,
+        bodyDoc: { type: "doc", content: [] },
+        body: "",
+      });
+      expect(docUpdate.url).toMatch(expected(created.id));
+    });
+  });
+
+  describe("/go/pages/<id> resolves the page's own workspace", () => {
+    it("names the page's workspace for someone who can view it, not their default", async () => {
+      const owner = await createUser(db);
+      const reader = await createUser(db);
+      const home = await createWorkspace(db, { ownerId: reader.id, slug: "go-reader-home" });
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug: "go-page-home" });
+      await addWorkspaceMember(db, ws.id, reader.id, "member");
+      await db.user.update({ where: { id: reader.id }, data: { defaultWorkspaceId: home.id } });
+      const page = await createPage(db, { createdById: owner.id, workspaceId: ws.id });
+
+      await expect(resolveGoPageWorkspaceSlug(db, reader.id, `pages/${page.id}`)).resolves.toBe("go-page-home");
+    });
+
+    it("returns null for a page the user can't view, an unknown page, or another route", async () => {
+      const owner = await createUser(db);
+      const stranger = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug: "go-page-private" });
+      const page = await createPage(db, { createdById: owner.id, workspaceId: ws.id });
+
+      await expect(resolveGoPageWorkspaceSlug(db, stranger.id, `pages/${page.id}`)).resolves.toBeNull();
+      await expect(resolveGoPageWorkspaceSlug(db, owner.id, "pages/nope")).resolves.toBeNull();
+      await expect(resolveGoPageWorkspaceSlug(db, owner.id, "goals")).resolves.toBeNull();
     });
   });
 
