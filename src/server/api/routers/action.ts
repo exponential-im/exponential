@@ -595,12 +595,12 @@ export const actionRouter = createTRPCRouter({
     }),
 
   update: protectedProcedure
-    // The shared update patch, minus the with-order callers' `kanbanOrder`
-    // and with `projectId` as this procedure always took it (no clearing).
+    // The shared update patch, minus the with-order callers' `kanbanOrder`.
+    // `projectId: null` takes the action out of its project; its workspace
+    // stays.
     .input(
       actionUpdatePatchSchema.omit({ kanbanOrder: true }).extend({
         id: z.string(),
-        projectId: z.string().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {

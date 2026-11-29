@@ -363,6 +363,25 @@ describe("action router", () => {
       expect(reopened.completedAt).toBeNull();
     });
 
+    it("projectId: null removes the action from its project and keeps its workspace", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-clear-project" });
+      const project = await createProject(db, { createdById: user.id, workspaceId: ws.id });
+      const action = await createAction(db, {
+        createdById: user.id,
+        projectId: project.id,
+        kanbanStatus: "IN_PROGRESS",
+      });
+      // A row that only had its workspace through the project keeps it too.
+      expect(action.workspaceId).toBeNull();
+
+      const updated = await createTestCaller(user.id).action.update({ id: action.id, projectId: null });
+
+      expect(updated.projectId).toBeNull();
+      expect(updated.kanbanStatus).toBeNull();
+      expect(updated.workspaceId).toBe(ws.id);
+    });
+
     it("an explicit column in the same update wins over the status sync", async () => {
       const user = await createUser(db);
       const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-kanban-explicit" });

@@ -286,7 +286,10 @@
             ]
           },
           "projectId": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "workspaceId": {
             "type": [

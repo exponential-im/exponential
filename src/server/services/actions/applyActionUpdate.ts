@@ -200,13 +200,23 @@ export async function applyActionUpdate<
       order = kanbanOrder ?? (await nextKanbanOrder(db, columns.projectId));
     }
   } else if (columns.projectId === null) {
-    // Leaving the project: no board, no column, no order.
+    // Leaving the project: no board, no column, no order. The action keeps
+    // the workspace it was in — including one it only had through the
+    // project (a row whose own workspaceId was never set).
     if (previous.projectId !== null) {
       kanbanStatus = null;
       order = null;
     }
     if (columns.workspaceId) {
       await assertCanWriteToWorkspace(db, actor.userId, columns.workspaceId);
+    } else if (
+      columns.workspaceId === undefined &&
+      previous.projectId !== null &&
+      !previous.workspaceId &&
+      previous.project?.workspaceId
+    ) {
+      // Not a move, so no workspace check (a project guest may detach too).
+      columns.workspaceId = previous.project.workspaceId;
     }
   } else if (columns.workspaceId) {
     // Moving into a workspace by id alone. `null` falls through unchecked on
