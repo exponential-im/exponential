@@ -4,7 +4,7 @@ description: The objects Exponential is built from, each in two sentences, with 
 section: get-started
 order: 2
 icon: IconBook
-updated: 2026-10-23
+updated: 2026-11-29
 ---
 
 Exponential uses a small, fixed vocabulary. This page defines each term the way the product uses it; the guides go deeper.
@@ -28,6 +28,10 @@ A group of related actions that together form a bigger initiative, such as a lau
 ## Goal and key result
 
 A goal (called an objective in OKR screens) is a strategic outcome; a key result is the number that says whether you are getting there, updated through check-ins. Projects and features link to key results as the work that moves them. See [Goals](/docs/plan/goals) and [OKRs](/docs/plan/okrs).
+
+## Pillar
+
+A standing area of a workspace's work that never finishes, such as DevOps, Go-to-market or Health. It has a standard to keep, one accountable person, and a page that shows the goals, projects, epics, tickets and decisions filed under it. See [Pillars](/docs/plan/pillars).
 
 ## Meeting
 
