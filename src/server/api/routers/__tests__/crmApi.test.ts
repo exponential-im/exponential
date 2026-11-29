@@ -59,13 +59,22 @@ vi.mock("~/server/auth", () => ({
 
 // Pipeline-level access (getProjectAccess) needs a project graph the mock DB
 // doesn't model; tests flip this to cover the allowed and denied paths.
-const projectAccess = vi.hoisted(() => ({ allowed: true }));
+// `noEdit` lists pipelines the caller can see but not edit (a restricted board
+// they're only a viewer on); getProjectAccess tags the access with its id so
+// canEditProject can tell the boards apart.
+const projectAccess = vi.hoisted(() => ({ allowed: true, noEdit: new Set<string>() }));
 vi.mock("~/server/services/access", async (importOriginal) => {
   const actual = await importOriginal<typeof import("~/server/services/access")>();
   return {
     ...actual,
-    getProjectAccess: vi.fn(async () => null),
+    getProjectAccess: vi.fn(async (_db: unknown, _userId: string, projectId: string) => ({
+      projectId,
+    })),
     hasProjectAccess: vi.fn(() => projectAccess.allowed),
+    canEditProject: vi.fn(
+      (access: { projectId?: string } | null) =>
+        !projectAccess.noEdit.has(access?.projectId ?? ""),
+    ),
   };
 });
 
@@ -103,7 +112,9 @@ describe("crmApi router (mocked)", () => {
     dbMock = getDbMock();
     mockReset(dbMock);
 
-    // Caller is a member of the target workspace by default.
+    // Caller is a member of the target workspace by default. Reads check
+    // membership with findFirst; writes resolve the role with findUnique
+    // (getWorkspaceMembership), so both answer.
     dbMock.workspaceUser.findFirst.mockResolvedValue({
       userId: callerId,
       workspaceId,
@@ -111,6 +122,129 @@ describe("crmApi router (mocked)", () => {
       joinedAt: new Date(),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
+    dbMock.workspaceUser.findUnique.mockResolvedValue({
+      role: "member",
+      workspaceId,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    projectAccess.allowed = true;
+    projectAccess.noEdit = new Set();
+  });
+
+  // ────────────────────────────────────────────────────────────────────
+  // Write access: every write needs a role that can change workspace
+  // content, and deal writes need edit access to the pipeline. A bare
+  // membership check used to admit viewers and guests here, unlike the
+  // app's own crmContact / crmOrganization / pipeline routers.
+  // ────────────────────────────────────────────────────────────────────
+  describe("write access", () => {
+    const contact = { id: "c-1", workspaceId };
+    const deal = {
+      id: "d-1",
+      workspaceId,
+      projectId: "p-sales",
+      stageId: "s-lead",
+      value: null,
+      closedAt: null,
+      stage: { id: "s-lead", name: "Lead", type: "active" },
+    };
+
+    function asRole(role: "viewer" | "guest") {
+      dbMock.workspaceUser.findFirst.mockResolvedValue({
+        userId: callerId,
+        workspaceId,
+        role,
+        joinedAt: new Date(),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      dbMock.workspaceUser.findUnique.mockResolvedValue({ role, workspaceId } as any);
+    }
+
+    beforeEach(() => {
+      dbMock.crmContact.findUnique.mockResolvedValue(contact as never);
+      dbMock.deal.findUnique.mockResolvedValue(deal as never);
+      dbMock.project.findFirst.mockResolvedValue({
+        id: "p-sales",
+        workspaceId,
+        type: "pipeline",
+      } as never);
+    });
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    type Call = (c: any) => Promise<unknown>;
+    const writes: Array<[string, Call]> = [
+      ["contactCreate", (c) => c.crmApi.contactCreate({ workspaceId, firstName: "Ada" })],
+      ["contactUpdate", (c) => c.crmApi.contactUpdate({ id: "c-1", firstName: "Bea" })],
+      ["contactDelete", (c) => c.crmApi.contactDelete({ id: "c-1" })],
+      [
+        "contactAddInteraction",
+        (c) =>
+          c.crmApi.contactAddInteraction({ contactId: "c-1", type: "NOTE", direction: "OUTBOUND" }),
+      ],
+      ["contactEnrich", (c) => c.crmApi.contactEnrich({ contactId: "c-1" })],
+      ["organizationCreate", (c) => c.crmApi.organizationCreate({ workspaceId, name: "Acme" })],
+      ["pipelineCreate", (c) => c.crmApi.pipelineCreate({ workspaceId, name: "Hiring" })],
+      [
+        "dealCreate",
+        (c) => c.crmApi.dealCreate({ workspaceId, stageId: "s-lead", title: "Acme" }),
+      ],
+      ["dealUpdate", (c) => c.crmApi.dealUpdate({ id: "d-1", title: "Acme renewal" })],
+      ["dealMove", (c) => c.crmApi.dealMove({ id: "d-1", stageId: "s-won", stageOrder: 0 })],
+      ["dealDelete", (c) => c.crmApi.dealDelete({ id: "d-1" })],
+    ];
+
+    for (const role of ["viewer", "guest"] as const) {
+      it.each(writes)(`refuses %s for a ${role}`, async (_name, call) => {
+        asRole(role);
+        const caller = createMockCaller({ userId: callerId, db: dbMock });
+        await expect(call(caller)).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+        expect(dbMock.crmContact.create).not.toHaveBeenCalled();
+        expect(dbMock.crmContact.update).not.toHaveBeenCalled();
+        expect(dbMock.crmContact.delete).not.toHaveBeenCalled();
+        expect(dbMock.crmOrganization.create).not.toHaveBeenCalled();
+        expect(dbMock.project.create).not.toHaveBeenCalled();
+        expect(dbMock.deal.create).not.toHaveBeenCalled();
+        expect(dbMock.deal.update).not.toHaveBeenCalled();
+        expect(dbMock.deal.delete).not.toHaveBeenCalled();
+      });
+    }
+
+    const dealWrites = writes.filter(([name]) => name.startsWith("deal"));
+    it.each(dealWrites)(
+      "refuses %s for a member without edit access to the pipeline",
+      async (_name, call) => {
+        projectAccess.noEdit = new Set(["p-sales"]);
+        const caller = createMockCaller({ userId: callerId, db: dbMock });
+        await expect(call(caller)).rejects.toMatchObject({
+          code: "FORBIDDEN",
+          message: "You do not have edit access to this pipeline",
+        });
+        expect(dbMock.deal.create).not.toHaveBeenCalled();
+        expect(dbMock.deal.update).not.toHaveBeenCalled();
+        expect(dbMock.deal.delete).not.toHaveBeenCalled();
+      },
+    );
+
+    it("refuses moving a deal onto a pipeline the caller can't edit", async () => {
+      projectAccess.noEdit = new Set(["p-hiring"]);
+      dbMock.project.findFirst.mockResolvedValue({
+        id: "p-hiring",
+        workspaceId,
+        type: "pipeline",
+      } as never);
+      const caller = createMockCaller({ userId: callerId, db: dbMock });
+      await expect(
+        caller.crmApi.dealMove({
+          id: "d-1",
+          stageId: "s-hire",
+          stageOrder: 0,
+          pipelineId: "p-hiring",
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(dbMock.deal.update).not.toHaveBeenCalled();
+    });
   });
 
   // ────────────────────────────────────────────────────────────────────
@@ -374,6 +508,7 @@ describe("crmApi router (mocked)", () => {
 
     it("refuses a caller outside the workspace", async () => {
       dbMock.workspaceUser.findFirst.mockResolvedValue(null);
+      dbMock.workspaceUser.findUnique.mockResolvedValue(null);
       const caller = createMockCaller({ userId: callerId, db: dbMock });
       await expect(
         caller.crmApi.pipelineCreate({ workspaceId, name: "Hiring" }),
