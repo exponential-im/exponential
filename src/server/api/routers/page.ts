@@ -45,6 +45,7 @@ import { pageWebUrl, withPageUrl } from "~/server/services/pages/pageUrl";
 import {
   checkImageBytes,
   decodeBase64Image,
+  fetchPublicImage,
   PageImageError,
 } from "~/server/services/pages/pageImage";
 import {
@@ -1643,17 +1644,24 @@ export const pageRouter = createTRPCRouter({
           base64Data: z.string().min(1).optional(),
           /** Informational: the type is decided by the bytes, never by this. */
           mimeType: z.string().max(100).optional(),
+          /** A public http(s) link to fetch the image from. */
+          url: z.string().url().max(2048).optional(),
         })
-        .refine((v) => (v.base64 ?? v.base64Data) !== undefined, { message: "Send base64" }),
+        .refine(
+          (v) => [v.base64 ?? v.base64Data, v.url].filter((x) => x !== undefined).length === 1,
+          { message: "Send exactly one of base64 or url" },
+        ),
     )
     .mutation(async ({ ctx, input }) => {
       const page = await loadPageForAccess(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, page, "edit");
 
-      // PNG/JPEG/GIF/WebP by content sniffing, 20 MB decoded (D-0105).
+      // PNG/JPEG/GIF/WebP by content sniffing, 20 MB decoded (D-0105). A
+      // link is fetched inside the request (no fire-and-forget on Vercel).
       let stored: { url: string };
       try {
-        const bytes = decodeBase64Image((input.base64 ?? input.base64Data)!);
+        const base64 = input.base64 ?? input.base64Data;
+        const bytes = base64 ? decodeBase64Image(base64) : await fetchPublicImage(input.url!);
         const image = checkImageBytes(bytes);
         const timestamp = new Date().toISOString().replace(/[/:]/g, "-");
         const filename = `screenshots/pages/${input.id}/${timestamp}.${image.extension}`;
