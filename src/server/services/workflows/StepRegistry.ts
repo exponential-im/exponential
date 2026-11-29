@@ -3,9 +3,7 @@ import { type IStepExecutor } from "./steps/IStepExecutor";
 // Content steps
 import { FetchGitHubCommitsStep } from "./steps/FetchGitHubCommitsStep";
 import { AiAnalyzeStep } from "./steps/AiAnalyzeStep";
-import { AiGenerateContentStep } from "./steps/AiGenerateContentStep";
 import { GenerateAiDigestStep } from "./steps/GenerateAiDigestStep";
-import { StoreContentDraftStep } from "./steps/StoreContentDraftStep";
 import { SendNotificationStep } from "./steps/SendNotificationStep";
 // PM steps
 import { FetchCompletedActionsStep } from "./steps/FetchCompletedActionsStep";
@@ -44,9 +42,7 @@ export function createStepRegistry(db: PrismaClient): StepRegistry {
   // Content steps
   registry.register(new FetchGitHubCommitsStep(db));
   registry.register(new AiAnalyzeStep());
-  registry.register(new AiGenerateContentStep());
   registry.register(new GenerateAiDigestStep());
-  registry.register(new StoreContentDraftStep(db));
   registry.register(new SendNotificationStep());
   
   // PM steps

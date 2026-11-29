@@ -53,7 +53,7 @@ System-defined blueprints. Users create definitions from these.
 ```prisma
 model WorkflowTemplate {
   id              String   @id @default(cuid())
-  slug            String   @unique        // e.g. "content-generation"
+  slug            String   @unique        // e.g. "pm-standup-summary"
   name            String                  // Display name
   description     String   @db.Text       // What this template does
   category        String                  // e.g. "content", "pm", "analytics"
@@ -139,26 +139,9 @@ model WorkflowStepRun {
 }
 ```
 
-### ContentDraft
+### ContentDraft (retired)
 
-Output artifact created by content generation workflows.
-
-```prisma
-model ContentDraft {
-  id                String    @id @default(cuid())
-  workspaceId       String
-  createdById       String
-  pipelineRunId     String?   // Links to the run that created this
-  title             String
-  content           String    @db.Text
-  platform          String    // BLOG | TWITTER | LINKEDIN | YOUTUBE_SCRIPT
-  status            String    @default("DRAFT")
-  assistantId       String?
-  tone              String?
-  version           Int       @default(1)
-  wordCount         Int?
-}
-```
+The table is still in the schema but nothing writes to it. It held drafts from the "Commit → Content Pipeline" template, which was retired in Nov 2026 with the `/content` page: its job moved to Workspace updates ([ADR-0064](../docs/adr/0064-workspace-updates-owner-approved-pages.md)). Dropping the table is a separate migration.
 
 ---
 
@@ -218,7 +201,7 @@ export function createStepRegistry(db: PrismaClient): StepRegistry {
 }
 ```
 
-If your step needs database access, pass `db` via constructor (see `StoreContentDraftStep` for this pattern).
+If your step needs database access, pass `db` via constructor (see `FetchGitHubCommitsStep` for this pattern).
 
 ### 3. Use in a template or definition
 
@@ -276,7 +259,7 @@ export const myTemplate = {
 // src/server/services/workflows/seedTemplates.ts
 import { myTemplate } from "./templates/myTemplate";
 
-const SYSTEM_TEMPLATES = [contentGenerationTemplate, myTemplate];
+const SYSTEM_TEMPLATES = [pmStandupSummaryTemplate, myTemplate];
 ```
 
 ### 3. Seed the database
@@ -335,50 +318,6 @@ Groups commits into user-facing feature descriptions using GPT-4o.
 
 Significance levels: `major` (new features), `minor` (enhancements), `bugfix` (fixes). Max 15 groups.
 
-### `ai_generate_content`
-
-**File**: `steps/AiGenerateContentStep.ts`
-
-Generates platform-specific content from feature groups.
-
-| Input | Type | Description |
-|-------|------|-------------|
-| `featureGroups` | FeatureGroup[] | From `ai_analyze` |
-| `platforms` | string[] | Target platforms (default: ["BLOG"]) |
-| `tone` | string? | Writing tone |
-| `assistantPersonality` | string? | Custom voice/personality |
-| `repoName` | string? | Product name for content |
-
-| Config | Type | Description |
-|--------|------|-------------|
-| `modelName` | string | OpenAI model (default: "gpt-4o") |
-
-| Output | Type | Description |
-|--------|------|-------------|
-| `drafts` | GeneratedDraft[] | `{ title, content, platform, wordCount }` |
-| `draftCount` | number | Number of drafts created |
-
-Supported platforms: `BLOG`, `TWITTER`, `LINKEDIN`, `YOUTUBE_SCRIPT`.
-
-### `store_content_draft`
-
-**File**: `steps/StoreContentDraftStep.ts`
-
-Persists generated drafts to the `ContentDraft` table.
-
-| Input | Type | Description |
-|-------|------|-------------|
-| `drafts` | DraftInput[] | From `ai_generate_content` |
-| `assistantId` | string? | Assistant used for generation |
-| `tone` | string? | Tone used |
-
-| Output | Type | Description |
-|--------|------|-------------|
-| `draftIds` | string[] | Created draft record IDs |
-| `draftCount` | number | Number stored |
-
-Requires `db` constructor injection (see StepRegistry setup).
-
 ### `send_notification`
 
 **File**: `steps/SendNotificationStep.ts`
@@ -428,7 +367,7 @@ Router: `workflowPipeline` (file: `src/server/api/routers/workflowPipeline.ts`)
 |-----------|------|-------------|
 | `execute(definitionId, overrideConfig?)` | mutation | Run a workflow manually. Override config merges with definition config. |
 | `listRuns(definitionId?, workspaceId?, limit, cursor)` | query | Paginated execution history |
-| `getRun(id)` | query | Single run with step details and content drafts |
+| `getRun(id)` | query | Single run with step details |
 
 ---
 
@@ -439,30 +378,6 @@ The `WorkflowDefinition` model supports scheduled execution via:
 - `cronSchedule: "0 9 * * MON"` — standard cron expression
 
 **Current state**: The `cronSchedule` field is stored but not yet enforced by an automatic scheduler. Definitions must be triggered manually via the `execute` tRPC call. A `WorkflowSchedulerService` is planned to enforce cron schedules via Vercel Cron Jobs — see the AI PM Agent plan for details.
-
----
-
-## Example: Content Generation Pipeline
-
-The built-in "Commit → Content Pipeline" template demonstrates the full system:
-
-**Template**: `src/server/services/workflows/templates/contentGeneration.ts`
-
-**Pipeline**:
-```
-fetch_github_commits → ai_analyze → ai_generate_content → store_content_draft → send_notification
-```
-
-**Config**: GitHub owner/repo, branch, day range, platforms, tone, assistant voice
-
-**Flow**:
-1. `fetch_github_commits` fetches commits from GitHub → outputs `commits[]`
-2. `ai_analyze` groups commits into features → outputs `featureGroups[]`
-3. `ai_generate_content` creates platform-specific content → outputs `drafts[]`
-4. `store_content_draft` persists drafts to database → outputs `draftIds[]`
-5. `send_notification` logs completion notification
-
-Each step reads from the accumulated input and adds its output for the next step.
 
 ---
 
@@ -477,11 +392,8 @@ src/server/services/workflows/
 │   ├── IStepExecutor.ts           # Step interface + StepContext type
 │   ├── FetchGitHubCommitsStep.ts  # GitHub commit fetching
 │   ├── AiAnalyzeStep.ts          # AI commit analysis
-│   ├── AiGenerateContentStep.ts   # AI content generation
-│   ├── StoreContentDraftStep.ts   # Database persistence
 │   └── SendNotificationStep.ts    # Notification (console log)
-└── templates/
-    └── contentGeneration.ts       # Content Generation template definition
+└── templates/                   # PM template definitions
 
 src/server/api/routers/
 └── workflowPipeline.ts            # tRPC router for CRUD + execution

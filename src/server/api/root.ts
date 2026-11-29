@@ -81,7 +81,6 @@ import { leaderboardRouter } from "./routers/leaderboard";
 import { assistantRouter } from "./routers/assistant";
 import { workflowPipelineRouter } from "./routers/workflowPipeline";
 import { pipelineRouter } from "./routers/pipeline";
-import { contentRouter } from "./routers/content";
 import { sprintAnalyticsRouter } from "./routers/sprintAnalytics";
 import { githubIdentityRouter } from "./routers/githubIdentity";
 import { briefingRouter } from "./routers/briefing";
@@ -194,7 +193,6 @@ export const appRouter = createTRPCRouter({
   leaderboard: leaderboardRouter,
   assistant: assistantRouter,
   workflowPipeline: workflowPipelineRouter,
-  content: contentRouter,
   pipeline: pipelineRouter,
   sprintAnalytics: sprintAnalyticsRouter,
   githubIdentity: githubIdentityRouter,
