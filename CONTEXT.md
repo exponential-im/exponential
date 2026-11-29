@@ -942,7 +942,7 @@ A **Page** whose *live* content is world-readable at `/p/{publicSlug}-{publicId}
 _Avoid_: "Public page" for a page shared *within* a workspace (that's just Page visibility); "shared" (ambiguous with workspace sharing).
 
 **Database**:
-A typed set of **Rows** with a schema of **Properties**, living as one block in a **Page**'s body — the page that holds the block owns it, and a database exists nowhere else (no list, no route of its own). It is for things Exponential has no native entity for: a column may *point at* a Ticket, Project, Feature, Goal, Key result or Page through a **Relation**, but a database never stands in for them, and nothing in the product suggests tracking work in one ([ADR-0078](docs/adr/0078-databases-are-pages-with-properties.md)). Shows a single table view whose sort, filters, hidden columns and column order are saved on the block. Projects into the holding page's Markdown `body` as a read-only table, so search and agents read it; writes go through the typed database procedures, never by editing that table.
+A typed set of **Rows** with a schema of **Properties**, living as one block in a **Page**'s body — the page that holds the block owns it, and a database exists nowhere else (no list, no route of its own). It is for things Exponential has no native entity for: a column may *point at* a Ticket, Project, Feature, Goal, Key result or Page through a **Relation**, but a database never stands in for them, and nothing in the product suggests tracking work in one ([ADR-0078](docs/adr/0078-databases-are-pages-with-properties.md)). Has one or more named **Views**; each block shows one. Projects into the holding page's Markdown `body` as a read-only table, so search and agents read it; writes go through the typed database procedures, never by editing that table.
 _Avoid_: Table (that is the static grid block in the editor, which has no schema), collection, base, the Postgres database (say "Postgres" when you mean storage).
 
 **Row**:
@@ -950,8 +950,11 @@ A **Page** that belongs to a **Database**: it carries the database's property va
 _Avoid_: Record, entry, item, sub-page (a row is reached through the database, not a `pageLink`).
 
 **Property**:
-One column of a **Database**: a name and a type from the fixed set — title, text, number, select, multi-select, date, checkbox, URL, person, **Relation** — plus the read-only created time, last edited time and created by. A property and each of its select options have stable ids, so renaming never rewrites rows. Formula, rollup, file, email, phone and status-with-groups are deliberately not property types.
+One column of a **Database**: a name and a type from the fixed set — title, text, number, select, multi-select, date, checkbox, URL, person, **Relation** — plus the read-only created time, last edited time and created by. A property and each of its select options have stable ids, so renaming never rewrites rows. A **files** property holds uploaded files (Exponential keeps its own copy); a **formula** property computes a read-only number from number or formula properties of the same row with + − × ÷ and parentheses. Rollups, formulas that read other rows, and email, phone and status-with-groups are deliberately not property types (ADR-0089).
 _Avoid_: Field, column (fine informally for the table's layout, but the schema object is a property), attribute.
+
+**View**:
+One named way of showing a **Database**: a layout (table, board or gallery), sort, filters, hidden columns, column order and widths, grouping, and column totals. A database has one or more views; each database block on the holding page shows one of them, so the same database can appear twice on its page, filtered differently. Views never put a database on another page (ADR-0089).
 
 **Relation**:
 A **Property** whose values are links to other things, stored as edges (row, property, target) rather than inside the row. Database → database in the same workspace is **two-way**: the other database shows the reverse column automatically. Database → native entity (Ticket, Project, Feature, Goal, Key result, Page) is **one-way** and read-only on the native side — the entity shows live title and status in the cell, and the database never writes to it (a Key result's number still moves only by check-in, ADR-0050).
