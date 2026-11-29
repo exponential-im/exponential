@@ -152,6 +152,96 @@ interface OptimisticTag {
   isOptimistic?: boolean;
 }
 
+/**
+ * One label in the Labels list. Click the name to rename it in place:
+ * Enter or leaving the field saves, Escape cancels.
+ */
+function LabelChip({
+  tag,
+  onDelete,
+  onRename,
+}: {
+  tag: OptimisticTag;
+  onDelete: (id: string) => void;
+  onRename: (id: string, name: string) => Promise<boolean>;
+}) {
+  const [isEditing, setIsEditing] = useState(false);
+  const [draft, setDraft] = useState(tag.name);
+  const canEdit = !tag.isSystem && !tag.isOptimistic;
+
+  const startEditing = () => {
+    if (!canEdit) return;
+    setDraft(tag.name);
+    setIsEditing(true);
+  };
+
+  // Enter followed by the field losing focus would otherwise save twice.
+  const isSavingRef = useRef(false);
+
+  const save = async () => {
+    if (isSavingRef.current) return;
+    const trimmed = draft.trim();
+    if (!trimmed || trimmed === tag.name) {
+      setIsEditing(false);
+      return;
+    }
+    isSavingRef.current = true;
+    const saved = await onRename(tag.id, trimmed);
+    isSavingRef.current = false;
+    if (saved) setIsEditing(false);
+  };
+
+  if (isEditing) {
+    return (
+      <TextInput
+        size="xs"
+        autoFocus
+        value={draft}
+        maxLength={50}
+        aria-label={`Rename label ${tag.name}`}
+        onChange={(e) => setDraft(e.currentTarget.value)}
+        onFocus={(e) => e.currentTarget.select()}
+        onBlur={() => void save()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void save();
+          if (e.key === "Escape") setIsEditing(false);
+        }}
+        styles={{ input: { minHeight: 26, height: 26, width: 160 } }}
+      />
+    );
+  }
+
+  return (
+    <Badge
+      size="md"
+      variant="light"
+      color={getTagMantineColor(tag.color)}
+      className={tag.isOptimistic ? "opacity-60" : canEdit ? "cursor-text" : ""}
+      title={canEdit ? "Click to rename" : undefined}
+      onClick={startEditing}
+      rightSection={
+        !tag.isSystem ? (
+          <ActionIcon
+            size={16}
+            radius="xl"
+            variant="transparent"
+            color={getTagMantineColor(tag.color)}
+            aria-label={`Delete label ${tag.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(tag.id);
+            }}
+          >
+            <IconX size={12} />
+          </ActionIcon>
+        ) : undefined
+      }
+    >
+      {tag.name}
+    </Badge>
+  );
+}
+
 function TagManagementSection({
   workspaceId,
   workspaceSlug,
@@ -194,6 +284,26 @@ function TagManagementSection({
       });
     },
   });
+
+  const renameTag = api.tag.update.useMutation({
+    onSuccess: () => {
+      void utils.tag.list.invalidate();
+    },
+  });
+
+  const handleRename = async (id: string, name: string): Promise<boolean> => {
+    try {
+      await renameTag.mutateAsync({ id, name });
+      return true;
+    } catch (err) {
+      notifications.show({
+        title: "Label not renamed",
+        message: err instanceof Error ? err.message : "Something went wrong",
+        color: "red",
+      });
+      return false;
+    }
+  };
 
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState<TagColor>("avatar-blue");
@@ -304,28 +414,12 @@ function TagManagementSection({
             {labels.length > 0 ? (
               <div className="flex flex-wrap gap-2">
                 {labels.map((tag) => (
-                  <Badge
+                  <LabelChip
                     key={tag.id}
-                    size="md"
-                    variant="light"
-                    color={getTagMantineColor(tag.color)}
-                    className={tag.isOptimistic ? "opacity-60" : ""}
-                    rightSection={
-                      !tag.isSystem ? (
-                        <ActionIcon
-                          size={16}
-                          radius="xl"
-                          variant="transparent"
-                          color={getTagMantineColor(tag.color)}
-                          onClick={() => handleDelete(tag.id)}
-                        >
-                          <IconX size={12} />
-                        </ActionIcon>
-                      ) : undefined
-                    }
-                  >
-                    {tag.name}
-                  </Badge>
+                    tag={tag}
+                    onDelete={handleDelete}
+                    onRename={handleRename}
+                  />
                 ))}
               </div>
             ) : (
@@ -952,7 +1046,7 @@ export default function ProductSettingsPage() {
           <SettingsSection
             icon={IconTags}
             title="Labels"
-            description="Freeform tags for filtering (e.g. tech-debt, urgent, mobile). Feature registry Areas are managed in the Areas section; the workspace's Pillars, its standing areas of work, in workspace settings."
+            description="Freeform tags for filtering (e.g. tech-debt, urgent, mobile). Click a label to rename it. Feature registry Areas are managed in the Areas section; the workspace's Pillars, its standing areas of work, in workspace settings."
           >
             <TagManagementSection workspaceId={workspaceId ?? ""} workspaceSlug={workspace?.slug ?? ""} />
           </SettingsSection>

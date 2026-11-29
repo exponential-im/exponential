@@ -9,7 +9,7 @@
   "src/app/(sidemenu)/w/[workspaceSlug]/crm/contacts/[id]/page.tsx": 2,
   "src/app/(sidemenu)/w/[workspaceSlug]/crm/organizations/[id]/page.tsx": 2,
   "src/app/(sidemenu)/w/[workspaceSlug]/products/[productSlug]/insights/[id]/page.tsx": 1,
-  "src/app/(sidemenu)/w/[workspaceSlug]/products/[productSlug]/settings/page.tsx": 3,
+  "src/app/(sidemenu)/w/[workspaceSlug]/products/[productSlug]/settings/page.tsx": 2,
   "src/app/(sidemenu)/w/[workspaceSlug]/settings/page.tsx": 1,
   "src/app/(sidemenu)/w/[workspaceSlug]/weekly-plan/_components/KeyResultsSection.tsx": 1,
   "src/app/(sidemenu)/w/[workspaceSlug]/weekly-plan/_components/NextActionCapture.tsx": 1,
