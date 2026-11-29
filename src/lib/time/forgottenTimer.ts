@@ -40,3 +40,55 @@ export function flagForgottenTimers(entries: FlaggableEntry[]): Set<string> {
   }
   return flagged;
 }
+
+/**
+ * A quiet stretch this long inside a manual entry — no other entry of the
+ * person's touching it — means the Timer was left running (overnight, say).
+ */
+export const FORGOTTEN_QUIET_MINUTES = 180;
+
+export interface SpanEntry {
+  id: string;
+  actionId: string;
+  source: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface ForgottenVerdict {
+  /** The entry runs through a quiet stretch of at least FORGOTTEN_QUIET_MINUTES. */
+  forgotten: boolean;
+  /**
+   * When a forgotten entry stops counting: the start of the person's first
+   * entry on a DIFFERENT Action after it began ("the first switch" — decision
+   * 2026-11-29). Null when it isn't forgotten, or nothing switched away.
+   */
+  cutoffMs: number | null;
+}
+
+/**
+ * Judge one manual entry against the person's other entries (any source).
+ * Pure; the entry itself is never edited — callers use the verdict to stop a
+ * forgotten Timer from beating worklog time after the first switch, and to
+ * count it only up to that point.
+ */
+export function judgeForgottenTimer(manual: SpanEntry, others: SpanEntry[]): ForgottenVerdict {
+  const inside = others
+    .filter((o) => o.id !== manual.id && o.startMs < manual.endMs && o.endMs > manual.startMs)
+    .map((o) => ({ ...o, startMs: Math.max(o.startMs, manual.startMs), endMs: Math.min(o.endMs, manual.endMs) }))
+    .sort((a, b) => a.startMs - b.startMs);
+
+  const quietMs = FORGOTTEN_QUIET_MINUTES * 60_000;
+  let cursor = manual.startMs;
+  let forgotten = false;
+  for (const o of inside) {
+    if (o.startMs - cursor >= quietMs) forgotten = true;
+    cursor = Math.max(cursor, o.endMs);
+  }
+  if (manual.endMs - cursor >= quietMs) forgotten = true;
+  if (!forgotten) return { forgotten: false, cutoffMs: null };
+
+  const switches = inside.filter((o) => o.actionId !== manual.actionId && o.source !== "agent-run");
+  const cutoffMs = switches.length > 0 ? Math.min(...switches.map((o) => o.startMs)) : null;
+  return { forgotten: true, cutoffMs };
+}

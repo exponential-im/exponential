@@ -20,7 +20,7 @@
  *    an entry whose Action has neither is Unassigned time.
  */
 
-import { flagForgottenTimers } from "~/lib/time/forgottenTimer";
+import { flagForgottenTimers, judgeForgottenTimer, MANUAL_SOURCES } from "~/lib/time/forgottenTimer";
 
 export const AGENT_RUN_SOURCE = "agent-run";
 
@@ -135,10 +135,35 @@ export function computeDayReport(
   const productName = new Map(products.map((p) => [p.id, p.name]));
   const forgotten = flagForgottenTimers(rows);
 
+  // A Timer left running through a long quiet stretch counts only until the
+  // person's first entry on another Action (decision 2026-11-29): the entry is
+  // untouched, but the day's totals stop double-counting the worklog time it
+  // no longer beats (see judgeForgottenTimer).
+  const spans = rows.map((r) => ({
+    id: r.id,
+    actionId: r.actionId,
+    source: r.source,
+    startMs: r.startedAt.getTime(),
+    endMs: r.endedAt?.getTime() ?? now.getTime(),
+  }));
+  const countUntil = new Map<string, number>();
+  for (const span of spans) {
+    if (!MANUAL_SOURCES.has(span.source)) continue;
+    const verdict = judgeForgottenTimer(span, spans);
+    if (!verdict.forgotten) continue;
+    forgotten.add(span.id);
+    if (verdict.cutoffMs !== null) countUntil.set(span.id, verdict.cutoffMs);
+  }
+
   const entries: DayReportEntry[] = [];
   const windows = new Map<string, { startMin: number; endMin: number }>();
   for (const row of rows) {
-    const window = clampToWindow(row, dayStart, dayEnd, now);
+    const cutoff = countUntil.get(row.id);
+    const counted =
+      cutoff !== undefined && (row.endedAt === null || cutoff < row.endedAt.getTime())
+        ? { startedAt: row.startedAt, endedAt: new Date(cutoff) }
+        : row;
+    const window = clampToWindow(counted, dayStart, dayEnd, now);
     if (!window) continue;
     windows.set(row.id, window);
     const productId = row.action.ticket?.productId ?? row.action.project?.productId ?? null;
