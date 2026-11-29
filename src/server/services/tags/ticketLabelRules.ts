@@ -34,16 +34,41 @@ export const RULE_KIND_FIELD: Record<TicketLabelRuleKind, LabelRuleField> = {
 
 export const LABEL_RULE_FIELDS: readonly LabelRuleField[] = ["prUrl", "epicId", "type", "productId"];
 
+const REPO_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+
 /**
- * `owner/name`, lowercased, from a GitHub URL (`https://github.com/o/n/pull/1`,
- * `.../tree/branch`, `.../o/n.git`). Null when the text is not a GitHub repo URL.
+ * `owner/name`, lowercased, from a GitHub URL: a web URL
+ * (`https://github.com/o/n/pull/1`, `.../tree/branch`), an API URL
+ * (`https://api.github.com/repos/o/n/pulls/1`) or an SSH clone address
+ * (`git@github.com:o/n.git`). The host is checked, so `github.com` elsewhere
+ * in the text never matches. Null when the text is not a GitHub repo URL.
  */
 export function repoFromUrl(url: string | null | undefined): string | null {
   if (!url) return null;
-  const m = /github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i.exec(url);
-  if (!m) return null;
-  const name = m[2]!.replace(/\.git$/i, "");
-  return `${m[1]}/${name}`.toLowerCase();
+  let segments: string[];
+  const ssh = /^git@github\.com:(.+)$/i.exec(url.trim());
+  if (ssh) {
+    segments = ssh[1]!.split("/");
+  } else {
+    let parsed: URL;
+    try {
+      parsed = new URL(url.trim());
+    } catch {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    segments = parsed.pathname.split("/").filter((s) => s.length > 0);
+    if (host === "api.github.com") {
+      if (segments[0] !== "repos") return null;
+      segments = segments.slice(1);
+    } else if (host !== "github.com" && host !== "www.github.com") {
+      return null;
+    }
+  }
+  const owner = segments[0];
+  const name = segments[1]?.replace(/\.git$/i, "");
+  if (!owner || !name || !REPO_SEGMENT.test(owner) || !REPO_SEGMENT.test(name)) return null;
+  return `${owner}/${name}`.toLowerCase();
 }
 
 /**

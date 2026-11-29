@@ -43,6 +43,16 @@ describe("repoFromUrl", () => {
     expect(repoFromUrl("git@github.com:acme/web.git")).toBe("acme/web");
   });
 
+  it("reads owner/name from a GitHub API URL", () => {
+    expect(repoFromUrl("https://api.github.com/repos/acme/web/pulls/12")).toBe("acme/web");
+    expect(repoFromUrl("https://api.github.com/users/acme")).toBeNull();
+  });
+
+  it("checks the host, not just the text", () => {
+    expect(repoFromUrl("https://evil.example/github.com/acme/web")).toBeNull();
+    expect(repoFromUrl("https://notgithub.com/acme/web")).toBeNull();
+  });
+
   it("returns null for anything that is not a GitHub repo URL", () => {
     expect(repoFromUrl(null)).toBeNull();
     expect(repoFromUrl("https://gitlab.com/acme/web/-/merge_requests/1")).toBeNull();

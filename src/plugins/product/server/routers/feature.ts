@@ -32,6 +32,7 @@ import {
   type FeatureMoveDestination,
 } from "../services/featureMove";
 import { dropStrandedFeatureMeetingLinks } from "~/server/services/meetings/meetingFeatures";
+import { applyTicketLabelRules } from "~/server/services/tags/ticketLabelRules";
 
 /**
  * Load everything a Feature move needs, run both-ends access checks, and shape
@@ -1302,6 +1303,26 @@ export const featureRouter = createTRPCRouter({
           });
         }
       });
+
+      // Workspace label rules (#1007) for the moved tickets. A move inside a
+      // workspace changes only the product; a move into another workspace
+      // runs every rule of the destination workspace. Add only.
+      const movedIds = mutations.ticketRenumber.map((r) => r.ticketId);
+      if (movedIds.length > 0) {
+        const crossWorkspace = feature.product.workspaceId !== destProduct.workspaceId;
+        const moved = await ctx.db.ticket.findMany({
+          where: { id: { in: movedIds } },
+          select: { id: true, productId: true, type: true, epicId: true, prUrl: true },
+        });
+        for (const t of moved) {
+          await applyTicketLabelRules(ctx.db, {
+            ticketId: t.id,
+            workspaceId: destProduct.workspaceId,
+            ticket: t,
+            kinds: crossWorkspace ? undefined : new Set(["PRODUCT"] as const),
+          });
+        }
+      }
 
       // 5. Navigation target: the feature in its new Product/workspace.
       const destWorkspace = await ctx.db.workspace.findUnique({

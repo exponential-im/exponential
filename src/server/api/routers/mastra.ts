@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { applyTicketLabelRules, ticketLabelWarnings } from "~/server/services/tags/ticketLabelRules";
 import { createTRPCRouter, protectedProcedure, humanOnlyProcedure } from "~/server/api/trpc";
 import { requireLiveRunForCaller } from "~/server/services/agentRuns/callbacks";
 import { postRunQuestion } from "~/server/services/agentRuns/question";
@@ -4926,6 +4927,20 @@ export const mastraRouter = createTRPCRouter({
           });
 
           await attachTicketTags(ctx.db, ticket.id, await resolveTicketTagIds(t.labels));
+
+          // Workspace label rules (#1007), as `createTicketWithNumber` runs
+          // them for every other create path. Add only; never throws.
+          await applyTicketLabelRules(ctx.db, {
+            ticketId: ticket.id,
+            workspaceId: product.workspaceId,
+            ticket,
+          });
+          warnings.push(
+            ...(await ticketLabelWarnings(ctx.db, {
+              ticketId: ticket.id,
+              workspaceId: product.workspaceId,
+            })),
+          );
 
           await recordActivity(ctx.db, {
             workspaceId: product.workspaceId,
