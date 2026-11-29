@@ -962,6 +962,96 @@ export const databaseRouter = createTRPCRouter({
     }),
 
   /**
+   * Change one view: rename it, change its layout, or replace any of its
+   * settings. Fields left out keep their value; `sort: null` clears the
+   * sort. Every other view is untouched.
+   */
+  updateView: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        viewId: z.string(),
+        patch: z.object({
+          name: viewNameInput.optional(),
+          layout: layoutInput.optional(),
+          sort: databaseViewSettingsSchema.shape.sort.unwrap().nullable().optional(),
+          filters: databaseViewSettingsSchema.shape.filters.removeDefault().optional(),
+          hiddenPropertyIds: z.string().array().optional(),
+          propertyOrder: z.string().array().optional(),
+          columnWidths: databaseViewSettingsSchema.shape.columnWidths,
+        }),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const database = await loadDatabase(ctx.db, input.id);
+      await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
+      const properties = parseProperties(database.properties);
+      const views = parseViews(database.views);
+      const current = requireView(views, input.viewId);
+      const { sort, name, ...rest } = input.patch;
+      const changes = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined));
+      const next: DatabaseView = pruneStaleWidths(properties, {
+        ...current,
+        ...changes,
+        ...(name !== undefined ? { name: name.trim() } : {}),
+        ...(sort !== undefined ? { sort: sort ?? undefined } : {}),
+      });
+      assertViewResolves(properties, next);
+      const updated = await writeDefinition(ctx.db, database.id, {
+        views: views.map((view) => (view.id === current.id ? next : view)),
+      });
+      reindex(ctx.db, database.pageId);
+      return { view: next, database: presentDatabase(updated) };
+    }),
+
+  /**
+   * Remove a view. A block whose marker names it shows the first view from
+   * then on (its marker is not rewritten). The last view cannot be removed.
+   */
+  removeView: protectedProcedure
+    .input(z.object({ id: z.string(), viewId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const database = await loadDatabase(ctx.db, input.id);
+      await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
+      const views = parseViews(database.views);
+      const current = requireView(views, input.viewId);
+      if (views.length === 1) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "A database keeps at least one view" });
+      }
+      const updated = await writeDefinition(ctx.db, database.id, {
+        views: views.filter((view) => view.id !== current.id),
+      });
+      reindex(ctx.db, database.pageId);
+      return presentDatabase(updated);
+    }),
+
+  /** Set the view order to `viewIds`, which must name every view once. The first is the default. */
+  reorderViews: protectedProcedure
+    .input(z.object({ id: z.string(), viewIds: z.string().array().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      const database = await loadDatabase(ctx.db, input.id);
+      await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
+      const views = parseViews(database.views);
+      const byId = new Map(views.map((view) => [view.id, view]));
+      const unique = new Set(input.viewIds);
+      const isPermutation =
+        unique.size === input.viewIds.length &&
+        unique.size === views.length &&
+        input.viewIds.every((id) => byId.has(id));
+      if (!isPermutation) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "viewIds must list every view of the database exactly once",
+        });
+      }
+      const updated = await writeDefinition(ctx.db, database.id, {
+        views: input.viewIds.map((id) => byId.get(id)!),
+      });
+      reindex(ctx.db, database.pageId);
+      return presentDatabase(updated);
+    }),
+
+  /**
    * Add a property. Select options get stable ids and palette colours; the
    * new column goes last in the saved view. `title` exists once from
    * creation. A `relation` to another database of the workspace is two-way

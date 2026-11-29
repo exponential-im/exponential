@@ -197,6 +197,21 @@ describe("database router (integration)", () => {
     expect(holder.body).toContain(added.marker);
     const stored = await db.pageDatabase.findUniqueOrThrow({ where: { id: database.id } });
     expect(stored.detachedAt).toBeNull();
+
+    // Rename and re-filter only the second view; the first is untouched.
+    const renamed = await caller.database.updateView({ id: database.id, viewId: added.view.id, patch: { name: "Measured", sort: { propertyId: status.id, direction: "asc" } } });
+    expect(renamed.database.views.map((v) => v.name)).toEqual(["Table", "Measured"]);
+    expect(renamed.database.views[0]!.sort).toBeUndefined();
+
+    // Removing the view a block shows: that block falls back to the first view; the marker stays.
+    await caller.database.removeView({ id: database.id, viewId: added.view.id });
+    const after = await caller.page.get({ id: page.id, format: "markdown" });
+    const fallback = after.body!.split(added.marker)[1]!;
+    expect(fallback).toContain("Coverage");
+    expect(fallback).toContain("Alert latency");
+    await expect(caller.database.removeView({ id: database.id, viewId: database.views[0]!.id })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
   });
 
   it("the views migration backfills a legacy view as the first view, named Table", async () => {
