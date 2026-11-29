@@ -35,6 +35,7 @@ describe("getActivityFeed — channel summaries + source filter", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    db.ticket.findMany.mockResolvedValue([] as never);
     // Identity lookups (feedIdentity.ts): nobody owns or claims anything here.
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.workspaceUser.findMany.mockResolvedValue([] as never);
@@ -192,6 +193,7 @@ describe("activity feeds — the \"Mine\" actor filter", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    db.ticket.findMany.mockResolvedValue([] as never);
     db.workspaceActivityEvent.findMany.mockResolvedValue([] as never);
   });
 
@@ -246,6 +248,7 @@ describe("getActivityFeed — OKR drawer deep-links (drawerParam)", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    db.ticket.findMany.mockResolvedValue([] as never);
   });
 
   async function drawerParamOf(row: ReturnType<typeof okrRow>) {
@@ -317,6 +320,7 @@ describe("agent-run rows", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    db.ticket.findMany.mockResolvedValue([] as never);
     // Identity lookups (feedIdentity.ts): nobody owns or claims anything here.
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.workspaceUser.findMany.mockResolvedValue([] as never);
@@ -402,6 +406,7 @@ describe("page rows — read-time access filter", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    db.ticket.findMany.mockResolvedValue([] as never);
   });
 
   const AT = new Date("2026-11-14T10:00:00.000Z");
@@ -636,6 +641,7 @@ describe("getActivityFeed — the person behind an event", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    db.ticket.findMany.mockResolvedValue([] as never);
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.workspaceUser.findMany.mockResolvedValue([] as never);
     db.integration.findMany.mockResolvedValue([] as never);
@@ -730,6 +736,7 @@ describe("getActivityFeed — the person filter (actorId)", () => {
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    db.ticket.findMany.mockResolvedValue([] as never);
     db.workspaceActivityEvent.findMany.mockResolvedValue([] as never);
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.integration.findMany.mockResolvedValue([] as never);
@@ -749,8 +756,10 @@ describe("getActivityFeed — the person filter (actorId)", () => {
       { shadowUserId: "shadow-2" },
     ] as never);
     db.user.findMany.mockResolvedValue([
-      { id: "user-james", githubLogin: "Positonic" },
+      { id: "user-james", githubLogin: "positonic" },
     ] as never);
+    // The rows spell the login two ways; neither is the linked spelling.
+    db.$queryRaw.mockResolvedValue([{ author: "Positonic" }, { author: "POSITONIC" }]);
 
     await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID, actorId: "user-james" });
 
@@ -761,10 +770,25 @@ describe("getActivityFeed — the person filter (actorId)", () => {
         entityType: { startsWith: "github" },
         OR: [
           { metadata: { path: ["author"], equals: "Positonic" } },
-          { metadata: { path: ["author"], equals: "positonic" } },
+          { metadata: { path: ["author"], equals: "POSITONIC" } },
         ],
       },
     ]);
+    // The lookup compares lower-cased, scoped to this workspace.
+    const [, workspaceArg, , loginArg] = db.$queryRaw.mock.calls[0]! as unknown[];
+    expect(workspaceArg).toBe(WORKSPACE_ID);
+    expect(loginArg).toBe("positonic");
+  });
+
+  it("adds no GitHub clause when no unattributed row carries the person's login", async () => {
+    db.user.findMany.mockResolvedValue([
+      { id: "user-james", githubLogin: "positonic" },
+    ] as never);
+    db.$queryRaw.mockResolvedValue([]);
+
+    await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID, actorId: "user-james" });
+
+    expect(actorClause()).toEqual([{ userId: { in: ["user-james"] } }]);
   });
 
   it("leaves the agents out when they are shown separately", async () => {
@@ -790,5 +814,113 @@ describe("getActivityFeed — the person filter (actorId)", () => {
     const call = db.workspaceActivityEvent.findMany.mock.calls[0]![0]!;
     expect(call.where!.OR).toHaveLength(2);
     expect(call.where!.AND).toHaveLength(1);
+  });
+});
+
+describe("getActivityFeed — titles, links and subjects", () => {
+  let db: DeepMockProxy<PrismaClient>;
+
+  beforeEach(() => {
+    db = mockDeep<PrismaClient>();
+    mockReset(db);
+    db.ticket.findMany.mockResolvedValue([] as never);
+    db.externalAgent.findMany.mockResolvedValue([] as never);
+    db.workspaceUser.findMany.mockResolvedValue([] as never);
+    db.integration.findMany.mockResolvedValue([] as never);
+    db.integrationUserMapping.findMany.mockResolvedValue([] as never);
+    db.user.findMany.mockResolvedValue([] as never);
+    db.project.findMany.mockResolvedValue([] as never);
+    db.ticket.findMany.mockResolvedValue([
+      { id: "ticket-1", title: "Seeded towns confirm their district", number: 41, product: { slug: "clear" } },
+    ] as never);
+  });
+
+  function row(overrides: Record<string, unknown>) {
+    return {
+      id: "evt-1",
+      createdAt: new Date("2026-06-17T00:00:00.000Z"),
+      entityType: "ticket",
+      entityId: "ticket-1",
+      action: "status_changed",
+      metadata: null,
+      user: null,
+      ...overrides,
+    };
+  }
+
+  it("names and links a ticket whose event carries no title, with the status change", async () => {
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ metadata: { from: "IN_PROGRESS", to: "QA" } }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]).toMatchObject({
+      entityRef: "Seeded towns confirm their district",
+      entityPath: "/products/clear/tickets/41",
+      subjectKey: "ticket:ticket-1",
+      statusChange: { from: "IN_PROGRESS", to: "QA" },
+    });
+    expect(db.ticket.findMany.mock.calls[0]![0]!.where).toEqual({
+      id: { in: ["ticket-1"] },
+      product: { workspaceId: { in: [WORKSPACE_ID] } },
+    });
+  });
+
+  it("puts a ticket comment under its ticket, with the comment as the snippet", async () => {
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({
+        entityType: "ticket_comment",
+        entityId: "comment-1",
+        action: "created",
+        metadata: { ticketId: "ticket-1", snippet: "Label rules are live." },
+      }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]).toMatchObject({
+      entityRef: "Seeded towns confirm their district",
+      entityPath: "/products/clear/tickets/41",
+      subjectKey: "ticket:ticket-1",
+      snippet: "Label rules are live.",
+    });
+  });
+
+  it("keeps the short id for a ticket that is gone, with no link", async () => {
+    db.ticket.findMany.mockResolvedValue([] as never);
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ entityId: "cmx1yu7kabcdef", metadata: { to: "QA" } }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]!.entityRef).toBe("cmx1yu7k");
+    expect(events[0]!.entityPath).toBeNull();
+  });
+
+  it("links actions and pages, and never a deleted entity", async () => {
+    db.knowledgePage.findMany.mockResolvedValue([{ id: "page-1" }] as never);
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ id: "a", entityType: "action", entityId: "action-1", action: "completed", metadata: { name: "Call" } }),
+      row({ id: "b", entityType: "page", entityId: "page-1", action: "updated", metadata: { title: "PRD" } }),
+      row({ id: "c", entityType: "action", entityId: "action-2", action: "deleted", metadata: { name: "Gone" } }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events.map((e) => e.entityPath)).toEqual(["/actions/action-1", "/pages/page-1", null]);
+  });
+
+  it("gives a push and a pull request on one branch the same subject", async () => {
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ id: "a", entityType: "github_push", entityId: "p", action: "created", metadata: { repoFullName: "acme/app", branchName: "fix-geo", author: "x" } }),
+      row({ id: "b", entityType: "github_pull_request", entityId: "acme/app#12", action: "created", metadata: { repoFullName: "acme/app", branchName: "fix-geo", prNumber: 12, author: "x" } }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]!.subjectKey).toBe("github:acme/app:fix-geo");
+    expect(events[1]!.subjectKey).toBe("github:acme/app:fix-geo");
   });
 });

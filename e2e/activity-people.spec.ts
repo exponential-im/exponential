@@ -1,11 +1,15 @@
 /**
- * The people strip on `/w/<slug>/activity`: one chip per teammate, with an
- * agent's work and a GitHub login's pushes shown under the person behind them,
- * and a checkbox that gives agents their own chip again.
+ * The workspace activity page, `/w/<slug>/activity`:
+ *  - "Shipped this week" on top, with each teammate's share;
+ *  - one chip per teammate, with an agent's work and a GitHub login's pushes
+ *    shown under the person behind them, and a checkbox that gives agents
+ *    their own chip again;
+ *  - a feed under day headings, where a burst on one branch folds into one
+ *    entry and a ticket row names and links its ticket.
  *
- * Fixture: `Aria` is the fixture user's Assistant. This spec adds one event by
- * Aria and one GitHub push under a login the fixture user holds for the run,
- * and removes both afterwards. See dev-docs/AGENT_VISUAL_TESTING.md.
+ * Fixture: `Aria` is the fixture user's Assistant. This spec adds events by
+ * Aria and GitHub events under a login the fixture user holds for the run,
+ * and removes them afterwards. See dev-docs/AGENT_VISUAL_TESTING.md.
  */
 import { test, expect, type Page } from "@playwright/test";
 import type { PrismaClient } from "@prisma/client";
@@ -16,6 +20,10 @@ const FIRST_PAINT_TIMEOUT = 60_000;
 
 const AGENT_EVENT_ID = "e2e-activity-people-agent-event";
 const GITHUB_EVENT_ID = "e2e-activity-people-github-event";
+const MERGE_EVENT_ID = "e2e-activity-people-merge-event";
+const EVENT_IDS = [AGENT_EVENT_ID, GITHUB_EVENT_ID, MERGE_EVENT_ID];
+const MERGE_TITLE = "fix: people strip merge by the fixture login";
+const BRANCH = "people-strip-branch";
 const AGENT_TICKET = "People strip: ticket the agent commented on";
 const PUSH_TITLE = "feat: people strip push by the fixture login";
 const GITHUB_LOGIN = "e2e-people-strip-login";
@@ -49,7 +57,7 @@ test.beforeAll(async () => {
   });
 
   await db.workspaceActivityEvent.deleteMany({
-    where: { id: { in: [AGENT_EVENT_ID, GITHUB_EVENT_ID] } },
+    where: { id: { in: EVENT_IDS } },
   });
   const now = Date.now();
   await db.workspaceActivityEvent.createMany({
@@ -58,9 +66,9 @@ test.beforeAll(async () => {
         id: AGENT_EVENT_ID,
         workspaceId: workspace.id,
         userId: fixture.assistantUserId,
-        entityType: "ticket",
-        entityId: "e2e-activity-people-ticket",
-        action: "commented",
+        entityType: "ticket_comment",
+        entityId: "e2e-activity-people-comment",
+        action: "created",
         metadata: { title: AGENT_TICKET },
         createdAt: new Date(now + 2_000),
       },
@@ -75,9 +83,27 @@ test.beforeAll(async () => {
           title: PUSH_TITLE,
           author: GITHUB_LOGIN,
           repoFullName: "acme/people-strip",
-          branchName: "main",
+          branchName: BRANCH,
         },
         createdAt: new Date(now + 1_000),
+      },
+      {
+        id: MERGE_EVENT_ID,
+        workspaceId: workspace.id,
+        userId: null,
+        entityType: "github_pull_request",
+        entityId: "acme/people-strip#7",
+        action: "completed",
+        metadata: {
+          title: MERGE_TITLE,
+          author: GITHUB_LOGIN,
+          repoFullName: "acme/people-strip",
+          branchName: BRANCH,
+          prNumber: 7,
+          prUrl: "https://github.com/acme/people-strip/pull/7",
+          merged: true,
+        },
+        createdAt: new Date(now + 3_000),
       },
     ],
   });
@@ -85,7 +111,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await db.workspaceActivityEvent.deleteMany({
-    where: { id: { in: [AGENT_EVENT_ID, GITHUB_EVENT_ID] } },
+    where: { id: { in: EVENT_IDS } },
   });
   await db.user.update({
     where: { id: fixture.userId },
@@ -125,15 +151,29 @@ test("an agent's work and a GitHub push show under the person behind them", asyn
   const agentRow = row(page, AGENT_TICKET);
   await expect(agentRow.locator(".wsa-feed__actor-link")).toHaveText(userName);
   await expect(agentRow.locator(".wsa-feed__actor")).toContainText(fixture.assistantName);
-  // The push was recorded with a login and no user; the login's holder gets it.
-  await expect(row(page, PUSH_TITLE).locator(".wsa-feed__actor-link")).toHaveText(userName);
+  // The merge was recorded with a login and no user; the login's holder gets
+  // it. The push on the same branch is folded under it, under a day heading.
+  const mergeRow = row(page, MERGE_TITLE);
+  await expect(mergeRow.locator(".wsa-feed__actor-link")).toHaveText(userName);
+  await expect(page.locator(".wsa-feed__day-label").first()).toHaveText("Today");
+  await expect(row(page, PUSH_TITLE)).toHaveCount(0);
+  await page.getByRole("button", { name: "1 more update on this" }).click();
+  await expect(row(page, PUSH_TITLE)).toBeVisible();
+
+  // The merged pull request is what shipped, credited to the same person.
+  const shipped = page.getByTestId("shipped-this-week");
+  await expect(shipped.getByRole("link", { name: MERGE_TITLE })).toBeVisible();
+  await expect(shipped.locator(".wsa-shipped__person", { hasText: userName })).toContainText(
+    "1 PR merged",
+  );
   await attachScreenshot(page, "everyone");
+  await page.screenshot({ path: test.info().outputPath("page.png"), fullPage: true });
 
   // Picking the person keeps both rows and drops the colleague's.
   await strip.getByRole("tab", { name: new RegExp(`^${userFirstName},`) }).click();
   await page.waitForURL(`**/activity?who=${fixture.userId}`);
   await expect(agentRow).toBeVisible();
-  await expect(row(page, PUSH_TITLE)).toBeVisible();
+  await expect(mergeRow).toBeVisible();
   await expect(page.locator(".wsa-feed__actor-link", { hasText: fixture.colleagueName })).toHaveCount(0);
   await attachScreenshot(page, "one-person");
 });
@@ -158,10 +198,10 @@ test("\"Show agents separately\" gives each agent its own chip and rows", async 
 
   // The person's own chip no longer includes the agent's work.
   await strip.getByRole("tab", { name: new RegExp(`^${userFirstName},`) }).click();
-  await expect(row(page, PUSH_TITLE)).toBeVisible();
+  await expect(row(page, MERGE_TITLE)).toBeVisible();
   await expect(row(page, AGENT_TICKET)).toHaveCount(0);
 
   await agentChip.click();
   await expect(row(page, AGENT_TICKET)).toBeVisible();
-  await expect(row(page, PUSH_TITLE)).toHaveCount(0);
+  await expect(row(page, MERGE_TITLE)).toHaveCount(0);
 });

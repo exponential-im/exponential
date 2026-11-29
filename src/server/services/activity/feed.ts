@@ -13,8 +13,7 @@ import { buildKnowledgePageAccessWhere } from "~/server/services/access/resolver
 import { PAGE_ENTITY_TYPE } from "./pageActivity";
 import {
   buildActorWhere,
-  resolveAgentOwners,
-  resolveGithubPeople,
+  createPersonResolver,
   type ActorVia,
   type PersonRef,
 } from "./feedIdentity";
@@ -121,6 +120,21 @@ export interface ActivityFeedEvent {
   github: GitHubRef | null;
   /** Agent-run detail; `null` unless `entityType === "agent_run"`. */
   agentRun: AgentRunRef | null;
+  /**
+   * In-app path of the thing the event is about, relative to the workspace
+   * (`/products/app/tickets/12`); the client puts `/w/<slug>` in front. `null`
+   * when the entity has no page of its own, was deleted, or is external.
+   */
+  entityPath: string | null;
+  /**
+   * Rows that share a key are about the same thing (one ticket, one branch),
+   * so a feed can fold a burst of them into one entry. `null` never folds.
+   */
+  subjectKey: string | null;
+  /** A status change's two ends, as stored (`IN_PROGRESS` → `QA`). */
+  statusChange: { from: string | null; to: string } | null;
+  /** The start of a comment's text, shown under the sentence. */
+  snippet: string | null;
   /**
    * OKR drawer deep-link target for the goals page, e.g. `objective:42` or
    * `keyResult:cuid` (the `drawer` query-param format parsed by
@@ -274,6 +288,142 @@ function deriveDrawerParam(row: FeedRow): string | null {
   }
 }
 
+/** The ticket a row is about: the row itself, or a comment's parent. */
+function ticketIdOf(row: FeedRow): string | null {
+  if (row.entityType === "ticket") return row.entityId;
+  if (row.entityType === "ticket_comment") {
+    return readMetaString(row.metadata, "ticketId");
+  }
+  return null;
+}
+
+function isTicketComment(row: FeedRow): boolean {
+  return row.entityType === "ticket_comment";
+}
+
+/** Whether the event carries its own `name` / `title` for `{entityRef}`. */
+function hasOwnLabel(metadata: unknown): boolean {
+  return (
+    readMetaString(metadata, "name") !== null ||
+    readMetaString(metadata, "title") !== null
+  );
+}
+
+interface TicketRef {
+  title: string;
+  number: number;
+  productSlug: string;
+}
+
+/**
+ * Title and URL parts of every ticket the rows mention, in one query. Only
+ * tickets of the rows' own workspaces are read, so an event can never surface
+ * a ticket from somewhere else.
+ */
+async function loadTickets(
+  db: PrismaClient,
+  rows: FeedRow[],
+  workspaceId?: string,
+): Promise<Map<string, TicketRef>> {
+  const ids = new Set<string>();
+  const workspaceIds = new Set<string>(workspaceId ? [workspaceId] : []);
+  for (const row of rows) {
+    const id = ticketIdOf(row);
+    if (!id) continue;
+    ids.add(id);
+    if (row.workspace) workspaceIds.add(row.workspace.id);
+  }
+  if (ids.size === 0 || workspaceIds.size === 0) return new Map();
+
+  const tickets = await db.ticket.findMany({
+    where: {
+      id: { in: [...ids] },
+      product: { workspaceId: { in: [...workspaceIds] } },
+    },
+    select: {
+      id: true,
+      title: true,
+      number: true,
+      product: { select: { slug: true } },
+    },
+  });
+  return new Map(
+    tickets.map((t) => [
+      t.id,
+      { title: t.title, number: t.number, productSlug: t.product.slug },
+    ]),
+  );
+}
+
+/** Where a row's entity lives in the app, relative to its workspace. */
+function deriveEntityPath(
+  row: FeedRow,
+  ticket: TicketRef | undefined,
+  projectById: Map<string, { id: string; slug: string; name: string }>,
+): string | null {
+  if (row.action === "deleted") return null;
+  switch (row.entityType) {
+    case "ticket":
+    case "ticket_comment":
+      return ticket
+        ? `/products/${ticket.productSlug}/tickets/${ticket.number}`
+        : null;
+    case "action":
+      return `/actions/${row.entityId}`;
+    case "action_comment":
+    case "agent_run": {
+      const actionId = readMetaString(row.metadata, "actionId");
+      return actionId ? `/actions/${actionId}` : null;
+    }
+    case PAGE_ENTITY_TYPE:
+      return `/pages/${row.entityId}`;
+    case "project": {
+      const project = projectById.get(row.entityId);
+      return project ? `/projects/${project.slug}-${project.id}` : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** See `ActivityFeedEvent.subjectKey`. */
+function deriveSubjectKey(row: FeedRow): string | null {
+  if (row.entityType.startsWith(GITHUB_ENTITY_PREFIX)) {
+    const repo = readMetaString(row.metadata, "repoFullName");
+    const branch = readMetaString(row.metadata, "branchName");
+    const pr = readMetaNumber(row.metadata, "prNumber");
+    if (!repo) return null;
+    if (branch) return `github:${repo}:${branch}`;
+    return pr !== null ? `github:${repo}:#${pr}` : null;
+  }
+  const ticketId = ticketIdOf(row);
+  if (ticketId) return `ticket:${ticketId}`;
+  switch (row.entityType) {
+    case "action":
+      return `action:${row.entityId}`;
+    case "action_comment":
+    case "agent_run": {
+      const actionId = readMetaString(row.metadata, "actionId");
+      return actionId ? `action:${actionId}` : null;
+    }
+    case PAGE_ENTITY_TYPE:
+    case "feature":
+    case "project":
+      return `${row.entityType}:${row.entityId}`;
+    default:
+      return null;
+  }
+}
+
+function deriveStatusChange(
+  row: FeedRow,
+): { from: string | null; to: string } | null {
+  if (row.action !== "status_changed") return null;
+  const to = readMetaString(row.metadata, "to");
+  if (!to) return null;
+  return { from: readMetaString(row.metadata, "from"), to };
+}
+
 /**
  * Entity types recorded for audit purposes but never shown on feed surfaces.
  * Notion ticket-sync runs are operational noise at feed altitude — the synced
@@ -341,6 +491,10 @@ async function toFeedEvents(
       const pid = readMetaString(row.metadata, "projectId");
       if (pid) projectIds.add(pid);
     }
+    // Project rows link to the project, whose URL needs its slug.
+    if (row.entityType === "project" && row.action !== "deleted") {
+      projectIds.add(row.entityId);
+    }
   }
 
   const projects =
@@ -352,41 +506,14 @@ async function toFeedEvents(
       : [];
   const projectById = new Map(projects.map((p) => [p.id, p]));
 
-  // Who is behind each row (see feedIdentity.ts). Both lookups are skipped
-  // when the page has no agent actor / no unattributed GitHub row.
-  const agentOwners = await resolveAgentOwners(db, [
-    ...new Set(rows.flatMap((row) => (row.user?.isAgent ? [row.user.id] : []))),
-  ]);
-  const needsGithubPeople =
-    workspaceId !== undefined &&
-    rows.some(
-      (row) =>
-        row.user === null && row.entityType.startsWith(GITHUB_ENTITY_PREFIX),
-    );
-  const githubPeople = needsGithubPeople
-    ? await resolveGithubPeople(db, workspaceId)
-    : new Map<string, PersonRef>();
+  // Who is behind each row (see feedIdentity.ts).
+  const personOf = await createPersonResolver(db, rows, workspaceId);
+  const tickets = await loadTickets(db, rows, workspaceId);
 
   return rows.map((row) => {
     const source = deriveActivitySource(row);
-    let person: PersonRef | null = null;
-    let via: ActorVia | null = null;
-    if (row.user) {
-      const owned = row.user.isAgent ? agentOwners.get(row.user.id) : undefined;
-      if (owned) {
-        person = owned.owner;
-        via = { kind: "agent", name: owned.agentName };
-      } else if (!row.user.isAgent) {
-        person = { id: row.user.id, name: row.user.name, image: row.user.image };
-      }
-    } else if (source === GITHUB_SOURCE) {
-      const login = readMetaString(row.metadata, "author");
-      const holder = login ? githubPeople.get(login.toLowerCase()) : undefined;
-      if (login && holder) {
-        person = holder;
-        via = { kind: "github", login };
-      }
-    }
+    const { person, via } = personOf(row);
+    const ticket = tickets.get(ticketIdOf(row) ?? "");
     let channel: ChannelSummaryRef | null = null;
     if (row.entityType === "channel_summary") {
       const projectId = readMetaString(row.metadata, "projectId");
@@ -407,7 +534,19 @@ async function toFeedEvents(
       entityId: row.entityId,
       action: row.action,
       hint: resolveFeedHint(row.entityType, row.action),
-      entityRef: describeEntityRef(row.entityId, row.metadata),
+      // A ticket row names the ticket: status changes and edits carry no
+      // title of their own, and a comment's snippet is shown under it.
+      entityRef:
+        ticket && (isTicketComment(row) || !hasOwnLabel(row.metadata))
+          ? ticket.title
+          : describeEntityRef(row.entityId, row.metadata),
+      entityPath: deriveEntityPath(row, ticket, projectById),
+      subjectKey: deriveSubjectKey(row),
+      statusChange: deriveStatusChange(row),
+      snippet:
+        row.entityType === "ticket_comment" || row.entityType === "action_comment"
+          ? readMetaString(row.metadata, "snippet")
+          : null,
       actor: row.user,
       person,
       via,

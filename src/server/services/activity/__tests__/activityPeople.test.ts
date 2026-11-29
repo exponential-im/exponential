@@ -67,14 +67,15 @@ describe("getActivityPeople", () => {
     ]);
   });
 
-  it("counts the last seven days only, and never hidden event types", async () => {
+  it("counts the last seven days only, and never hidden event types or page edits", async () => {
     await getActivityPeople(db, { workspaceId: WORKSPACE_ID, now: NOW });
 
     const call = db.workspaceActivityEvent.groupBy.mock.calls[0]![0];
     expect(call.where).toMatchObject({
       workspaceId: WORKSPACE_ID,
       createdAt: { gte: new Date("2026-06-10T12:00:00.000Z") },
-      entityType: { notIn: ["ticket_sync_run"] },
+      // A page may be private and the strip has no per-viewer check.
+      entityType: { notIn: ["ticket_sync_run", "page"] },
     });
   });
 });

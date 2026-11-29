@@ -42,6 +42,7 @@ import {
 } from "~/server/services/activity/deriveActivitySource";
 import { getWorkspaceTimeline } from "~/server/services/activity/workspaceTimeline";
 import { getActivityPeople } from "~/server/services/activity/activityPeople";
+import { getWeekShipped } from "~/server/services/activity/weekShipped";
 import {
   getOrGenerateWeeklyWorkDigest,
   DigestRateLimitError,
@@ -2270,6 +2271,36 @@ export const workspaceRouter = createTRPCRouter({
         workspaceId: input.workspaceId,
       });
       return { ...people, viewerId: ctx.session.user.id };
+    }),
+
+  // What the workspace shipped in one ISO week (the current one by default):
+  // merged PRs, tickets done, completed actions and milestones, with each
+  // teammate's share. Read from the activity log.
+  getWeekShipped: protectedProcedure
+    .input(
+      z.object({
+        workspaceId: z.string(),
+        isoYear: z.number().int().min(2000).max(2100).optional(),
+        isoWeek: z.number().int().min(1).max(53).optional(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const membership = await getWorkspaceMembership(
+        ctx.db,
+        ctx.session.user.id,
+        input.workspaceId,
+      );
+      if (!membership) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "You are not a member of this workspace",
+        });
+      }
+      return getWeekShipped(ctx.db, {
+        workspaceId: input.workspaceId,
+        isoYear: input.isoYear,
+        isoWeek: input.isoWeek,
+      });
     }),
 
   // Per-workspace shipping timeline: merged PRs and commits across every repo

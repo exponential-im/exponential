@@ -1,7 +1,7 @@
 'use client';
 
-import { Button, Container, Skeleton, Stack, Text, Title } from '@mantine/core';
-import { IconClipboardList } from '@tabler/icons-react';
+import { Button, Skeleton, Stack } from '@mantine/core';
+import { IconChevronDown, IconClipboardList } from '@tabler/icons-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useWorkspace } from '~/providers/WorkspaceProvider';
@@ -9,17 +9,65 @@ import { api } from '~/trpc/react';
 import { ActivityRow, type FeedRowEvent } from './activityRow';
 import { SourceSwitcher } from './SourceSwitcher';
 import { PeopleFilter } from './PeopleFilter';
+import { foldFeed, type FeedThread } from './foldFeed';
+import { groupByDay } from '~/app/_components/people/groupByDay';
 
 import './activity-home.css';
 import { Panel } from "~/app/_components/ui";
 
 const PAGE_SIZE = 50;
 
+interface ThreadProps {
+  thread: FeedThread;
+  workspaceSlug?: string;
+  groupAgents: boolean;
+}
+
+/**
+ * One folded feed entry: the lead row, and a toggle for the other rows about
+ * the same thing ("3 earlier updates").
+ */
+function Thread({ thread, workspaceSlug, groupAgents }: ThreadProps) {
+  const [open, setOpen] = useState(false);
+  const count = thread.earlier.length;
+  return (
+    <div className="wsa-feed__thread">
+      <ActivityRow event={thread.lead} workspaceSlug={workspaceSlug} groupAgents={groupAgents} />
+      {count > 0 ? (
+        <>
+          <button
+            type="button"
+            className="wsa-feed__more"
+            aria-expanded={open}
+            onClick={() => setOpen((value) => !value)}
+          >
+            <IconChevronDown size={12} stroke={1.8} data-open={open} aria-hidden="true" />
+            {open ? 'Hide' : `${count} more`} {count === 1 ? 'update' : 'updates'} on this
+          </button>
+          {open ? (
+            <div className="wsa-feed__earlier">
+              {thread.earlier.map((event) => (
+                <ActivityRow
+                  key={event.id}
+                  event={event}
+                  workspaceSlug={workspaceSlug}
+                  groupAgents={groupAgents}
+                />
+              ))}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Full paginated activity feed at `/w/[slug]/activity`. Uses the same
  * `workspace.getActivityFeed` reader as the home card but with a larger page
- * size (50) and a Mantine container chrome. Pagination accumulates pages
- * locally via the "Load more" button.
+ * size (50). Rows are grouped under day headings, and a burst of rows about
+ * one thing by one person folds into a single entry (`foldFeed`). Pagination
+ * accumulates pages locally via the "Load more" button.
  *
  * A source switcher (ADR-0023) filters by derived Activity source, persisted in
  * `?source=`; changing it resets pagination. Workspace scoping is enforced by
@@ -101,14 +149,7 @@ export function WorkspaceActivityFullFeed() {
   const selectedName = selected?.name?.trim().split(/\s+/)[0] ?? null;
 
   if (workspaceLoading || !workspace) {
-    return (
-      <Container size="md" className="py-8">
-        <Stack gap="md">
-          <Skeleton height={48} width="40%" />
-          <Skeleton height={300} />
-        </Stack>
-      </Container>
-    );
+    return <Skeleton height={300} />;
   }
 
   const fresh: FeedRowEvent[] = (data?.events ?? []).map((e) => ({
@@ -128,24 +169,20 @@ export function WorkspaceActivityFullFeed() {
   // viewer can see in that stretch (private page activity) and older rows
   // remain, so Load more must stay reachable.
   const isEmpty = !isLoading && display.length === 0 && !hasMore;
+  const days = groupByDay(display).map((day) => ({
+    ...day,
+    threads: foldFeed(day.items, { groupAgents: !splitAgents }),
+  }));
 
   return (
-    <Container size="md" className="py-8">
-      <Stack gap="lg">
-        <div>
-          <Text size="xs" tt="uppercase" className="text-text-muted" style={{ letterSpacing: '0.08em' }}>
-            {workspace.name}
-          </Text>
-          <Title order={1} className="text-text-primary" mt={4}>
-            Activity
-          </Title>
-          <Text size="sm" className="text-text-secondary" mt={6}>
-            What the team has been doing, newest first. Pick a teammate to see
-            only their work.
-          </Text>
-        </div>
-
-        <Panel as="section" variant="plain" radius="xl" padding="none" className="wsa-card">
+        <Panel
+          as="section"
+          variant="plain"
+          radius="xl"
+          padding="none"
+          className="wsa-card"
+          id="activity-feed"
+        >
           <div className="wsa-card__head">
             <h2 className="wsa-card__title">
               <IconClipboardList size={14} stroke={1.8} />
@@ -220,13 +257,18 @@ export function WorkspaceActivityFullFeed() {
             </p>
           ) : (
             <>
-              {display.map((event) => (
-                <ActivityRow
-                  key={event.id}
-                  event={event}
-                  workspaceSlug={workspaceSlug ?? undefined}
-                  groupAgents={!splitAgents}
-                />
+              {days.map((day) => (
+                <section key={day.key} className="wsa-feed__day">
+                  <h3 className="wsa-feed__day-label">{day.label}</h3>
+                  {day.threads.map((thread) => (
+                    <Thread
+                      key={thread.lead.id}
+                      thread={thread}
+                      workspaceSlug={workspaceSlug ?? undefined}
+                      groupAgents={!splitAgents}
+                    />
+                  ))}
+                </section>
               ))}
 
               {display.length === 0 ? (
@@ -259,7 +301,5 @@ export function WorkspaceActivityFullFeed() {
             </>
           )}
         </Panel>
-      </Stack>
-    </Container>
   );
 }
