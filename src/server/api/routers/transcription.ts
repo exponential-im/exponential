@@ -801,6 +801,7 @@ export const transcriptionRouter = createTRPCRouter({
         summary: z.string().optional(),
         transcription: z.string().optional(),
         meetingDate: z.date().nullable().optional(),
+        durationSeconds: z.number().int().positive().max(24 * 60 * 60).nullable().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -828,6 +829,7 @@ export const transcriptionRouter = createTRPCRouter({
         summary?: string;
         transcription?: string;
         meetingDate?: Date | null;
+        durationSeconds?: number | null;
         updatedAt: Date;
       } = {
         updatedAt: new Date(),
@@ -847,6 +849,9 @@ export const transcriptionRouter = createTRPCRouter({
       }
       if (input.meetingDate !== undefined) {
         updateData.meetingDate = input.meetingDate;
+      }
+      if (input.durationSeconds !== undefined) {
+        updateData.durationSeconds = input.durationSeconds;
       }
 
       const session = await ctx.db.transcriptionSession.update({
@@ -950,9 +955,29 @@ export const transcriptionRouter = createTRPCRouter({
         occurrenceId: z.string().optional(),
         // Features the meeting discussed (`MeetingFeature`).
         featureIds: z.array(z.string()).max(50).optional(),
+        // How long it ran; with meetingDate this gives the end, which the
+        // Daily worklog turns into Proposed time.
+        durationSeconds: z.number().int().positive().max(24 * 60 * 60).optional(),
+        // The meeting's id in the tool it came from, e.g. "granola:<uuid>".
+        // Stored as the unique sessionId, so importing the same meeting again
+        // returns the existing one instead of a duplicate.
+        externalId: z
+          .string()
+          .max(200)
+          .regex(/^[a-z][a-z0-9-]*:[A-Za-z0-9._-]+$/, "externalId must look like provider:id")
+          .optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      if (input.externalId) {
+        const existing = await ctx.db.transcriptionSession.findUnique({
+          where: { sessionId: input.externalId },
+        });
+        if (existing) {
+          await ensureTranscriptionAccess(ctx.db, ctx.session.user.id, existing, "view");
+          return { ...existing, alreadyImported: true as const };
+        }
+      }
       const participants = input.participants ?? [];
       const featureIds = Array.from(new Set(input.featureIds ?? []));
 
@@ -1048,7 +1073,8 @@ export const transcriptionRouter = createTRPCRouter({
         async (tx) => {
           const created = await tx.transcriptionSession.create({
             data: {
-              sessionId: `manual_${Date.now()}`,
+              sessionId: input.externalId ?? `manual_${Date.now()}`,
+              durationSeconds: input.durationSeconds ?? null,
               title: input.title,
               description: input.description ?? null,
               transcription: input.transcription,

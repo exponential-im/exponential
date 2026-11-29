@@ -837,6 +837,27 @@ describe("timeEntry auto-confirm (ADR-0088)", () => {
     );
   });
 
+  it("accepts the meeting source for a recorded Meeting's Proposed time", async () => {
+    arrangeAgent(db);
+    arrangeAction(db, OWNER_ID);
+    db.timeEntry.findFirst.mockResolvedValue(null);
+    db.timeEntry.findMany.mockResolvedValueOnce([] as never).mockResolvedValueOnce([] as never);
+    db.timeEntry.create.mockResolvedValue(entryRow({ source: "meeting", sourceRef: "meeting:m1" }) as never);
+
+    await agentCaller(db).timeEntry.upsertBySourceRef({
+      actionId: ACTION_ID,
+      startedAt: START,
+      endedAt: END,
+      source: "meeting",
+      sourceRef: "meeting:m1",
+      placementConfidence: "high",
+    });
+
+    expect(db.timeEntry.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ source: "meeting", status: "PROPOSED" }) }),
+    );
+  });
+
   it("an agent key cannot opt the person in", async () => {
     await expect(agentCaller(db).timeEntry.setAutoConfirm({ enabled: true })).rejects.toMatchObject({
       code: "FORBIDDEN",

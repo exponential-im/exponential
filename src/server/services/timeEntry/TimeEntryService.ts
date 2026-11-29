@@ -96,7 +96,7 @@ export interface CreateInput {
   actionId: string;
   startedAt: Date;
   endedAt: Date;
-  /** "manual" | "claude-desktop" | "agent-run" (see CONTEXT.md "Time"). */
+  /** "manual" | "claude-desktop" | "agent-run" | "meeting" (see CONTEXT.md "Time"). */
   source: string;
   status: TimeEntryStatus;
   /** Idempotency key; unique per owner. */
@@ -112,6 +112,9 @@ export type PlacementConfidence = "high" | "medium" | "low";
 
 /** Proposed time older than this, untouched, is auto-confirmed for people who opted in (ADR-0088). */
 export const AUTO_CONFIRM_AFTER_MS = 48 * 60 * 60 * 1000;
+
+/** Proposed time the worklog writes and auto-confirm may confirm. */
+export const AUTO_CONFIRM_SOURCES = ["claude-desktop", "meeting"];
 
 interface GetActiveInput {
   userId: string;
@@ -671,7 +674,8 @@ export class TimeEntryService {
     const result = await this.confirmWhere(
       {
         userId,
-        source: "claude-desktop",
+        // Worklog sessions and attended Meetings: both are the worklog's Proposed time.
+        source: { in: AUTO_CONFIRM_SOURCES },
         placementConfidence: "high",
         createdByAgentId: { not: null },
         updatedAt: { lte: cutoff },
