@@ -20,6 +20,7 @@ import {
 } from "~/server/services/SprintAnalyticsService";
 import { githubActivityService } from "~/server/services/GitHubActivityService";
 import type { DeliveryFlowResult } from "~/server/services/deliveryFlow";
+import type { LabelBreakdownResult } from "~/server/services/labelBreakdown";
 
 /**
  * Gate the agent-facing procedures that take a bare `listId`.
@@ -269,6 +270,32 @@ export const sprintAnalyticsRouter = createTRPCRouter({
       if (!cycleId) return null;
 
       return sprintAnalyticsService.getPrTurnaround(cycleId, {
+        memberIds: input.memberIds,
+      });
+    }),
+
+  /**
+   * Metrics page (UI): tickets, points and confirmed time grouped by label and
+   * by Pillar — over one cycle (`cycleId`, workspace-verified) or every ticket
+   * in the workspace when omitted. Enforces workspace membership.
+   */
+  getLabelBreakdown: protectedProcedure
+    .input(
+      z.object({
+        workspaceId: z.string().min(1),
+        cycleId: z.string().optional(),
+        memberIds: memberIdsInput,
+      }),
+    )
+    .query(async ({ ctx, input }): Promise<LabelBreakdownResult> => {
+      await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
+
+      const cycleId = input.cycleId
+        ? await resolveCycleId(ctx.db, input.workspaceId, input.cycleId)
+        : undefined;
+
+      return sprintAnalyticsService.getLabelBreakdown(input.workspaceId, {
+        cycleId: cycleId ?? undefined,
         memberIds: input.memberIds,
       });
     }),
