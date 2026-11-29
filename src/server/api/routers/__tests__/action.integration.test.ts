@@ -205,6 +205,45 @@ describe("action router", () => {
 
       expect(updated.completedAt).not.toBeNull();
     });
+
+    it("completing an action moves its card to Done; reopening moves it to To do", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-kanban-sync" });
+      const project = await createProject(db, { createdById: user.id, workspaceId: ws.id });
+      const action = await createAction(db, {
+        createdById: user.id,
+        projectId: project.id,
+        kanbanStatus: "IN_PROGRESS",
+      });
+      const caller = createTestCaller(user.id);
+
+      const completed = await caller.action.update({ id: action.id, status: "COMPLETED" });
+      expect(completed.status).toBe("COMPLETED");
+      expect(completed.kanbanStatus).toBe("DONE");
+
+      const reopened = await caller.action.update({ id: action.id, status: "ACTIVE" });
+      expect(reopened.status).toBe("ACTIVE");
+      expect(reopened.kanbanStatus).toBe("TODO");
+      expect(reopened.completedAt).toBeNull();
+    });
+
+    it("an explicit column in the same update wins over the status sync", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-kanban-explicit" });
+      const project = await createProject(db, { createdById: user.id, workspaceId: ws.id });
+      const action = await createAction(db, {
+        createdById: user.id,
+        projectId: project.id,
+        kanbanStatus: "TODO",
+      });
+
+      const updated = await createTestCaller(user.id).action.update({
+        id: action.id,
+        status: "COMPLETED",
+        kanbanStatus: "IN_REVIEW",
+      });
+      expect(updated.kanbanStatus).toBe("IN_REVIEW");
+    });
   });
 
   describe("getProjectActions", () => {

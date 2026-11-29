@@ -17,10 +17,13 @@ export interface ActionPatchInput {
 
 export interface ActionPatchTransitions {
   /**
-   * The card is moving to a different column, not being re-sent. Clearing
-   * the column (`kanbanStatus: null`, leaving a project) is not a move.
+   * The card is moving to a different column, not being re-sent — by the
+   * caller's `kanbanStatus` or by the status → column sync. Clearing the
+   * column (`kanbanStatus: null`, leaving a project) is not a move.
    */
   kanbanChanged: boolean;
+  /** The column the row will have after the write (`null`: no board). */
+  nextKanbanStatus: ActionStatus | null;
   /** The coarse status the row will have after the write. */
   nextStatus: string;
   /** The coarse status is actually changing. */
@@ -32,8 +35,11 @@ export interface ActionPatchTransitions {
 }
 
 export interface DerivedActionPatch {
-  /** Columns to write on top of the caller's patch: `status`, `completedAt`. */
-  data: { status?: ActionCoarseStatus; completedAt?: Date | null };
+  /**
+   * Columns to write on top of the caller's patch: `status`, `completedAt`,
+   * and `kanbanStatus` when the status → column sync moves the card.
+   */
+  data: { status?: ActionCoarseStatus; completedAt?: Date | null; kanbanStatus?: ActionStatus };
   transitions: ActionPatchTransitions;
 }
 
@@ -52,11 +58,15 @@ function statusForKanban(kanbanStatus: ActionStatus): ActionCoarseStatus {
  *
  * Rules, with `updateKanbanStatus` as the reference behaviour:
  *
- * - Only the kanban → status direction is synced. Moving a card to DONE
- *   completes the coarse status, to CANCELLED cancels it, and out of DONE on
- *   a real column change reactivates it. Re-sending the current column is a
- *   no-op on `status` and `completedAt`, so an unrelated full-payload edit
- *   cannot resurrect a completed Action.
+ * - Kanban → status: moving a card to DONE completes the coarse status, to
+ *   CANCELLED cancels it, and out of DONE on a real column change
+ *   reactivates it. Re-sending the current column is a no-op on `status` and
+ *   `completedAt`, so an unrelated full-payload edit cannot resurrect a
+ *   completed Action.
+ * - Status → kanban (D-0101), only for a card on a board and only when the
+ *   patch doesn't set `kanbanStatus` itself (an explicit column wins):
+ *   completing moves the card to DONE; leaving COMPLETED (reopen) while it
+ *   sits in DONE moves it to TODO (CANCELLED when it is being cancelled).
  * - Toward DONE / CANCELLED the sync fires even without a column change, so
  *   a legacy row whose column already says DONE but whose status never
  *   followed is repaired.
@@ -72,7 +82,7 @@ export function deriveActionPatch(
   current: ActionPatchCurrent,
   patch: ActionPatchInput,
 ): DerivedActionPatch {
-  const kanbanChanged =
+  const callerKanbanChanged =
     patch.kanbanStatus != null && patch.kanbanStatus !== current.kanbanStatus;
 
   let nextStatus: string = current.status;
@@ -80,7 +90,7 @@ export function deriveActionPatch(
     nextStatus = patch.status;
   } else if (patch.kanbanStatus && SYNCABLE_STATUSES.has(current.status)) {
     const synced = statusForKanban(patch.kanbanStatus);
-    if (synced !== "ACTIVE" || kanbanChanged) nextStatus = synced;
+    if (synced !== "ACTIVE" || callerKanbanChanged) nextStatus = synced;
   }
 
   const statusChanged = nextStatus !== current.status;
@@ -92,13 +102,28 @@ export function deriveActionPatch(
     data.status = nextStatus as ActionCoarseStatus;
   }
 
+  // Status → column. Only a card already on a board moves, and only when the
+  // caller left the column alone.
+  let syncedKanban: ActionStatus | undefined;
+  if (patch.kanbanStatus === undefined && current.kanbanStatus !== null && statusChanged) {
+    if (completing && current.kanbanStatus !== "DONE") {
+      syncedKanban = "DONE";
+    } else if (uncompleting && current.kanbanStatus === "DONE" && SYNCABLE_STATUSES.has(nextStatus)) {
+      syncedKanban = nextStatus === "CANCELLED" ? "CANCELLED" : "TODO";
+    }
+  }
+  if (syncedKanban) data.kanbanStatus = syncedKanban;
+  const kanbanChanged = callerKanbanChanged || syncedKanban !== undefined;
+  const nextKanbanStatus =
+    syncedKanban ?? (patch.kanbanStatus !== undefined ? patch.kanbanStatus : current.kanbanStatus);
+
   // The stamp is cleared when the Action stops being completed as a live
   // thing — back to ACTIVE or on to CANCELLED — and also when a card leaves
   // DONE on a real move while its status never followed (the legacy shape),
   // or the row keeps showing in "completed today". DELETED and DRAFT are
   // archival: a soft-deleted completed Action keeps its timestamp.
   const leavingDoneColumn =
-    kanbanChanged && patch.kanbanStatus !== "DONE" && SYNCABLE_STATUSES.has(current.status);
+    callerKanbanChanged && patch.kanbanStatus !== "DONE" && SYNCABLE_STATUSES.has(current.status);
   const clearsStamp =
     nextStatus !== "COMPLETED" &&
     ((uncompleting && (nextStatus === "ACTIVE" || nextStatus === "CANCELLED")) ||
@@ -112,6 +137,13 @@ export function deriveActionPatch(
 
   return {
     data,
-    transitions: { kanbanChanged, nextStatus, statusChanged, completing, uncompleting },
+    transitions: {
+      kanbanChanged,
+      nextKanbanStatus,
+      nextStatus,
+      statusChanged,
+      completing,
+      uncompleting,
+    },
   };
 }

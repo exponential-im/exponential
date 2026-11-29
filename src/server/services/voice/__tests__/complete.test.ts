@@ -34,7 +34,7 @@ describe("completeAction (confirmed, pinned id)", () => {
     db.action.findFirst.mockResolvedValue({ id: "a1", name: "Update the website", kanbanStatus } as never);
   }
 
-  it("completes through the module and moves a board card to DONE alongside the status", async () => {
+  it("completes through the module, sending only the status (the write path moves the card)", async () => {
     stubCandidate("IN_PROGRESS");
 
     const res = await completeAction("update the website", USER, db, {
@@ -46,7 +46,7 @@ describe("completeAction (confirmed, pinned id)", () => {
     expect(applyActionUpdate).toHaveBeenCalledWith(
       { db, actor: { userId: USER, isAdmin: false } },
       "a1",
-      { status: "COMPLETED", kanbanStatus: "DONE" },
+      { status: "COMPLETED" },
     );
     expect(res.needsConfirmation).toBe(false);
     expect(res.structured).toMatchObject({ resolution: "one", completed: true, id: "a1" });
@@ -58,7 +58,7 @@ describe("completeAction (confirmed, pinned id)", () => {
     );
   });
 
-  it("sends no column for an action that is not on a board", async () => {
+  it("sends only the status for an action that is not on a board either", async () => {
     stubCandidate(null);
 
     await completeAction("x", USER, db, { confirm: true, pendingId: "a1" });

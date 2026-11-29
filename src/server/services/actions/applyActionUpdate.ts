@@ -189,11 +189,12 @@ export async function applyActionUpdate<
     // a finished Action lands in DONE, not TODO — so the move itself never
     // drives the lockstep.
     if (columns.projectId !== previous.projectId) {
+      const seedStatus = columns.status ?? previous.status;
       kanbanStatus =
         columns.kanbanStatus ??
-        (previous.status === "COMPLETED"
+        (seedStatus === "COMPLETED"
           ? "DONE"
-          : previous.status === "CANCELLED"
+          : seedStatus === "CANCELLED"
             ? "CANCELLED"
             : "TODO");
       order = kanbanOrder ?? (await nextKanbanOrder(db, columns.projectId));
@@ -318,13 +319,14 @@ export async function applyActionUpdate<
   // moved the card. Re-seeding on a project move is not a move on any board.
   const projectMoved =
     columns.projectId !== undefined && columns.projectId !== previous.projectId;
-  if (derived.transitions.kanbanChanged && previous.kanbanStatus && kanbanStatus && !projectMoved) {
+  const nextKanbanStatus = derived.transitions.nextKanbanStatus;
+  if (derived.transitions.kanbanChanged && previous.kanbanStatus && nextKanbanStatus && !projectMoved) {
     try {
       await db.actionStatusChange.create({
         data: {
           actionId,
           fromStatus: previous.kanbanStatus,
-          toStatus: kanbanStatus,
+          toStatus: nextKanbanStatus,
           changedById: actor.userId,
         },
       });
@@ -340,7 +342,7 @@ export async function applyActionUpdate<
           actionId,
           type: PROJECT_ACTIVITY_TYPES.STATUS_CHANGED,
           fromValue: previous.kanbanStatus,
-          toValue: kanbanStatus,
+          toValue: nextKanbanStatus,
           changedById: actor.userId,
         }),
       );

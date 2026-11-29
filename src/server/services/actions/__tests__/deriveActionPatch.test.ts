@@ -195,6 +195,7 @@ describe("deriveActionPatch", () => {
   it("reports the transitions a caller needs for its own side effects", () => {
     expect(deriveActionPatch(row("ACTIVE", "TODO"), { kanbanStatus: "DONE" }).transitions).toEqual({
       kanbanChanged: true,
+      nextKanbanStatus: "DONE",
       nextStatus: "COMPLETED",
       statusChanged: true,
       completing: true,
@@ -204,6 +205,7 @@ describe("deriveActionPatch", () => {
       deriveActionPatch(row("COMPLETED", "DONE", STAMPED), { kanbanStatus: "TODO" }).transitions,
     ).toEqual({
       kanbanChanged: true,
+      nextKanbanStatus: "TODO",
       nextStatus: "ACTIVE",
       statusChanged: true,
       completing: false,
@@ -211,6 +213,7 @@ describe("deriveActionPatch", () => {
     });
     expect(deriveActionPatch(row("COMPLETED", "TODO", STAMPED), { kanbanStatus: "TODO" }).transitions).toEqual({
       kanbanChanged: false,
+      nextKanbanStatus: "TODO",
       nextStatus: "COMPLETED",
       statusChanged: false,
       completing: false,
@@ -218,5 +221,78 @@ describe("deriveActionPatch", () => {
     });
     // Clearing the column (leaving a project) is not a move between columns.
     expect(deriveActionPatch(row("ACTIVE", "TODO"), { kanbanStatus: null }).transitions.kanbanChanged).toBe(false);
+  });
+
+  describe("status → column (D-0101)", () => {
+    it.each<{
+      name: string;
+      current: ActionPatchCurrent;
+      patch: Parameters<typeof deriveActionPatch>[1];
+      kanbanStatus: ActionStatus | undefined;
+    }>([
+      {
+        name: "completing a card on a board moves it to DONE",
+        current: row("ACTIVE", "IN_PROGRESS"),
+        patch: { status: "COMPLETED" },
+        kanbanStatus: "DONE",
+      },
+      {
+        name: "completing a card already in DONE writes no column",
+        current: row("ACTIVE", "DONE"),
+        patch: { status: "COMPLETED" },
+        kanbanStatus: undefined,
+      },
+      {
+        name: "completing an action with no board writes no column",
+        current: row("ACTIVE", null),
+        patch: { status: "COMPLETED" },
+        kanbanStatus: undefined,
+      },
+      {
+        name: "an explicit column in the same patch wins over the sync",
+        current: row("ACTIVE", "TODO"),
+        patch: { status: "COMPLETED", kanbanStatus: "IN_REVIEW" },
+        kanbanStatus: undefined,
+      },
+      {
+        name: "reopening a card in DONE moves it to TODO",
+        current: row("COMPLETED", "DONE", STAMPED),
+        patch: { status: "ACTIVE" },
+        kanbanStatus: "TODO",
+      },
+      {
+        name: "cancelling a completed card in DONE moves it to CANCELLED",
+        current: row("COMPLETED", "DONE", STAMPED),
+        patch: { status: "CANCELLED" },
+        kanbanStatus: "CANCELLED",
+      },
+      {
+        name: "reopening a completed card that sits outside DONE leaves its column",
+        current: row("COMPLETED", "IN_REVIEW", STAMPED),
+        patch: { status: "ACTIVE" },
+        kanbanStatus: undefined,
+      },
+      {
+        name: "soft-deleting a completed card leaves it in DONE",
+        current: row("COMPLETED", "DONE", STAMPED),
+        patch: { status: "DELETED" },
+        kanbanStatus: undefined,
+      },
+      {
+        name: "re-sending COMPLETED on a completed row moves nothing",
+        current: row("COMPLETED", "IN_REVIEW", STAMPED),
+        patch: { status: "COMPLETED" },
+        kanbanStatus: undefined,
+      },
+    ])("$name", ({ current, patch, kanbanStatus }) => {
+      const { data, transitions } = deriveActionPatch(current, patch);
+      if (kanbanStatus === undefined) {
+        expect(data).not.toHaveProperty("kanbanStatus");
+      } else {
+        expect(data.kanbanStatus).toBe(kanbanStatus);
+        expect(transitions.kanbanChanged).toBe(true);
+        expect(transitions.nextKanbanStatus).toBe(kanbanStatus);
+      }
+    });
   });
 });

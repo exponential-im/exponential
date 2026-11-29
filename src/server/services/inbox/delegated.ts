@@ -197,12 +197,12 @@ export async function reviewDelegatedRun(
     userId: string;
     runId: string;
     markDone: boolean;
-    completeAction: (actionId: string, kanbanStatus: string | null) => Promise<void>;
+    completeAction: (actionId: string) => Promise<void>;
   },
 ): Promise<ReviewDelegatedOutcome> {
   const run = await db.agentRun.findFirst({
     where: { AND: [{ id: input.runId }, delegatedRunsWhere(input.userId)] },
-    select: { id: true, status: true, reviewedAt: true, actionId: true, action: { select: { kanbanStatus: true, status: true } } },
+    select: { id: true, status: true, reviewedAt: true, actionId: true, action: { select: { status: true } } },
   });
   if (!run) return { outcome: "not_found" };
   if (!TERMINAL_RUN_STATUSES.includes(run.status)) return { outcome: "not_finished", status: run.status };
@@ -216,7 +216,7 @@ export async function reviewDelegatedRun(
 
   let markedDone = false;
   if (input.markDone && run.action.status !== "COMPLETED") {
-    await input.completeAction(run.actionId, run.action.kanbanStatus);
+    await input.completeAction(run.actionId);
     markedDone = true;
   }
   return { outcome: "reviewed", markedDone };
