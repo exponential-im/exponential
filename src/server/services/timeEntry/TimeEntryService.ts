@@ -591,28 +591,42 @@ export class TimeEntryService {
    * plus `autoConfirmedAt` so the day view can tell it apart from a person's
    * confirmation. Called by the hourly cron; never by an agent principal.
    */
-  async autoConfirmDue(input: { now: Date }): Promise<{ users: number; confirmed: number }> {
+  async autoConfirmDue(input: {
+    now: Date;
+  }): Promise<{ users: number; confirmed: number; failedUserIds: string[] }> {
     const cutoff = new Date(input.now.getTime() - AUTO_CONFIRM_AFTER_MS);
     const users = await this.db.user.findMany({
       where: { timeAutoConfirm: true },
       select: { id: true },
     });
     let confirmed = 0;
+    const failedUserIds: string[] = [];
     for (const user of users) {
-      const result = await this.confirmWhere(
-        {
-          userId: user.id,
-          source: "claude-desktop",
-          placementConfidence: "high",
-          createdByAgentId: { not: null },
-          updatedAt: { lte: cutoff },
-          action: { OR: [{ ticketId: { not: null } }, { projectId: { not: null } }] },
-        },
-        { autoConfirmedAt: input.now },
-      );
-      confirmed += result.confirmed;
+      // One person's failure (a CONFLICT from a concurrent edit, a bad row)
+      // must not skip everyone after them; their entries retry next hour.
+      try {
+        confirmed += await this.autoConfirmUser(user.id, cutoff, input.now);
+      } catch (error) {
+        failedUserIds.push(user.id);
+        console.error(`[autoConfirmDue] user ${user.id} failed:`, error);
+      }
     }
-    return { users: users.length, confirmed };
+    return { users: users.length, confirmed, failedUserIds };
+  }
+
+  private async autoConfirmUser(userId: string, cutoff: Date, now: Date): Promise<number> {
+    const result = await this.confirmWhere(
+      {
+        userId,
+        source: "claude-desktop",
+        placementConfidence: "high",
+        createdByAgentId: { not: null },
+        updatedAt: { lte: cutoff },
+        action: { OR: [{ ticketId: { not: null } }, { projectId: { not: null } }] },
+      },
+      { autoConfirmedAt: now },
+    );
+    return result.confirmed;
   }
 
   /**
@@ -632,10 +646,15 @@ export class TimeEntryService {
       });
       if (rows.length === 0) return rows;
 
-      // Re-check PROPOSED in the write: a person confirming or editing in the
-      // same instant must not have their row's spent time counted twice.
+      // Write only the versions just read: if a person confirmed or edited a
+      // row, or a worklog re-run moved it or lowered its confidence, since the
+      // read, its `updatedAt` no longer matches and nothing is confirmed —
+      // so spent time is never counted twice or from a stale Action/duration.
       const flipped = await tx.timeEntry.updateMany({
-        where: { id: { in: rows.map((row) => row.id) }, status: "PROPOSED" },
+        where: {
+          status: "PROPOSED",
+          OR: rows.map((row) => ({ id: row.id, updatedAt: row.updatedAt })),
+        },
         data: { ...extra, status: "CONFIRMED" },
       });
       if (flipped.count !== rows.length) {

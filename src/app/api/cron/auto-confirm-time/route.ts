@@ -35,6 +35,15 @@ export async function GET(_request: NextRequest) {
 
     const result = await new TimeEntryService(db).autoConfirmDue({ now: new Date() });
     console.log(`[Cron] auto-confirm-time: ${result.confirmed} entries for ${result.users} people`);
+    if (result.failedUserIds.length > 0) {
+      // The others were still confirmed; these retry next hour. Report so a
+      // person whose entries fail every hour doesn't go unnoticed.
+      reportHandledErrorServer(new Error("auto-confirm failed for some people"), {
+        area: "cron.auto-confirm-time",
+        kind: "partial",
+        context: { failedUserIds: result.failedUserIds.join(",") },
+      });
+    }
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
     reportHandledErrorServer(error, { area: "cron.auto-confirm-time" });

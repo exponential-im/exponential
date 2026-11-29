@@ -39,7 +39,7 @@ describe("/api/cron/auto-confirm-time", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     process.env.CRON_SECRET = "test-secret";
-    autoConfirmMock.mockResolvedValue({ users: 1, confirmed: 4 });
+    autoConfirmMock.mockResolvedValue({ users: 1, confirmed: 4, failedUserIds: [] });
     authHeader("Bearer test-secret");
   });
 
@@ -63,8 +63,19 @@ describe("/api/cron/auto-confirm-time", () => {
   it("runs the auto-confirm and answers with its counts", async () => {
     const response = await GET(request);
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ success: true, users: 1, confirmed: 4 });
+    await expect(response.json()).resolves.toEqual({ success: true, users: 1, confirmed: 4, failedUserIds: [] });
+    expect(reportMock).not.toHaveBeenCalled();
     expect(autoConfirmMock).toHaveBeenCalledWith({ now: expect.any(Date) });
+  });
+
+  it("still answers 200 when some people failed, and reports them", async () => {
+    autoConfirmMock.mockResolvedValue({ users: 2, confirmed: 3, failedUserIds: ["u2"] });
+    expect((await GET(request)).status).toBe(200);
+    expect(reportMock).toHaveBeenCalledWith(expect.any(Error), {
+      area: "cron.auto-confirm-time",
+      kind: "partial",
+      context: { failedUserIds: "u2" },
+    });
   });
 
   it("answers 500 and reports when the run throws", async () => {
