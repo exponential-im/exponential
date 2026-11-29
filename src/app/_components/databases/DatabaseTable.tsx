@@ -20,7 +20,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { PropertyValue } from "~/lib/databases/properties";
-import type { DatabaseView, PropertyDef } from "~/lib/databases/schema";
+import type { DatabaseViewSettings, PropertyDef } from "~/lib/databases/schema";
 import { computedValue, displayValue, type DisplayContext } from "~/lib/databases/display";
 import { IconFile, IconPlus } from "@tabler/icons-react";
 import { TextCell } from "./cells/TextCell";
@@ -82,7 +82,7 @@ interface DatabaseTableProps {
   /** Add a select option from a cell and resolve with its id. */
   onCreateOption?: (def: PropertyDef, name: string) => Promise<string | null>;
   /** The saved view, for column widths. */
-  view?: DatabaseView;
+  view?: DatabaseViewSettings;
   /** Drag a header to reorder; absent → headers are fixed. */
   onReorderColumns?: (propertyIds: string[]) => void;
   /** Drag a header's edge to resize; absent → no handles. */

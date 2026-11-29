@@ -10,7 +10,7 @@ import {
   renderDatabaseTable,
   type ProjectedDatabase,
 } from "../projection";
-import { collectDatabaseMarkerIds, databaseMarker, stripProjectedTables } from "~/lib/databases/marker";
+import { collectDatabaseMarkerIds, collectDatabaseMarkers, databaseMarker, isDatabaseMarkerLine, stripProjectedTables } from "~/lib/databases/marker";
 import { emptyView } from "~/lib/databases/schema";
 
 const TITLE = "p_title";
@@ -94,6 +94,27 @@ describe("renderDatabaseTable", () => {
     expect(renderDatabaseTable(metrics({ rows: [] }), TITLE)).toBe(
       "| Name | Status | Notes |\n| --- | --- | --- |",
     );
+  });
+});
+
+describe("markers naming a view (ADR-0089)", () => {
+  it("collects (database, view) pairs once each, and database ids once", () => {
+    const body = [databaseMarker("a"), databaseMarker("a", "v2"), databaseMarker("b"), databaseMarker("a", "v2")].join("\n\n");
+    expect(collectDatabaseMarkers(body)).toEqual([
+      { databaseId: "a", viewId: null },
+      { databaseId: "a", viewId: "v2" },
+      { databaseId: "b", viewId: null },
+    ]);
+    expect(collectDatabaseMarkerIds(body)).toEqual(["a", "b"]);
+    expect(isDatabaseMarkerLine("  <!-- database:a view:v2 -->")).toBe(true);
+    expect(isDatabaseMarkerLine("<!-- database:a view: -->")).toBe(false);
+  });
+
+  it("expands each marker with the table its view names, and strips it again", () => {
+    const body = `${databaseMarker("a")}\n\n${databaseMarker("a", "v2")}`;
+    const out = expandMarkers(body, (id, viewId) => (id === "a" ? `| ${viewId ?? "first"} |\n| --- |` : null));
+    expect(out).toBe(`${databaseMarker("a")}\n\n| first |\n| --- |\n\n${databaseMarker("a", "v2")}\n\n| v2 |\n| --- |`);
+    expect(stripProjectedTables(out)).toBe(body);
   });
 });
 

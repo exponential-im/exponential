@@ -8,7 +8,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { computedValue, displayValue, rowValues } from "~/lib/databases/display";
 import { columnWidth, isStatusColumn } from "~/lib/databases/presentation";
-import { parseProperties, parseView, visibleProperties, type PropertyDef } from "~/lib/databases/schema";
+import { parseProperties, parseViews, visibleProperties, type PropertyDef } from "~/lib/databases/schema";
 import { buildPublicPagePath } from "~/lib/pages/public-url";
 import type {
   PublicDatabaseCell,
@@ -57,7 +57,7 @@ async function personNames(db: Db, ids: Iterable<string>): Promise<(id: string) 
 export async function publicDatabaseTables(db: Db, pageId: string): Promise<PublicDatabaseMap> {
   const databases = await db.pageDatabase.findMany({
     where: { pageId, detachedAt: null },
-    select: { id: true, name: true, properties: true, view: true, titlePropertyId: true },
+    select: { id: true, name: true, properties: true, views: true, titlePropertyId: true },
   });
   const tables = new Map<string, PublicDatabaseTable>();
   if (databases.length === 0) return tables;
@@ -65,7 +65,7 @@ export async function publicDatabaseTables(db: Db, pageId: string): Promise<Publ
   const prepared = [];
   for (const database of databases) {
     const properties = parseProperties(database.properties);
-    const view = parseView(database.view);
+    const view = parseViews(database.views)[0]!;
     let ids: RowQueryRecord[];
     try {
       ids = await db.$queryRaw<RowQueryRecord[]>(

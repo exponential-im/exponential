@@ -14,7 +14,7 @@ import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { DatabaseNode } from "~/lib/prd/database-node";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { usePageEditorContext } from "~/app/_components/pages/PageEditorContext";
-import type { DatabaseView, PropertyDef } from "~/lib/databases/schema";
+import type { DatabaseViewSettings, PropertyDef } from "~/lib/databases/schema";
 import type { PickerUser } from "~/app/_components/shared/PersonPicker";
 import { DatabaseTable } from "./DatabaseTable";
 import type { PropertyDraft } from "./PropertyEditorPopover";
@@ -293,10 +293,10 @@ function DatabaseBlock({ node, editor, updateAttributes, selected }: NodeViewPro
 
   /** Save the view whole (ADR-0078 §6: one view per block), then re-read rows through it. */
   const saveView = useCallback(
-    async (next: DatabaseView) => {
+    async (next: DatabaseViewSettings) => {
       if (!databaseId) return;
       // Show the new view at once; the server's copy replaces it on refetch.
-      utils.database.get.setData({ id: databaseId }, (old) => (old ? { ...old, view: next } : old));
+      utils.database.get.setData({ id: databaseId }, (old) => (old ? { ...old, view: { ...old.view, ...next } } : old));
       try {
         await updateDatabase.mutateAsync({ id: databaseId, view: next });
         await refetchSchema();

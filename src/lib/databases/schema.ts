@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 /**
- * The shape of a Database's schema and saved view (ADR-0078), as stored in
- * `PageDatabase.properties` and `PageDatabase.view`. Shared by the server
+ * The shape of a Database's schema and named views (ADR-0078, ADR-0089), as
+ * stored in `PageDatabase.properties` and `PageDatabase.views`. Shared by the server
  * (validation, the row query compiler, the Markdown projection) and the client
  * (the table block), so the two can never disagree on what a property is.
  *
@@ -123,8 +123,12 @@ export const filterSchema = z.object({
 });
 export type Filter = z.infer<typeof filterSchema>;
 
-/** The one table view saved on the block (ADR-0078 §6). */
-export const databaseViewSchema = z.object({
+/**
+ * What a view shows: sort, filters, hidden columns, column order and widths.
+ * The part of a view the row query and the table read; also what a caller
+ * passes as a one-off override (`listRows {view}`) without saving it.
+ */
+export const databaseViewSettingsSchema = z.object({
   sort: z
     .object({
       propertyId: z.string().min(1),
@@ -138,20 +142,88 @@ export const databaseViewSchema = z.object({
   /** Column widths in px by property id, for the table block; absent columns size themselves. */
   columnWidths: z.record(z.string(), z.number().int().min(40).max(1200)).optional(),
 });
+export type DatabaseViewSettings = z.infer<typeof databaseViewSettingsSchema>;
+
+/** Every layout a view may name (ADR-0089 §2). Board and gallery arrive with V7 and V8. */
+export const VIEW_LAYOUTS = ["table", "board", "gallery"] as const;
+export type ViewLayout = (typeof VIEW_LAYOUTS)[number];
+export const viewLayoutSchema = z.enum(VIEW_LAYOUTS);
+/** The layouts a view may be saved with today. */
+export const SUPPORTED_VIEW_LAYOUTS: readonly ViewLayout[] = ["table"];
+
+export const TOTAL_FUNCTIONS = ["count", "sum", "avg", "min", "max"] as const;
+
+/**
+ * One named view of a database (ADR-0089 §1): its own layout plus the
+ * settings above. A database has one or more; each block on the holding
+ * page shows one. `groupBy`, `gallery` and `totals` are read from V7, V8
+ * and V9 on and ignored until then.
+ */
+export const databaseViewSchema = databaseViewSettingsSchema.extend({
+  id: z.string().regex(/^[A-Za-z0-9_-]+$/),
+  name: z.string().trim().min(1).max(200),
+  layout: viewLayoutSchema.default("table"),
+  groupBy: z.object({ propertyId: z.string().min(1) }).optional(),
+  gallery: z.object({ coverPropertyId: z.string().min(1).optional() }).optional(),
+  totals: z.record(z.string(), z.enum(TOTAL_FUNCTIONS)).optional(),
+});
 export type DatabaseView = z.infer<typeof databaseViewSchema>;
+
+/** A database's views: at least one, ids unique. The first is the default. */
+export const databaseViewsSchema = databaseViewSchema
+  .array()
+  .min(1)
+  .refine((views) => new Set(views.map((v) => v.id)).size === views.length, {
+    message: "View ids must be unique",
+  });
 
 /** Stored JSON → property definitions. Throws on a malformed column; the write path never stores one. */
 export function parseProperties(json: unknown): PropertyDef[] {
   return propertyDefSchema.array().parse(json);
 }
 
-/** Stored JSON → view. A null/legacy column reads as the empty view. */
-export function parseView(json: unknown): DatabaseView {
-  return databaseViewSchema.parse(json ?? {});
+/** The id a legacy single view reads with; never minted, so it cannot clash. */
+export const LEGACY_VIEW_ID = "default";
+
+/**
+ * Stored JSON → views. An array is the V5 shape; a single object (a legacy
+ * `view`, or a client from before V5) reads as one view named "Table"; null
+ * reads as one empty view.
+ */
+export function parseViews(json: unknown): DatabaseView[] {
+  if (Array.isArray(json)) return databaseViewsSchema.parse(json);
+  const settings = databaseViewSettingsSchema.parse(json ?? {});
+  return [{ ...settings, id: LEGACY_VIEW_ID, name: "Table", layout: "table" }];
 }
 
-export function emptyView(propertyOrder: string[] = []): DatabaseView {
+/** The view `viewId` names, or the first view when it is absent or gone (a deleted view). */
+export function resolveView(views: readonly DatabaseView[], viewId?: string | null): DatabaseView {
+  return (viewId ? views.find((v) => v.id === viewId) : undefined) ?? views[0]!;
+}
+
+/** View settings with no sort, filters or hidden columns. */
+export function emptyView(propertyOrder: string[] = []): DatabaseViewSettings {
   return { filters: [], hiddenPropertyIds: [], propertyOrder };
+}
+
+/** A fresh table view with no sort or filters. */
+export function newView(name = "Table", propertyOrder: string[] = []): DatabaseView {
+  return {
+    id: newPropertyId(),
+    name,
+    layout: "table",
+    filters: [],
+    hiddenPropertyIds: [],
+    propertyOrder,
+  };
+}
+
+/** Apply `fn` to every view — a property change that every view must follow. */
+export function mapViews(
+  views: readonly DatabaseView[],
+  fn: (view: DatabaseView) => DatabaseViewSettings,
+): DatabaseView[] {
+  return views.map((view) => ({ ...view, ...fn(view) }));
 }
 
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -240,7 +312,7 @@ export function findProperty(
  */
 export function unknownPropertyInView(
   properties: readonly PropertyDef[],
-  view: DatabaseView,
+  view: DatabaseViewSettings & Partial<Pick<DatabaseView, "groupBy" | "gallery" | "totals">>,
 ): string | null {
   const known = new Set(properties.map((p) => p.id));
   const referenced = [
@@ -248,6 +320,10 @@ export function unknownPropertyInView(
     ...view.filters.map((f) => f.propertyId),
     ...view.hiddenPropertyIds,
     ...view.propertyOrder,
+    ...Object.keys(view.columnWidths ?? {}),
+    ...(view.groupBy ? [view.groupBy.propertyId] : []),
+    ...(view.gallery?.coverPropertyId ? [view.gallery.coverPropertyId] : []),
+    ...Object.keys(view.totals ?? {}),
   ];
   return referenced.find((id) => !known.has(id)) ?? null;
 }
@@ -259,7 +335,7 @@ export function unknownPropertyInView(
  */
 export function visibleProperties(
   properties: readonly PropertyDef[],
-  view: DatabaseView,
+  view: DatabaseViewSettings,
 ): PropertyDef[] {
   const byId = new Map(properties.map((p) => [p.id, p]));
   const hidden = new Set(view.hiddenPropertyIds);

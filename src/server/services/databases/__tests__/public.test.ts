@@ -29,7 +29,7 @@ describe("publicDatabaseTables", () => {
           { id: STATUS, name: "Status", type: "select", options: [{ id: "o_tr", name: "Tracked", color: "green" }] },
           { id: OWNER, name: "Owner", type: "person" },
         ],
-        view: { filters: [], hiddenPropertyIds: [OWNER], propertyOrder: [STATUS, TITLE, OWNER] },
+        views: [{ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [OWNER], propertyOrder: [STATUS, TITLE, OWNER] }],
         titlePropertyId: TITLE,
       },
     ] as never);
@@ -66,7 +66,7 @@ describe("publicDatabaseTables", () => {
         id: "db1",
         name: "Metrics",
         properties: [{ id: TITLE, name: "Name", type: "title" }],
-        view: { filters: [{ propertyId: "gone", op: "eq", value: "x" }], hiddenPropertyIds: [], propertyOrder: [] },
+        views: [{ id: "v1", name: "Table", layout: "table", filters: [{ propertyId: "gone", op: "eq", value: "x" }], hiddenPropertyIds: [], propertyOrder: [] }],
         titlePropertyId: TITLE,
       },
     ] as never);

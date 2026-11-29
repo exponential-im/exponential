@@ -107,18 +107,18 @@ describe("deleteDatabase and relations (ADR-0078 §5)", () => {
           { id: PROBLEMS, name: "Metrics", type: "relation", relation: { targetKind: "ROW", targetDatabaseId: "db-1", many: true } },
           { id: OTHER_REL, name: "Tickets", type: "relation", relation: { targetKind: "TICKET", many: true } },
         ],
-        view: { filters: [{ propertyId: PROBLEMS, op: "isNotEmpty" }], hiddenPropertyIds: [], propertyOrder: ["pt", PROBLEMS, OTHER_REL] },
+        views: [{ id: "v1", name: "Table", layout: "table", filters: [{ propertyId: PROBLEMS, op: "isNotEmpty" }], hiddenPropertyIds: [], propertyOrder: ["pt", PROBLEMS, OTHER_REL] }],
       },
-      { id: "db-3", properties: [{ id: "pt3", name: "Name", type: "title" }], view: null },
+      { id: "db-3", properties: [{ id: "pt3", name: "Name", type: "title" }], views: null },
     ] as never);
     await deleteDatabase(db, "db-1");
     expect(db.pageDatabase.findMany.mock.calls[0]![0]).toMatchObject({ where: { workspaceId: "ws-1", id: { not: "db-1" } } });
     expect(db.databaseRelation.deleteMany).toHaveBeenCalledWith({ where: { databaseId: "db-2", propertyId: { in: [PROBLEMS] } } });
     expect(db.pageDatabase.update).toHaveBeenCalledTimes(1);
-    const data = db.pageDatabase.update.mock.calls[0]![0].data as { properties: { id: string }[]; view: { filters: unknown[]; propertyOrder: string[] } };
+    const data = db.pageDatabase.update.mock.calls[0]![0].data as { properties: { id: string }[]; views: { filters: unknown[]; propertyOrder: string[] }[] };
     expect(data.properties.map((p) => p.id)).toEqual(["pt", OTHER_REL]);
-    expect(data.view.filters).toEqual([]);
-    expect(data.view.propertyOrder).toEqual(["pt", OTHER_REL]);
+    expect(data.views[0]!.filters).toEqual([]);
+    expect(data.views[0]!.propertyOrder).toEqual(["pt", OTHER_REL]);
     expect(db.pageDatabase.delete).toHaveBeenCalledWith({ where: { id: "db-1" } });
   });
 });

@@ -20,7 +20,7 @@ import { Prisma } from "@prisma/client";
 import { validateValue } from "~/lib/databases/properties";
 import {
   findProperty,
-  type DatabaseView,
+  type DatabaseViewSettings,
   type Filter,
   type PropertyDef,
 } from "~/lib/databases/schema";
@@ -39,7 +39,7 @@ export class RowQueryError extends Error {
 export interface RowQueryInput {
   databaseId: string;
   properties: readonly PropertyDef[];
-  view: DatabaseView;
+  view: DatabaseViewSettings;
   /** Rows to fetch; the statement asks for one more so the caller can tell if there are more. */
   limit: number;
   offset: number;
