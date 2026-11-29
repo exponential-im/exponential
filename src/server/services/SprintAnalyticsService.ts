@@ -804,8 +804,8 @@ export class SprintAnalyticsService {
   ): Promise<Map<string, string>> {
     const result = new Map<string, string>();
     if (prs.length === 0) return result;
-    // The canonical URL GitHub (and the CLI's `--pr`) writes. Queried as-is,
-    // matched case-insensitively in case an owner/repo's casing drifted.
+    // The canonical URL GitHub (and the CLI's `--pr`) writes, matched
+    // case-insensitively in case an owner/repo's casing drifted.
     const urls: string[] = [];
     const keyByUrl = new Map<string, string>();
     for (const { key } of prs) {
@@ -818,7 +818,7 @@ export class SprintAnalyticsService {
       where: {
         product: { workspaceId },
         assigneeId: { not: null },
-        prUrl: { in: urls },
+        prUrl: { in: urls, mode: "insensitive" },
       },
       select: { prUrl: true, assigneeId: true },
     });

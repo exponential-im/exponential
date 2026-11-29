@@ -99,13 +99,14 @@ function makeService(opts: {
     ticket: {
       findMany: vi
         .fn()
-        .mockImplementation((args: { where: { prUrl?: { in: string[] } } }) =>
-          Promise.resolve(
-            args.where.prUrl
-              ? (opts.prTickets ?? []).filter((t) => args.where.prUrl!.in.includes(t.prUrl))
-              : opts.tickets,
-          ),
-        ),
+        .mockImplementation((args: { where: { prUrl?: { in: string[]; mode?: string } } }) => {
+          const prUrl = args.where.prUrl;
+          if (!prUrl) return Promise.resolve(opts.tickets);
+          // Mirrors Postgres: `in` ignores case only with mode "insensitive".
+          const norm = (u: string) => (prUrl.mode === "insensitive" ? u.toLowerCase() : u);
+          const wanted = new Set(prUrl.in.map(norm));
+          return Promise.resolve((opts.prTickets ?? []).filter((t) => wanted.has(norm(t.prUrl))));
+        }),
     },
     workspaceUser: {
       findMany: vi
@@ -443,10 +444,12 @@ describe("SprintAnalyticsService.getContributions", () => {
         merged(12, "someone", "2026-01-07"), // tickets disagree: nobody credited
         merged(13, "nobody", "2026-01-08"), // no ticket links it
         merged(14, "carol-gh", "2026-03-01"), // outside every cycle window
+        merged(15, "carol-gh", "2026-01-09"), // two tickets, same assignee: counted once
       ],
       prTickets: [
-        { prUrl: url(10), assigneeId: "carol" },
-        { prUrl: url(10), assigneeId: "carol" }, // a second ticket on the same PR
+        { prUrl: "https://github.com/Acme/App/pull/10", assigneeId: "carol" }, // other casing
+        { prUrl: url(15), assigneeId: "carol" },
+        { prUrl: url(15), assigneeId: "carol" }, // a second ticket on the same PR
         { prUrl: url(11), assigneeId: "bob" },
         { prUrl: url(12), assigneeId: "alice" },
         { prUrl: url(12), assigneeId: "bob" },
@@ -457,7 +460,7 @@ describe("SprintAnalyticsService.getContributions", () => {
     const { rows } = await service.getContributions("ws-1");
     const byId = new Map(rows.map((r) => [r.userId, r]));
 
-    expect(byId.get("carol")).toMatchObject({ mergedPrs: 1, githubLinked: false });
+    expect(byId.get("carol")).toMatchObject({ mergedPrs: 2, githubLinked: false });
     expect(byId.get("alice")).toMatchObject({ mergedPrs: 1 });
     expect(byId.get("bob")).toMatchObject({ mergedPrs: 0 });
   });
