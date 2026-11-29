@@ -43,7 +43,11 @@ interface Slice {
   name: string;
   color: string;
   value: number;
-  taggedTickets: number;
+  /**
+   * Distinct tickets with logged time. Null for "Other": a ticket carrying
+   * several folded labels sits in each of their counts, so they don't add up.
+   */
+  timedTickets: number | null;
   minutes: number;
 }
 
@@ -83,7 +87,7 @@ function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
     name: s.name,
     color: pickColor(s.color),
     value: s[measure],
-    taggedTickets: s.taggedTickets,
+    timedTickets: s.timedTickets,
     minutes: s.minutes,
   }));
   if (rest.length > 0) {
@@ -92,7 +96,7 @@ function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
       name: `Other (${rest.length})`,
       color: OTHER_COLOR,
       value: rest.reduce((n, s) => n + s[measure], 0),
-      taggedTickets: rest.reduce((n, s) => n + s.taggedTickets, 0),
+      timedTickets: null,
       minutes: rest.reduce((n, s) => n + s.minutes, 0),
     });
   }
@@ -102,7 +106,7 @@ function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
       name: untagged.name,
       color: UNTAGGED_COLOR,
       value: untagged[measure],
-      taggedTickets: untagged.taggedTickets,
+      timedTickets: untagged.timedTickets,
       minutes: untagged.minutes,
     });
   }
@@ -272,7 +276,9 @@ export function LabelBreakdownSection({
                     </Text>
                     <Text size="xs" className="shrink-0 text-text-muted">
                       {measure === 'minutes'
-                        ? `${s.taggedTickets} ${s.taggedTickets === 1 ? 'ticket' : 'tickets'}`
+                        ? s.timedTickets == null
+                          ? ''
+                          : `${s.timedTickets} ${s.timedTickets === 1 ? 'ticket' : 'tickets'}`
                         : s.minutes > 0
                           ? formatMinutes(Math.round(s.minutes))
                           : ''}

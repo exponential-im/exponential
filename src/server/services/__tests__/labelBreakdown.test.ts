@@ -49,7 +49,7 @@ describe("computeLabelBreakdown", () => {
 
     expect(labels.totals).toEqual({ tickets: 0, points: 0, minutes: 60 });
     expect(labels.slices).toEqual([
-      expect.objectContaining({ tagId: "ui", tickets: 0, minutes: 60, taggedTickets: 0 }),
+      expect.objectContaining({ tagId: "ui", tickets: 0, minutes: 60, taggedTickets: 0, timedTickets: 1 }),
     ]);
   });
 
@@ -59,5 +59,16 @@ describe("computeLabelBreakdown", () => {
       [],
     );
     expect(labels.slices).toEqual([]);
+  });
+
+  it("counts a Pillar once when a ticket carries it and inherits it from its Epic", () => {
+    const { pillars } = computeLabelBreakdown(
+      [{ id: "t1", points: 2, counted: true, tags: [growth, growth] }],
+      [],
+    );
+    expect(pillars.multiTaggedTickets).toBe(0);
+    expect(pillars.slices).toEqual([
+      expect.objectContaining({ tagId: "growth", tickets: 1, points: 2, taggedTickets: 1 }),
+    ]);
   });
 });
