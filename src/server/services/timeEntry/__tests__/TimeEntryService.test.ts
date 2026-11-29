@@ -1206,7 +1206,7 @@ describe("TimeEntryService.autoConfirmDue (ADR-0088)", () => {
       expect.objectContaining({
         where: {
           userId: "user-1",
-          source: "claude-desktop",
+          source: { in: ["claude-desktop", "meeting"] },
           placementConfidence: "high",
           createdByAgentId: { not: null },
           updatedAt: { lte: cutoff },

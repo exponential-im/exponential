@@ -29,6 +29,7 @@ Which AI an installation has, resolved from its environment at runtime: an **Ope
 
 **Meeting**:
 A recorded conversation captured as a transcript, summary, and participant list. Stored in `TranscriptionSession` in the schema; the user-facing word is always "meeting", never "transcription" or "session". Strictly distinct from a **Scheduled meeting** (a future calendar booking) — a Meeting is a thing that *happened*. Known wart: the Prisma model named `Meeting` stores Scheduled meetings, not this concept (decision 2026-08-16: renaming the model was considered and rejected as churn; unifying the two entities into one lifecycle was deferred to its own design session — that session produced [ADR-0059](docs/adr/0059-ceremony-definition-with-occurrences.md): the **Occurrence** bridges the two by composition, and neither model is renamed).
+A Meeting may carry its duration (`durationSeconds`) and, when imported from another tool, that tool's id as its unique `sessionId` (`granola:<id>`), so importing it twice returns the existing Meeting. A Meeting the person attended becomes **Proposed time** on its project through the **Daily worklog** (source `meeting`; decision 2026-11-29).
 _Avoid_: Transcription, session, call.
 
 **Scheduled meeting**:

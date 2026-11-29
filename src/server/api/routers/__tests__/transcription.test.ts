@@ -765,6 +765,45 @@ describe("transcription router (mocked) — createManualTranscription", () => {
     expect(attachMeetingToOccurrence).toHaveBeenCalled();
   });
 
+  it("stores the duration and uses the externalId as the unique sessionId (decision 2026-11-29)", async () => {
+    dbMock.transcriptionSession.findUnique.mockResolvedValue(null);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+
+    await caller.transcription.createManualTranscription({
+      ...base,
+      durationSeconds: 1800,
+      externalId: "granola:4e2ccbcf-9856-4fd0-a4d6-5f811c5a7023",
+    });
+
+    const data = dbMock.transcriptionSession.create.mock.calls[0]?.[0]?.data;
+    expect(data?.sessionId).toBe("granola:4e2ccbcf-9856-4fd0-a4d6-5f811c5a7023");
+    expect(data?.durationSeconds).toBe(1800);
+  });
+
+  it("importing the same externalId again returns the existing meeting, no duplicate", async () => {
+    dbMock.transcriptionSession.findUnique.mockResolvedValue({
+      id: "m-existing",
+      userId: callerId,
+      sessionId: "granola:abc",
+      projectId: null,
+      workspaceId: null,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+
+    const result = await caller.transcription.createManualTranscription({ ...base, externalId: "granola:abc" });
+
+    expect(result).toMatchObject({ id: "m-existing", alreadyImported: true });
+    expect(dbMock.transcriptionSession.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects an externalId that doesn't look like provider:id", async () => {
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    await expect(
+      caller.transcription.createManualTranscription({ ...base, externalId: "manual_123" }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
   it("rejects features from another workspace before creating anything", async () => {
     dbMock.feature.count.mockResolvedValue(0);
     const caller = createMockCaller({ userId: callerId, db: dbMock });

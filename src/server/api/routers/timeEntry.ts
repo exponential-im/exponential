@@ -92,7 +92,8 @@ const explicitEntryInput = z
     actionId: z.string(),
     startedAt: z.coerce.date(),
     endedAt: z.coerce.date(),
-    source: z.enum(["manual", "claude-desktop", "agent-run"]).default("manual"),
+    // "meeting": Proposed time for a recorded Meeting the person attended (decision 2026-11-29).
+    source: z.enum(["manual", "claude-desktop", "agent-run", "meeting"]).default("manual"),
     status: z.enum(["PROPOSED", "CONFIRMED"]).optional(),
     sourceRef: z.string().min(1).max(500).optional(),
     note: z.string().max(1000).optional(),
