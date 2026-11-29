@@ -206,7 +206,7 @@ export default async function PublishedPage({
   // property header and a crumb to its holding page, when that is published.
   const [pageLinks, databases, rowHeader] = await Promise.all([
     page.bodyDoc ? resolvePublishedPageLinks(page.bodyDoc as JSONContent) : Promise.resolve(new Map()),
-    page.bodyDoc ? publicDatabaseTables(db, page.id) : Promise.resolve(new Map()),
+    page.bodyDoc ? publicDatabaseTables(db, page.id, page.bodyDoc as JSONContent) : Promise.resolve(new Map()),
     publicRowHeader(db, page),
   ]);
   const html = page.bodyDoc
