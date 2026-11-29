@@ -343,6 +343,40 @@ describe("database router (integration)", () => {
     expect(await db.knowledgePage.count({ where: { databaseId: database.id } })).toBe(0);
   });
 
+  it("relations through the agent shape: a Ticket relation, searchTargets, and a row written with an id list", async () => {
+    const { owner, ws, page } = await setup(db, "db-relations-agent");
+    const caller = createTestCaller(owner.id);
+    const product = await createProduct(db, { workspaceId: ws.id, createdById: owner.id });
+    const ticket = await createTicket(db, { productId: product.id, createdById: owner.id, title: "Fix the hinge order" });
+    const database = await caller.database.create({ pageId: page.id, name: "Purchases" });
+
+    // add_property as the MCP sends it.
+    const { property } = await caller.database.addProperty({
+      id: database.id,
+      name: "Tickets",
+      type: "relation",
+      relation: { targetKind: "TICKET", many: true },
+    });
+    expect(property.relation).toMatchObject({ targetKind: "TICKET", many: true });
+
+    // search_targets finds the ticket by title.
+    const targets = await caller.database.searchTargets({ id: database.id, propertyId: "Tickets", query: "hinge" });
+    expect(targets.map((t) => [t.kind, t.id])).toEqual([["TICKET", ticket.id]]);
+
+    // add_row with the relation cell as an id list, keyed by name.
+    const row = await caller.database.createRow({
+      id: database.id,
+      values: { Name: "Hinges", Tickets: targets.map((t) => t.id) },
+    });
+    expect(row.relations[property.id]!.map((t) => [t.kind, t.id, t.title])).toEqual([
+      ["TICKET", ticket.id, "Fix the hinge order"],
+    ]);
+
+    // An empty list clears the cell.
+    const cleared = await caller.database.updateRow({ rowId: row.id, values: { Tickets: [] } });
+    expect(cleared.relations[property.id]).toEqual([]);
+  });
+
   it("relations (V3 tracer): a relation to another database writes edges both ways and the reverse column appears on its own", async () => {
     const { owner, page } = await setup(db, "db-relations");
     const { caller, database: metrics, latency, coverage } = await seedMetrics(db, owner.id, page.id);
