@@ -838,6 +838,86 @@ export class SprintAnalyticsService {
   }
 
   /**
+   * Who each merged PR is credited to, keyed by `repo#number`: the user whose
+   * linked GitHub login (a key of `userByLogin`, lowercased) authored it, else
+   * the assignee of the Ticket that links it ({@link assigneesOfLinkedTickets}).
+   * PRs credited to nobody are absent. The one rule behind both the
+   * Contributors view and the member-filtered Trends chart.
+   */
+  private async creditMergedPrs(
+    workspaceId: string,
+    prs: MergedPrDuration[],
+    userByLogin: Map<string, string>,
+  ): Promise<Map<string, string>> {
+    const assigneeByPr = await this.assigneesOfLinkedTickets(
+      workspaceId,
+      prs.filter((pr) => !pr.author || !userByLogin.has(pr.author)),
+    );
+    const credit = new Map<string, string>();
+    for (const pr of prs) {
+      const userId =
+        (pr.author ? userByLogin.get(pr.author) : undefined) ?? assigneeByPr.get(pr.key);
+      if (userId) credit.set(pr.key, userId);
+    }
+    return credit;
+  }
+
+  /**
+   * The merged PRs {@link getContributions} credits to someone in `memberSet`,
+   * so a member-filtered Trends total equals the sum of those members'
+   * `mergedPrs` in the Contributors view. Linked logins are resolved over the
+   * same people the Contributors view gives a row to — workspace and team
+   * members, cycle assignees, and anyone who logged time inside `span` — so a
+   * login one of them holds is never handed to a Ticket assignee instead.
+   */
+  private async prsCreditedTo(
+    workspaceId: string,
+    prs: MergedPrDuration[],
+    memberSet: Set<string>,
+    scope: { assigneeIds: string[]; span: TimeWindow | null },
+  ): Promise<MergedPrDuration[]> {
+    if (prs.length === 0) return prs;
+    const [directMembers, teamMembers, timeLoggers] = await Promise.all([
+      this.prisma.workspaceUser.findMany({
+        where: { workspaceId },
+        select: { userId: true },
+      }),
+      this.prisma.teamUser.findMany({
+        where: { team: { workspaceId } },
+        select: { userId: true },
+      }),
+      scope.span
+        ? this.prisma.timeEntry.findMany({
+            where: {
+              workspaceId,
+              status: "CONFIRMED",
+              startedAt: { gte: scope.span.start, lt: scope.span.end },
+              endedAt: { not: null },
+            },
+            select: { userId: true },
+            distinct: ["userId"],
+          })
+        : Promise.resolve([]),
+    ]);
+    const identities = await resolveGithubIdentities(this.prisma, workspaceId, [
+      ...new Set([
+        ...directMembers.map((m) => m.userId),
+        ...teamMembers.map((m) => m.userId),
+        ...scope.assigneeIds,
+        ...timeLoggers.map((e) => e.userId),
+      ]),
+    ]);
+    const userByLogin = new Map(
+      [...identities].map(([userId, { login }]) => [login.toLowerCase(), userId]),
+    );
+    const credit = await this.creditMergedPrs(workspaceId, prs, userByLogin);
+    return prs.filter((pr) => {
+      const userId = credit.get(pr.key);
+      return userId !== undefined && memberSet.has(userId);
+    });
+  }
+
+  /**
    * Merged PRs for a workspace with their opened→merged duration, deduped by
    * (repo, PR number). Optionally restricted to a merge-time window.
    *
@@ -1061,14 +1141,20 @@ export class SprintAnalyticsService {
     // fall in, so skip the two queries entirely.
     const unionWindow = unionOf(cycleWindows(cycles));
 
-    const [mergedPrs, logins] = await Promise.all([
-      unionWindow
-        ? this.getMergedPrDurations(workspaceId, unionWindow)
-        : Promise.resolve([]),
-      this.filterLogins(workspaceId, filter),
-    ]);
-    const allPrs = logins
-      ? mergedPrs.filter((pr) => pr.author && logins.has(pr.author))
+    const mergedPrs = unionWindow
+      ? await this.getMergedPrDurations(workspaceId, unionWindow)
+      : [];
+    // With a member filter, keep the PRs the Contributors view credits to a
+    // ticked member: by linked login, else by the linking Ticket's assignee.
+    // Its all-cycles scope is the cycles holding tickets, so time loggers are
+    // looked up over those cycles' span. Average PR hours use this same set.
+    const allPrs = memberSet
+      ? await this.prsCreditedTo(workspaceId, mergedPrs, memberSet, {
+          assigneeIds: tickets
+            .map((t) => t.assigneeId)
+            .filter((id): id is string => id != null),
+          span: unionOf(cycleWindows(cycles.filter((c) => ticketsByCycle.has(c.id)))),
+        })
       : mergedPrs;
 
     const points: CycleMetricsPoint[] = [];
@@ -1289,17 +1375,10 @@ export class SprintAnalyticsService {
     }
 
     const prsInWindow = prs.filter((pr) => inAnyWindow(pr.mergedAt, windows));
-    const assigneeByPr = await this.assigneesOfLinkedTickets(
-      workspaceId,
-      prsInWindow.filter((pr) => !pr.author || !userByLogin.has(pr.author)),
-    );
-    for (const pr of prsInWindow) {
-      // The author's linked login wins; a PR nobody's login matches falls
-      // back to the assignee of the Ticket that links it (`Ticket.prUrl`).
-      const userId =
-        (pr.author ? userByLogin.get(pr.author) : undefined) ?? assigneeByPr.get(pr.key);
-      if (userId) rowFor(userId).mergedPrs += 1;
-    }
+    // The author's linked login wins; a PR nobody's login matches falls back
+    // to the assignee of the Ticket that links it (`Ticket.prUrl`).
+    const prCredit = await this.creditMergedPrs(workspaceId, prsInWindow, userByLogin);
+    for (const userId of prCredit.values()) rowFor(userId).mergedPrs += 1;
 
     const seenCommits = new Set<string>();
     for (const push of pushes) {
