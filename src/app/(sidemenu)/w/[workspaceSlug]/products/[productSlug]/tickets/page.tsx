@@ -182,6 +182,8 @@ const SORT_OPTIONS: Array<{ value: SortField; label: string }> = [
   { value: "title", label: "Title" },
   { value: "type", label: "Type" },
   { value: "assignee", label: "DRI" },
+  { value: "epic", label: "Epic" },
+  { value: "cycle", label: "Cycle" },
 ];
 
 /** Fields where newest or largest first is the useful start direction. */
