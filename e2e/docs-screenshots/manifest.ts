@@ -49,6 +49,9 @@ export const DOC_SHOTS: DocShot[] = [
   { file: "wheel-of-life", path: "/wheel-of-life" },
   { file: "decisions", path: "/w/{ws}/decisions", waitMs: 6_000 },
   { file: "decision", path: "/w/{ws}/decisions", waitMs: 6_000, prepare: (p) => openFirstLink(p, /\/decisions\/d\//) },
+  // The Pillars come from seedPillars.ts (docs-only, run by ./global-setup.ts).
+  { file: "pillars", path: "/w/{ws}/pillars", waitMs: 4_000 },
+  { file: "pillar", path: "/w/{ws}/pillars/devops", waitMs: 4_000 },
   // Do
   { file: "inbox", path: "/inbox?tab=actions" },
   { file: "today", path: "/today" },

@@ -3,7 +3,7 @@ title: Goals
 description: Set the outcomes you are working toward, give each one an owner and a period, and connect the projects that deliver it
 icon: IconTargetArrow
 order: 1
-updated: 2026-10-23
+updated: 2026-11-29
 ---
 
 Goals are the outcomes you are working toward. Each goal has an owner (the DRI), a period, a health, and the projects that execute it. Team and organisation workspaces use OKR vocabulary: a goal is an **Objective** and carries measurable [Key Results](/docs/plan/okrs).
@@ -40,6 +40,14 @@ Click a goal to open its page. It has **Overview**, **Activity** and **Projects*
 - **Overview** shows sub-goals, the owner, the period and progress. Click the status badge to move the goal between **Active**, **Complete** and **On Hold**. Progress comes from key results; **Manual progress** lets you type a percentage, **Revert to auto (key results)** undoes that.
 - **Activity** is where health lives. Choose **Update**, pick **On track**, **At risk** or **Off track**, and write what changed. The latest update is the goal's **Initiative Health** in the list (**No update** until then). **Comment** is for discussion that does not change health.
 - **Projects** lists the projects delivering the goal. Link a project to a goal from the project form's **Link to Goals (Objectives)** field.
+
+## How to file a goal under Pillars
+
+1. Open the goal.
+2. Below the DRI, find **Pillars**. Click **Add Pillar** or **Edit**.
+3. Select one or more Pillars.
+
+The goal then shows on the page of each Pillar. To see the goals of one Pillar, click **Filter** on the Goals page and select it in **Pillar**. The **Pillars** row shows only when the workspace has Pillars. See [Pillars](/docs/plan/pillars).
 
 ## How it connects
 

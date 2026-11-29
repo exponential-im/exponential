@@ -5,7 +5,7 @@ section: build
 order: 1
 icon: IconStack2
 sidebarTitle: Products & tickets
-updated: 2026-11-15
+updated: 2026-11-29
 ---
 
 A product is a unit of delivery with its own backlog. Inside it, **features** are the permanent registry of what the product is made of, **tickets** are the engineering work items, and **cycles** are the time boxes tickets are planned into. Tickets and actions are different things: a ticket is a product artefact that can have child actions; an action is a piece of daily work. All of this needs the Product Management plugin, which is off by default.
@@ -44,6 +44,14 @@ The **Overview** tab shows how the product is doing, in three groups:
 A ticket moves through **Backlog → Needs refinement → Ready to plan → Committed → In progress → Blocked / QA → Done → Deployed**, and can be **Archived**. On a ticket's page you set its properties (status, priority, type, assignee, effort, feature, epic, cycle, labels), record dependencies (**Depends on** and **Required for**; a ticket with an open blocker shows as blocked), attach child actions under **Actions**, and discuss it in the **Activity** thread (⌘Enter to send, @ to mention).
 
 ![A ticket page](/doc-assets/ticket.png)
+
+### Labels and Pillars
+
+A label is a tag with no page, such as `tech-debt` or a repository name. A [Pillar](/docs/plan/pillars) is a label with a page. It is a standing area of the whole workspace, such as DevOps.
+
+- In a ticket's **Labels** picker, Pillars are a separate group at the top.
+- Workspace owners and admins manage Pillars in [workspace settings → **Pillars**](/go/settings?section=pillars). The product settings **Labels** page shows the Pillars, but you cannot change them there.
+- On **Backlog**, set **Group by** to **Pillar**. A ticket shows below each of its Pillars and the Pillars of its epic. Tickets with no Pillar show below **No pillar**.
 
 Ticket IDs are `PREFIX-number` by default; a product can switch to **Fun ticket IDs** (word pairs like `swift.falcon`) in its settings.
 

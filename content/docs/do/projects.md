@@ -3,7 +3,7 @@ title: Projects
 description: Group related actions into a project with an owner, a status, a priority and the goals it serves
 icon: IconFolders
 order: 3
-updated: 2026-10-23
+updated: 2026-11-29
 ---
 
 A Project groups the actions that deliver one outcome. It has a status, a priority, a DRI, optional dates, and links to the [Goals](/docs/plan/goals) it serves. Each project has its own board, timeline, meetings and integrations, and its access can be opened to the workspace or restricted to named members.
@@ -43,6 +43,14 @@ Click a project to open it. Its tabs:
 - **Access** — the project's members and who created it.
 
 Projects owned by a team also get **Weekly Team Review** and **Weekly Commitments** tabs.
+
+## How to file a project under Pillars
+
+1. Open the project.
+2. In the header, find **Pillars**. Click **Add Pillar** or **Edit**.
+3. Select one or more Pillars.
+
+The actions in the project then count under those Pillars. The **Pillars** row shows only when the workspace has Pillars. See [Pillars](/docs/plan/pillars).
 
 ## How to control who sees a project
 

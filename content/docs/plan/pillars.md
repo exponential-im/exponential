@@ -61,7 +61,11 @@ A Pillar does not depend on a product. A Project can have a product, Pillars, bo
 
 On the list, **Show inactive** adds the inactive Pillars.
 
+![The Pillars list: one card for each active Pillar, with its description and a No DRI flag where the Pillar has no DRI](/doc-assets/pillars.png)
+
 ## What the page shows
+
+![A Pillar page: the description, the DRI, the accountable Positions, then the goals and projects filed under the Pillar](/doc-assets/pillar.png)
 
 The page shows these parts, from top to bottom:
 
