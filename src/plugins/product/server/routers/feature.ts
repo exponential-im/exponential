@@ -1307,7 +1307,7 @@ export const featureRouter = createTRPCRouter({
       // Workspace label rules (#1007) for the moved tickets. A move inside a
       // workspace changes only the product; a move into another workspace
       // runs every rule of the destination workspace. Add only.
-      const movedIds = mutations.ticketRenumber.map((r) => r.ticketId);
+      const movedIds = mutations.ticketIds;
       if (movedIds.length > 0) {
         const crossWorkspace = feature.product.workspaceId !== destProduct.workspaceId;
         const moved = await ctx.db.ticket.findMany({

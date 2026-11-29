@@ -48,6 +48,11 @@ describe("repoFromUrl", () => {
     expect(repoFromUrl("https://api.github.com/users/acme")).toBeNull();
   });
 
+  it("reads a URL stored without a scheme", () => {
+    expect(repoFromUrl("github.com/acme/web/pull/1")).toBe("acme/web");
+    expect(repoFromUrl("feat/my-branch")).toBeNull();
+  });
+
   it("checks the host, not just the text", () => {
     expect(repoFromUrl("https://evil.example/github.com/acme/web")).toBeNull();
     expect(repoFromUrl("https://notgithub.com/acme/web")).toBeNull();

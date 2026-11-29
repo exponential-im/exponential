@@ -753,6 +753,7 @@ export async function runInboundTicketSync(
             productId: true,
             epicId: true,
             prUrl: true,
+            product: { select: { workspaceId: true } },
             title: true,
             status: true,
             type: true,
@@ -964,7 +965,9 @@ export async function runInboundTicketSync(
         if (hasLocalWrites && localWrites.type !== undefined && localWrites.type !== ticket.type) {
           await applyTicketLabelRules(db, {
             ticketId: ticket.id,
-            workspaceId: config.product.workspaceId,
+            // The ticket's own workspace: a feature move can take a synced
+            // ticket to another workspace while its sync link stays.
+            workspaceId: ticket.product.workspaceId,
             ticket: { ...ticket, type: localWrites.type },
             kinds: new Set(["TYPE"] as const),
           });
