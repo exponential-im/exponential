@@ -80,6 +80,8 @@ function makeService(opts: {
   workspaceLogins?: { userId: string; login: string }[];
   /** GitHub identity claims (`User.githubLogin`), from the profile link flow. */
   claims?: { userId: string; login: string }[];
+  /** Tickets that link a PR (`Ticket.prUrl`), for the assignee fallback. */
+  prTickets?: { prUrl: string; assigneeId: string }[];
 }) {
   const activity = opts.activity ?? [];
   const workspaceLogins = opts.workspaceLogins ?? [];
@@ -94,7 +96,18 @@ function makeService(opts: {
           ),
         ),
     },
-    ticket: { findMany: vi.fn().mockResolvedValue(opts.tickets) },
+    ticket: {
+      findMany: vi
+        .fn()
+        .mockImplementation((args: { where: { prUrl?: { in: string[]; mode?: string } } }) => {
+          const prUrl = args.where.prUrl;
+          if (!prUrl) return Promise.resolve(opts.tickets);
+          // Mirrors Postgres: `in` ignores case only with mode "insensitive".
+          const norm = (u: string) => (prUrl.mode === "insensitive" ? u.toLowerCase() : u);
+          const wanted = new Set(prUrl.in.map(norm));
+          return Promise.resolve((opts.prTickets ?? []).filter((t) => wanted.has(norm(t.prUrl))));
+        }),
+    },
     workspaceUser: {
       findMany: vi
         .fn()
@@ -419,6 +432,37 @@ describe("SprintAnalyticsService.getContributions", () => {
       mergedPrs: 1,
       minutesLogged: 60,
     });
+  });
+
+  it("credits an unmatched PR to the assignee of the Ticket that links it", async () => {
+    const url = (n: number) => `https://github.com/acme/app/pull/${n}`;
+    const service = makeService({
+      tickets: TICKETS,
+      activity: [
+        merged(10, "carol-gh", "2026-01-05"), // Carol has no login: ticket fallback
+        merged(11, "Alice-GH", "2026-01-06"), // login wins over the ticket's assignee
+        merged(12, "someone", "2026-01-07"), // tickets disagree: nobody credited
+        merged(13, "nobody", "2026-01-08"), // no ticket links it
+        merged(14, "carol-gh", "2026-03-01"), // outside every cycle window
+        merged(15, "carol-gh", "2026-01-09"), // two tickets, same assignee: counted once
+      ],
+      prTickets: [
+        { prUrl: "https://github.com/Acme/App/pull/10", assigneeId: "carol" }, // other casing
+        { prUrl: url(15), assigneeId: "carol" },
+        { prUrl: url(15), assigneeId: "carol" }, // a second ticket on the same PR
+        { prUrl: url(11), assigneeId: "bob" },
+        { prUrl: url(12), assigneeId: "alice" },
+        { prUrl: url(12), assigneeId: "bob" },
+        { prUrl: url(14), assigneeId: "carol" },
+      ],
+    });
+
+    const { rows } = await service.getContributions("ws-1");
+    const byId = new Map(rows.map((r) => [r.userId, r]));
+
+    expect(byId.get("carol")).toMatchObject({ mergedPrs: 2, githubLinked: false });
+    expect(byId.get("alice")).toMatchObject({ mergedPrs: 1 });
+    expect(byId.get("bob")).toMatchObject({ mergedPrs: 0 });
   });
 
   it("omits the Unassigned row when every ticket has an owner", async () => {

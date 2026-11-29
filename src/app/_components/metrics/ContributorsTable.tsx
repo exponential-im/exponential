@@ -161,6 +161,14 @@ function ContributorTableRow({
   const githubValue = (n: number) =>
     row.githubLinked ? (
       n
+    ) : n > 0 ? (
+      // Unlinked, but PRs reached them through Tickets that link the PR.
+      <Tooltip
+        label="From PRs linked on their tickets. Set a GitHub username to count all their PRs."
+        withArrow
+      >
+        <span>{n}</span>
+      </Tooltip>
     ) : (
       <Tooltip label="No GitHub username set" withArrow>
         <span className="text-text-muted">—</span>
