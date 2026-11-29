@@ -25,6 +25,7 @@ import {
 } from "./containment";
 import { nextKanbanOrder } from "./kanban";
 import { assertCanWriteToWorkspace } from "./workspaceGate";
+import { resolveActionWorkspace } from "./resolveActionWorkspace";
 import { resolveAgentOwnerAssignee } from "./agentOwnerDefault";
 import {
   assertLinkableBlockers,
@@ -146,7 +147,17 @@ export async function createAction(
   // row (and its `created` activity event) into that workspace.
   // `requestedWorkspaceId` therefore only applies when there is no project,
   // or when the project is personal (no workspace of its own).
-  const targetWorkspaceId = projectWorkspaceId ?? requestedWorkspaceId ?? null;
+  // With neither, the Action still lands in a workspace (D-0103): the user's
+  // default workspace when they may write there, else their Personal one.
+  const { workspaceId: targetWorkspaceId, source: workspaceSource } = await resolveActionWorkspace(
+    db,
+    actor.userId,
+    {
+      hasProject: !!columns.projectId,
+      projectWorkspaceId,
+      requestedWorkspaceId: requestedWorkspaceId ?? null,
+    },
+  );
 
   // Authorise the destination workspace whenever it came from the caller
   // rather than from the project. Skipping the project-derived case keeps
@@ -154,7 +165,9 @@ export async function createAction(
   // authorisation, and a bare workspace check would refuse them, since a
   // guest has no WorkspaceUser row but every client sends workspaceId
   // alongside projectId.
-  if (targetWorkspaceId && targetWorkspaceId !== projectWorkspaceId) {
+  // The default-workspace fallback was checked for a write role already, and
+  // a Personal workspace is the user's own.
+  if (targetWorkspaceId && workspaceSource === "requested") {
     await assertCanWriteToWorkspace(db, actor.userId, targetWorkspaceId);
   }
 

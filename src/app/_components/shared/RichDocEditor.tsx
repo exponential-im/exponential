@@ -24,6 +24,7 @@ import { SlashCommand, type SlashCommandItem } from "~/lib/prd/slash-command";
 import { DomSelectionSync } from "~/lib/prd/dom-selection-sync";
 import { markdownToDoc, EMPTY_DOC, isDocEmpty } from "~/lib/prd/codec";
 import { createSaveQueue } from "~/lib/prd/save-queue";
+import { isCacheRefresh } from "~/lib/prd/cache-refresh";
 import { selectionToMarkdown } from "~/lib/prd/selection-markdown";
 import { uploadImageFile, type UploadImage } from "~/lib/prd/image-upload";
 import { PageLinkWithView } from "./PageLinkView";
@@ -543,8 +544,17 @@ export function RichDocEditor({
     ],
     content: doc ?? "",
     immediatelyRender: false,
-    onUpdate: () => {
+    onUpdate: ({ editor: current, transaction }) => {
       onDocUpdate?.();
+      if (isCacheRefresh(transaction)) {
+        // A node view mirrored a live display value into its attrs. Not an
+        // edit: when the doc was clean before it, move the clean baseline
+        // along so a later blur or flush doesn't save it either.
+        if (JSON.stringify(transaction.before.toJSON()) === lastSavedRef.current) {
+          lastSavedRef.current = JSON.stringify(current.getJSON());
+        }
+        return;
+      }
       if (!editable) return;
       if (debounceRef.current) clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(requestSave, 1000);

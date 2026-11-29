@@ -125,7 +125,7 @@ async function completeById(
         ...(workspaceId ? [{ workspaceId }] : []),
       ],
     },
-    select: { id: true, name: true, kanbanStatus: true },
+    select: { id: true, name: true },
   });
 
   // Resolve a name for the spoken reply even when nothing can be completed.
@@ -147,11 +147,9 @@ async function completeById(
   let outcome: "completed" | "forbidden" | "unavailable" = "unavailable";
   if (candidate) {
     try {
+      // The write path moves a card on a board to DONE with the status.
       await applyActionUpdate({ db, actor: { userId, isAdmin: false } }, candidate.id, {
         status: "COMPLETED",
-        // A card on a board moves to DONE with the status (the status → column
-        // direction is otherwise not synced; here the caller asks for it).
-        ...(candidate.kanbanStatus ? { kanbanStatus: "DONE" } : {}),
       });
       outcome = "completed";
     } catch (err) {

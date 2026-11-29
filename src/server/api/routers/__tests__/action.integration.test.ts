@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { TRPCError } from "@trpc/server";
 import { getTestDb } from "~/test/test-db";
 import { createTestCaller } from "~/test/trpc-helpers";
@@ -60,6 +60,172 @@ describe("action router", () => {
           projectId: project.id,
         }),
       ).rejects.toThrow();
+    });
+  });
+
+  describe("quickCreate — always lands in a workspace", () => {
+    it("with no project and no workspace named, lands in the default workspace", async () => {
+      const user = await createUser(db);
+      const team = await createWorkspace(db, { ownerId: user.id, slug: "qc-default-team" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: team.id } });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({ name: "Water the plants" });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.workspaceId).toBe(team.id);
+    });
+
+    it("with no default workspace, lands in the Personal workspace", async () => {
+      const user = await createUser(db);
+      const personal = await db.workspace.create({
+        data: {
+          name: "Personal",
+          slug: `personal-${user.id}`,
+          type: "personal",
+          ownerId: user.id,
+          members: { create: { userId: user.id, role: "owner" } },
+        },
+      });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({ name: "Call the dentist" });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.workspaceId).toBe(personal.id);
+    });
+
+    it("a default workspace the user can only view is skipped for the Personal one", async () => {
+      const owner = await createUser(db);
+      const user = await createUser(db);
+      const readOnly = await createWorkspace(db, { ownerId: owner.id, slug: "qc-viewer-default" });
+      await addWorkspaceMember(db, readOnly.id, user.id, "viewer");
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: readOnly.id } });
+      const personal = await db.workspace.create({
+        data: {
+          name: "Personal",
+          slug: `personal-${user.id}`,
+          type: "personal",
+          ownerId: user.id,
+          members: { create: { userId: user.id, role: "owner" } },
+        },
+      });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({ name: "Renew passport" });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.workspaceId).toBe(personal.id);
+    });
+
+    it("an explicit workspace wins over the default", async () => {
+      const user = await createUser(db);
+      const fallback = await createWorkspace(db, { ownerId: user.id, slug: "qc-explicit-default" });
+      const named = await createWorkspace(db, { ownerId: user.id, slug: "qc-explicit-named" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: fallback.id } });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "Book the venue",
+        workspaceId: named.id,
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.workspaceId).toBe(named.id);
+    });
+  });
+
+  describe("quickCreate — project matching stays in one workspace", () => {
+    it("never matches a same-named project in another workspace", async () => {
+      const user = await createUser(db);
+      const home = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-home" });
+      const other = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-other" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: home.id } });
+      await createProject(db, { createdById: user.id, workspaceId: other.id, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBeNull();
+      expect(stored.workspaceId).toBe(home.id);
+    });
+
+    it("matches the named project inside the default workspace", async () => {
+      const user = await createUser(db);
+      const home = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-in-home" });
+      const other = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-in-other" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: home.id } });
+      await createProject(db, { createdById: user.id, workspaceId: other.id, name: "Kitchen" });
+      const homeKitchen = await createProject(db, { createdById: user.id, workspaceId: home.id, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBe(homeKitchen.id);
+      expect(stored.workspaceId).toBe(home.id);
+      expect(stored.name).toBe("Buy hinges");
+    });
+
+    it("an explicit workspace scopes matching to it", async () => {
+      const user = await createUser(db);
+      const home = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-ws-home" });
+      const named = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-ws-named" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: home.id } });
+      await createProject(db, { createdById: user.id, workspaceId: home.id, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+        workspaceId: named.id,
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBeNull();
+      expect(stored.workspaceId).toBe(named.id);
+    });
+
+    it("matches the user's own personal project when filing into their Personal workspace", async () => {
+      const user = await createUser(db);
+      const personal = await db.workspace.create({
+        data: {
+          name: "Personal",
+          slug: `personal-${user.id}`,
+          type: "personal",
+          ownerId: user.id,
+          members: { create: { userId: user.id, role: "owner" } },
+        },
+      });
+      const team = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-personal-team" });
+      const kitchen = await createProject(db, { createdById: user.id, workspaceId: null, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+      });
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBe(kitchen.id);
+      expect(stored.workspaceId).toBe(personal.id);
+
+      // Filing into a team workspace never reaches the personal project.
+      const { action: teamAction } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+        workspaceId: team.id,
+      });
+      const teamStored = await db.action.findUniqueOrThrow({ where: { id: teamAction.id } });
+      expect(teamStored.projectId).toBeNull();
+    });
+
+    it("a passed projectId skips matching", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-explicit" });
+      const garden = await createProject(db, { createdById: user.id, workspaceId: ws.id, name: "Garden" });
+      await createProject(db, { createdById: user.id, workspaceId: ws.id, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+        projectId: garden.id,
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBe(garden.id);
     });
   });
 
@@ -204,6 +370,86 @@ describe("action router", () => {
       });
 
       expect(updated.completedAt).not.toBeNull();
+    });
+
+    it("completing an action moves its card to Done; reopening moves it to To do", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-kanban-sync" });
+      const project = await createProject(db, { createdById: user.id, workspaceId: ws.id });
+      const action = await createAction(db, {
+        createdById: user.id,
+        projectId: project.id,
+        kanbanStatus: "IN_PROGRESS",
+      });
+      const caller = createTestCaller(user.id);
+
+      const completed = await caller.action.update({ id: action.id, status: "COMPLETED" });
+      expect(completed.status).toBe("COMPLETED");
+      expect(completed.kanbanStatus).toBe("DONE");
+
+      const reopened = await caller.action.update({ id: action.id, status: "ACTIVE" });
+      expect(reopened.status).toBe("ACTIVE");
+      expect(reopened.kanbanStatus).toBe("TODO");
+      expect(reopened.completedAt).toBeNull();
+    });
+
+    it("projectId: null removes the action from its project and keeps its workspace", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-clear-project" });
+      const project = await createProject(db, { createdById: user.id, workspaceId: ws.id });
+      const action = await createAction(db, {
+        createdById: user.id,
+        projectId: project.id,
+        kanbanStatus: "IN_PROGRESS",
+      });
+      // A row that only had its workspace through the project keeps it too.
+      expect(action.workspaceId).toBeNull();
+
+      const updated = await createTestCaller(user.id).action.update({ id: action.id, projectId: null });
+
+      expect(updated.projectId).toBeNull();
+      expect(updated.kanbanStatus).toBeNull();
+      expect(updated.workspaceId).toBe(ws.id);
+    });
+
+    it("a completion that moves the card shows once in the project feed", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-kanban-feed-once" });
+      const project = await createProject(db, { createdById: user.id, workspaceId: ws.id });
+      const action = await createAction(db, {
+        createdById: user.id,
+        projectId: project.id,
+        kanbanStatus: "IN_PROGRESS",
+      });
+
+      await createTestCaller(user.id).action.update({ id: action.id, status: "COMPLETED" });
+
+      const statusRows = () =>
+        db.projectActivity.findMany({ where: { actionId: action.id, type: "STATUS_CHANGED" } });
+      await vi.waitFor(async () => expect(await statusRows()).toHaveLength(1));
+      // Give a second (duplicate) background write time to land, if any.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const rows = await statusRows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ fromValue: "IN_PROGRESS", toValue: "DONE" });
+    });
+
+    it("an explicit column in the same update wins over the status sync", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-kanban-explicit" });
+      const project = await createProject(db, { createdById: user.id, workspaceId: ws.id });
+      const action = await createAction(db, {
+        createdById: user.id,
+        projectId: project.id,
+        kanbanStatus: "TODO",
+      });
+
+      const updated = await createTestCaller(user.id).action.update({
+        id: action.id,
+        status: "COMPLETED",
+        kanbanStatus: "IN_REVIEW",
+      });
+      expect(updated.kanbanStatus).toBe("IN_REVIEW");
     });
   });
 

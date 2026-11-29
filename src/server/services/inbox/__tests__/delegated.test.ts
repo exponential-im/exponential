@@ -128,7 +128,7 @@ describe("reviewDelegatedRun", () => {
 
     const done = await reviewDelegatedRun(db, { userId: USER, runId: "run-1", markDone: true, completeAction: complete });
     expect(done).toEqual({ outcome: "reviewed", markedDone: true });
-    expect(complete).toHaveBeenCalledWith("a1", "IN_PROGRESS");
+    expect(complete).toHaveBeenCalledWith("a1");
   });
 
   it("is idempotent: an already-reviewed run, or a lost race on the stamp, never completes the action again", async () => {

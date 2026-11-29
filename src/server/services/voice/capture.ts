@@ -62,7 +62,8 @@ export async function captureAction(
     {
       name: parsed.name,
       projectId: parsed.projectId ?? undefined,
-      workspaceId,
+      // The session workspace, else the one the parser matched projects in.
+      workspaceId: workspaceId ?? parsed.workspaceId ?? undefined,
       priority: "Quick",
       status: "ACTIVE",
       scheduledStart: parsed.scheduledStart ?? undefined,

@@ -1546,8 +1546,11 @@ export const mastraRouter = createTRPCRouter({
       // Use the same parsing logic as action.quickCreate; the workspace
       // scopes project-name matching to the workspace the chat is in.
       const { parseActionInput } = await import("~/server/services/parsing/parseActionInput");
+      // A passed projectId skips matching; without a chat workspace, matching
+      // runs in the default (else Personal) workspace, never across all.
       const parsed = await parseActionInput(input.text, userId, ctx.db, {
-        workspaceId: input.workspaceId,
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
       });
 
       console.log(`🎯 [tRPC quickCreateAction] PARSED: name="${parsed.name}", parsedProjectId=${parsed.projectId ?? "none"}, scheduledStart=${String(parsed.scheduledStart ?? "none")}, dueDate=${String(parsed.dueDate ?? "none")}`);
@@ -1582,7 +1585,7 @@ export const mastraRouter = createTRPCRouter({
       const created = await createAction(actionWriteDeps(ctx), {
         name: parsed.name,
         projectId: parsed.projectId ?? undefined,
-        workspaceId: input.workspaceId,
+        workspaceId: input.workspaceId ?? parsed.workspaceId ?? undefined,
         priority: input.priority ?? "Quick",
         status: "ACTIVE",
         scheduledStart: scheduledStart ?? undefined,

@@ -55,6 +55,12 @@ export interface ApplyActionUpdateResult<TAction> {
   /** The row before the write. */
   previous: ActionUpdateSnapshot;
   transitions: ActionPatchTransitions;
+  /**
+   * The module logged a column move on the board (status change + project
+   * activity). A caller logging its own status diff skips it then, or one
+   * completion shows twice in the project feed.
+   */
+  columnMoveLogged: boolean;
 }
 
 /** Keys the `updated` activity event never lists: identifiers and write attribution. */
@@ -189,23 +195,34 @@ export async function applyActionUpdate<
     // a finished Action lands in DONE, not TODO — so the move itself never
     // drives the lockstep.
     if (columns.projectId !== previous.projectId) {
+      const seedStatus = columns.status ?? previous.status;
       kanbanStatus =
         columns.kanbanStatus ??
-        (previous.status === "COMPLETED"
+        (seedStatus === "COMPLETED"
           ? "DONE"
-          : previous.status === "CANCELLED"
+          : seedStatus === "CANCELLED"
             ? "CANCELLED"
             : "TODO");
       order = kanbanOrder ?? (await nextKanbanOrder(db, columns.projectId));
     }
   } else if (columns.projectId === null) {
-    // Leaving the project: no board, no column, no order.
+    // Leaving the project: no board, no column, no order. The action keeps
+    // the workspace it was in — including one it only had through the
+    // project (a row whose own workspaceId was never set).
     if (previous.projectId !== null) {
       kanbanStatus = null;
       order = null;
     }
     if (columns.workspaceId) {
       await assertCanWriteToWorkspace(db, actor.userId, columns.workspaceId);
+    } else if (
+      columns.workspaceId === undefined &&
+      previous.projectId !== null &&
+      !previous.workspaceId &&
+      previous.project?.workspaceId
+    ) {
+      // Not a move, so no workspace check (a project guest may detach too).
+      columns.workspaceId = previous.project.workspaceId;
     }
   } else if (columns.workspaceId) {
     // Moving into a workspace by id alone. `null` falls through unchecked on
@@ -318,13 +335,17 @@ export async function applyActionUpdate<
   // moved the card. Re-seeding on a project move is not a move on any board.
   const projectMoved =
     columns.projectId !== undefined && columns.projectId !== previous.projectId;
-  if (derived.transitions.kanbanChanged && previous.kanbanStatus && kanbanStatus && !projectMoved) {
+  const nextKanbanStatus = derived.transitions.nextKanbanStatus;
+  const columnMoveLogged = Boolean(
+    derived.transitions.kanbanChanged && previous.kanbanStatus && nextKanbanStatus && !projectMoved,
+  );
+  if (columnMoveLogged && previous.kanbanStatus && nextKanbanStatus) {
     try {
       await db.actionStatusChange.create({
         data: {
           actionId,
           fromStatus: previous.kanbanStatus,
-          toStatus: kanbanStatus,
+          toStatus: nextKanbanStatus,
           changedById: actor.userId,
         },
       });
@@ -340,12 +361,12 @@ export async function applyActionUpdate<
           actionId,
           type: PROJECT_ACTIVITY_TYPES.STATUS_CHANGED,
           fromValue: previous.kanbanStatus,
-          toValue: kanbanStatus,
+          toValue: nextKanbanStatus,
           changedById: actor.userId,
         }),
       );
     }
   }
 
-  return { action, previous, transitions: derived.transitions };
+  return { action, previous, transitions: derived.transitions, columnMoveLogged };
 }

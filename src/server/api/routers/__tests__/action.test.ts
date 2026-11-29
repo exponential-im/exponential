@@ -3194,10 +3194,13 @@ describe("action router (mocked)", () => {
         workspaceId: "w1",
         createdById: callerId,
       });
-      // Project-name matching is scoped to the same workspace.
-      expect(dbMock.project.findMany.mock.calls[0]?.[0]).toMatchObject({
-        where: { workspaceId: "w1" },
-      });
+      // Project-name matching is scoped to the same workspace: the access
+      // clause is spread at the top level, the workspace scope is the one AND
+      // entry (no personal projects, since w1 isn't the caller's Personal one).
+      const matchWhere = dbMock.project.findMany.mock.calls[0]?.[0]?.where as
+        | { AND?: unknown }
+        | undefined;
+      expect(matchWhere?.AND).toEqual([{ OR: [{ workspaceId: "w1" }] }]);
     });
 
     it("mastra.quickCreateAction lets the project's workspace win over a passed workspaceId", async () => {

@@ -11,6 +11,7 @@ import { IconFileText } from "@tabler/icons-react";
 import { api } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { PageLink } from "~/lib/prd/page-link";
+import { refreshCachedAttrs } from "~/lib/prd/cache-refresh";
 
 /**
  * Interactive node view for the {@link PageLink} block: a clickable link to
@@ -22,7 +23,7 @@ import { PageLink } from "~/lib/prd/page-link";
  * the doc is editable we sync the live title back into the attr so the
  * Markdown projection and public render stay current.
  */
-function PageLinkView({ node, editor, updateAttributes }: NodeViewProps) {
+function PageLinkView({ node, editor, getPos }: NodeViewProps) {
   const pageId = node.attrs.pageId as string | null;
   const cachedTitle = (node.attrs.title as string | null) ?? "Untitled";
   const { workspace, workspaceId } = useWorkspace();
@@ -37,9 +38,10 @@ function PageLinkView({ node, editor, updateAttributes }: NodeViewProps) {
 
   useEffect(() => {
     if (editor.isEditable && liveTitle && liveTitle !== cachedTitle) {
-      updateAttributes({ title: liveTitle });
+      // A cache refresh, not an edit: it must not autosave the page.
+      refreshCachedAttrs(editor, getPos, { title: liveTitle });
     }
-  }, [editor.isEditable, liveTitle, cachedTitle, updateAttributes]);
+  }, [editor, editor.isEditable, liveTitle, cachedTitle, getPos]);
 
   const href =
     workspace && pageId

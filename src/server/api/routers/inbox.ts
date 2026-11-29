@@ -59,11 +59,9 @@ export const inboxRouter = createTRPCRouter({
         userId: ctx.session.user.id,
         runId: input.runId,
         markDone: input.markDone,
-        completeAction: async (actionId, kanbanStatus) => {
-          await applyActionUpdate(actionWriteDeps(ctx), actionId, {
-            status: "COMPLETED",
-            ...(kanbanStatus ? { kanbanStatus: "DONE" } : {}),
-          });
+        completeAction: async (actionId) => {
+          // The write path moves a card on a board to DONE with the status.
+          await applyActionUpdate(actionWriteDeps(ctx), actionId, { status: "COMPLETED" });
         },
       });
       switch (result.outcome) {

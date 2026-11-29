@@ -595,18 +595,18 @@ export const actionRouter = createTRPCRouter({
     }),
 
   update: protectedProcedure
-    // The shared update patch, minus the with-order callers' `kanbanOrder`
-    // and with `projectId` as this procedure always took it (no clearing).
+    // The shared update patch, minus the with-order callers' `kanbanOrder`.
+    // `projectId: null` takes the action out of its project; its workspace
+    // stays.
     .input(
       actionUpdatePatchSchema.omit({ kanbanOrder: true }).extend({
         id: z.string(),
-        projectId: z.string().optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const { id, ...patch } = input;
 
-      const { action: updatedAction, previous, transitions } = await applyActionUpdate(
+      const { action: updatedAction, previous, transitions, columnMoveLogged } = await applyActionUpdate(
         actionWriteDeps(ctx),
         id,
         patch,
@@ -620,8 +620,10 @@ export const actionRouter = createTRPCRouter({
       // in, so a change made while moving it lands in the new project's feed.
       const activityProjectId = updatedAction.projectId ?? previous.projectId;
       if (activityProjectId) {
+        // A status change that moved the card (completing → Done, reopening
+        // → To do) is already in the feed as that column move.
         const statusDiff =
-          patch.status !== undefined && transitions.statusChanged
+          patch.status !== undefined && transitions.statusChanged && !columnMoveLogged
             ? { from: previous.status, to: transitions.nextStatus }
             : undefined;
         const dueDateDiff =
@@ -2465,9 +2467,15 @@ export const actionRouter = createTRPCRouter({
       // Parse natural language input using shared helper. Parsing stays
       // here (it is the quick-create callers' concern); the create itself is
       // the module's, which gates on the project the parser actually resolved.
+      // Project names in the text match only inside one workspace: the one
+      // named (or the ticked Pillars'), else the default, else Personal. A
+      // passed projectId skips matching. The Action files into that same
+      // workspace when no project wins (D-0103).
+      const requestedWorkspaceId = input.workspaceId ?? pillarWorkspaceId ?? undefined;
       const parsed = await parseActionInput(input.name, userId, ctx.db, {
         projectId: input.projectId,
         parseNaturalLanguage: input.parseNaturalLanguage,
+        ...(requestedWorkspaceId ? { workspaceId: requestedWorkspaceId } : {}),
       });
 
       const created = await createAction(
@@ -2483,7 +2491,7 @@ export const actionRouter = createTRPCRouter({
           name: parsed.name,
           projectId: parsed.projectId ?? undefined,
           // Ignored when there is a project: the project decides the workspace.
-          workspaceId: input.workspaceId ?? pillarWorkspaceId ?? undefined,
+          workspaceId: requestedWorkspaceId ?? parsed.workspaceId ?? undefined,
           ...(input.tagIds?.length && { tagIds: input.tagIds }),
           priority: input.priority,
           status: "ACTIVE",
