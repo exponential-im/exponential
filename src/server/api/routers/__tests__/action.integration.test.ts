@@ -63,6 +63,74 @@ describe("action router", () => {
     });
   });
 
+  describe("quickCreate — always lands in a workspace", () => {
+    it("with no project and no workspace named, lands in the default workspace", async () => {
+      const user = await createUser(db);
+      const team = await createWorkspace(db, { ownerId: user.id, slug: "qc-default-team" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: team.id } });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({ name: "Water the plants" });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.workspaceId).toBe(team.id);
+    });
+
+    it("with no default workspace, lands in the Personal workspace", async () => {
+      const user = await createUser(db);
+      const personal = await db.workspace.create({
+        data: {
+          name: "Personal",
+          slug: `personal-${user.id}`,
+          type: "personal",
+          ownerId: user.id,
+          members: { create: { userId: user.id, role: "owner" } },
+        },
+      });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({ name: "Call the dentist" });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.workspaceId).toBe(personal.id);
+    });
+
+    it("a default workspace the user can only view is skipped for the Personal one", async () => {
+      const owner = await createUser(db);
+      const user = await createUser(db);
+      const readOnly = await createWorkspace(db, { ownerId: owner.id, slug: "qc-viewer-default" });
+      await addWorkspaceMember(db, readOnly.id, user.id, "viewer");
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: readOnly.id } });
+      const personal = await db.workspace.create({
+        data: {
+          name: "Personal",
+          slug: `personal-${user.id}`,
+          type: "personal",
+          ownerId: user.id,
+          members: { create: { userId: user.id, role: "owner" } },
+        },
+      });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({ name: "Renew passport" });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.workspaceId).toBe(personal.id);
+    });
+
+    it("an explicit workspace wins over the default", async () => {
+      const user = await createUser(db);
+      const fallback = await createWorkspace(db, { ownerId: user.id, slug: "qc-explicit-default" });
+      const named = await createWorkspace(db, { ownerId: user.id, slug: "qc-explicit-named" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: fallback.id } });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "Book the venue",
+        workspaceId: named.id,
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.workspaceId).toBe(named.id);
+    });
+  });
+
   describe("getAll", () => {
     it("returns actions created by user (unassigned)", async () => {
       const user = await createUser(db);
