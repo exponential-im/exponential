@@ -13,6 +13,12 @@ import {
   type DeliveryFlowResult,
   type DeliveryFlowTicket,
 } from "~/server/services/deliveryFlow";
+import {
+  computeLabelBreakdown,
+  WORKED_TICKET_STATUSES,
+  type BreakdownTicket,
+  type LabelBreakdownResult,
+} from "~/server/services/labelBreakdown";
 import { ticketDisplayId, ticketUrlId } from "~/lib/fun-ids";
 import { effortToLabel, type EffortUnit } from "~/types/effort";
 
@@ -1436,6 +1442,101 @@ export class SprintAnalyticsService {
     return {
       rows: result.filter((r) => r.userId != null || r.assignedTickets > 0),
     };
+  }
+
+  /**
+   * Metrics page "Where the work goes": tickets, points and confirmed time
+   * grouped by label and by Pillar, over one cycle or the whole workspace.
+   *
+   * Tickets count when someone started or finished them
+   * ({@link WORKED_TICKET_STATUSES}) — a backlog full of ideas says nothing
+   * about where effort went. Time is every confirmed entry on an Action linked
+   * to a ticket in scope (cycle scope: the cycle's tickets in any state).
+   * The member filter matches tickets by assignee and time by who logged it.
+   */
+  async getLabelBreakdown(
+    workspaceId: string,
+    opts?: { cycleId?: string } & MetricsMemberFilter,
+  ): Promise<LabelBreakdownResult> {
+    const memberIds = filterMemberIds(opts);
+    const cycleId = opts?.cycleId;
+    const ticketScope: Prisma.TicketWhereInput = cycleId
+      ? { cycleId, product: { workspaceId } }
+      : { product: { workspaceId } };
+
+    const tagSelect = {
+      tags: {
+        select: {
+          tag: { select: { id: true, name: true, color: true, category: true } },
+        },
+      },
+    } as const;
+
+    const [counted, entries] = await Promise.all([
+      this.prisma.ticket.findMany({
+        where: {
+          ...ticketScope,
+          status: { in: [...WORKED_TICKET_STATUSES] },
+          ...(memberIds ? { assigneeId: { in: memberIds } } : {}),
+        },
+        select: { id: true, points: true, ...tagSelect },
+      }),
+      this.prisma.timeEntry.findMany({
+        where: {
+          status: "CONFIRMED",
+          endedAt: { not: null },
+          action: { ticket: ticketScope },
+          ...(memberIds ? { userId: { in: memberIds } } : {}),
+        },
+        select: {
+          startedAt: true,
+          endedAt: true,
+          action: { select: { ticketId: true } },
+        },
+      }),
+    ]);
+
+    const timeEntries = entries.flatMap((e) =>
+      e.action.ticketId && e.endedAt
+        ? [
+            {
+              ticketId: e.action.ticketId,
+              minutes: Math.max(
+                0,
+                Math.round((e.endedAt.getTime() - e.startedAt.getTime()) / 60_000),
+              ),
+            },
+          ]
+        : [],
+    );
+
+    // Time can sit on tickets outside the counted set (still in the backlog,
+    // or assigned to someone outside the filter); load their tags too.
+    const countedIds = new Set(counted.map((t) => t.id));
+    const extraIds = [
+      ...new Set(timeEntries.map((e) => e.ticketId).filter((id) => !countedIds.has(id))),
+    ];
+    const extra =
+      extraIds.length > 0
+        ? await this.prisma.ticket.findMany({
+            where: { id: { in: extraIds } },
+            select: { id: true, points: true, ...tagSelect },
+          })
+        : [];
+
+    const toBreakdown =
+      (isCounted: boolean) =>
+      (t: (typeof counted)[number]): BreakdownTicket => ({
+        id: t.id,
+        points: t.points,
+        counted: isCounted,
+        tags: t.tags.map((tt) => tt.tag),
+      });
+
+    return computeLabelBreakdown(
+      [...counted.map(toBreakdown(true)), ...extra.map(toBreakdown(false))],
+      timeEntries,
+    );
   }
 
   /**
