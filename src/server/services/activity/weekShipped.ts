@@ -67,6 +67,7 @@ export interface WeekShipped {
 
 /** Ticket statuses that mean the work has landed. */
 const TICKET_DONE = new Set(["DONE", "DEPLOYED"]);
+const ACTION_DONE = "COMPLETED";
 const FEATURE_LIVE = "SHIPPED";
 const MAX_ITEMS = 60;
 /** Most outcome rows read for one week. */
@@ -116,7 +117,9 @@ export async function getWeekShipped(
         OR: [
           { entityType: "github_pull_request", action: "completed" },
           { entityType: "ticket", action: { in: ["status_changed", "completed"] } },
-          { entityType: "action", action: "completed" },
+          // Live completions are a status change to COMPLETED; the backfill
+          // wrote them as `completed`.
+          { entityType: "action", action: { in: ["status_changed", "completed"] } },
           { entityType: "project", action: "completed" },
           { entityType: "goal", action: "completed" },
           { entityType: "feature", action: "status_changed" },
@@ -145,6 +148,9 @@ export async function getWeekShipped(
       const to = metaString(row.metadata, "to");
       if (!to || !TICKET_DONE.has(to)) return false;
     }
+    if (row.entityType === "action" && row.action === "status_changed") {
+      if (metaString(row.metadata, "to") !== ACTION_DONE) return false;
+    }
     if (row.entityType === "feature") {
       if (metaString(row.metadata, "to") !== FEATURE_LIVE) return false;
     }
@@ -157,7 +163,17 @@ export async function getWeekShipped(
   const ticketIds = outcomes
     .filter((row) => row.entityType === "ticket")
     .map((row) => row.entityId);
-  const [tickets, personOf] = await Promise.all([
+  // A live completion carries only the two statuses, so its name is read
+  // from the action — this workspace's actions only.
+  const unnamedActionIds = outcomes
+    .filter(
+      (row) =>
+        row.entityType === "action" &&
+        !metaString(row.metadata, "name") &&
+        !metaString(row.metadata, "title"),
+    )
+    .map((row) => row.entityId);
+  const [tickets, actions, personOf] = await Promise.all([
     ticketIds.length > 0
       ? db.ticket.findMany({
           where: {
@@ -172,9 +188,16 @@ export async function getWeekShipped(
           },
         })
       : Promise.resolve([]),
+    unnamedActionIds.length > 0
+      ? db.action.findMany({
+          where: { id: { in: unnamedActionIds }, workspaceId: args.workspaceId },
+          select: { id: true, name: true },
+        })
+      : Promise.resolve([]),
     createPersonResolver(db, outcomes, args.workspaceId),
   ]);
   const ticketById = new Map(tickets.map((ticket) => [ticket.id, ticket]));
+  const actionNameById = new Map(actions.map((action) => [action.id, action.name]));
 
   const shipped = new Map<string, ShippedPerson>(
     people.people.map((person) => [
@@ -221,19 +244,21 @@ export async function getWeekShipped(
         };
         break;
       }
-      case "action":
+      case "action": {
         totals.actionsDone += 1;
         if (credit) credit.actionsDone += 1;
-        if (label) {
+        const name = label ?? actionNameById.get(row.entityId);
+        if (name) {
           item = {
             kind: "action",
-            title: label,
+            title: name,
             url: null,
             path: `/actions/${row.entityId}`,
             context: null,
           };
         }
         break;
+      }
       default:
         totals.milestones += 1;
         if (label) {

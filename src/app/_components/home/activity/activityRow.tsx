@@ -21,6 +21,7 @@ import {
   type Icon as TablerIcon,
 } from '@tabler/icons-react';
 import Link from 'next/link';
+import { MarkdownRenderer } from '~/app/_components/shared/MarkdownRenderer';
 import { personHref } from '~/lib/personHref';
 import type { IconKind } from '~/server/services/activity/feedRenderHints';
 
@@ -546,7 +547,11 @@ export function ActivityRow({
           </span>
         ) : null}
         {event.snippet ? (
-          <span className="wsa-feed__summary">{event.snippet}</span>
+          // A comment is authored Markdown; the snippet is its first 120
+          // characters, so it goes through the canonical renderer.
+          <span className="wsa-feed__summary" data-testid="comment-snippet">
+            <MarkdownRenderer content={event.snippet} variant="inline" />
+          </span>
         ) : null}
         {event.agentRun?.summary ? (
           <span className="wsa-feed__summary" data-testid="agent-run-summary">
