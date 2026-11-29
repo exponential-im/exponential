@@ -60,4 +60,10 @@ jobs:
           restore-keys: |
             next-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
 
-      - run: npm run build
+      # `npm run build` pins a 6 GB heap for Vercel, whose build container is
+      # killed at 8 GB. A cold build (no .next/cache hit, e.g. after a
+      # lockfile change) no longer fits in 6 GB on Node 20, so CI runs
+      # next build directly with 8 GB; the runner has 16 GB.
+      - run: npx next build
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
