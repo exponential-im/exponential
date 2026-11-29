@@ -36,6 +36,7 @@ describe("getActivityFeed — channel summaries + source filter", () => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
     // Identity lookups (feedIdentity.ts): nobody owns or claims anything here.
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.workspaceUser.findMany.mockResolvedValue([] as never);
@@ -194,6 +195,7 @@ describe("activity feeds — the \"Mine\" actor filter", () => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
     db.workspaceActivityEvent.findMany.mockResolvedValue([] as never);
   });
 
@@ -249,6 +251,7 @@ describe("getActivityFeed — OKR drawer deep-links (drawerParam)", () => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
   });
 
   async function drawerParamOf(row: ReturnType<typeof okrRow>) {
@@ -321,6 +324,7 @@ describe("agent-run rows", () => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
     // Identity lookups (feedIdentity.ts): nobody owns or claims anything here.
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.workspaceUser.findMany.mockResolvedValue([] as never);
@@ -407,6 +411,7 @@ describe("page rows — read-time access filter", () => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
   });
 
   const AT = new Date("2026-11-14T10:00:00.000Z");
@@ -642,6 +647,7 @@ describe("getActivityFeed — the person behind an event", () => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.workspaceUser.findMany.mockResolvedValue([] as never);
     db.integration.findMany.mockResolvedValue([] as never);
@@ -737,6 +743,7 @@ describe("getActivityFeed — the person filter (actorId)", () => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
     db.workspaceActivityEvent.findMany.mockResolvedValue([] as never);
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.integration.findMany.mockResolvedValue([] as never);
@@ -824,6 +831,7 @@ describe("getActivityFeed — titles, links and subjects", () => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
     db.externalAgent.findMany.mockResolvedValue([] as never);
     db.workspaceUser.findMany.mockResolvedValue([] as never);
     db.integration.findMany.mockResolvedValue([] as never);
@@ -889,6 +897,7 @@ describe("getActivityFeed — titles, links and subjects", () => {
 
   it("keeps the short id for a ticket that is gone, with no link", async () => {
     db.ticket.findMany.mockResolvedValue([] as never);
+    db.action.findMany.mockResolvedValue([] as never);
     db.workspaceActivityEvent.findMany.mockResolvedValue([
       row({ entityId: "cmx1yu7kabcdef", metadata: { to: "QA" } }),
     ] as never);
@@ -897,6 +906,40 @@ describe("getActivityFeed — titles, links and subjects", () => {
 
     expect(events[0]!.entityRef).toBe("cmx1yu7k");
     expect(events[0]!.entityPath).toBeNull();
+  });
+
+  it("names an action whose status change carries no name", async () => {
+    db.action.findMany.mockResolvedValue([{ id: "action-1", name: "Book the venue" }] as never);
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ entityType: "action", entityId: "action-1", metadata: { from: "ACTIVE", to: "COMPLETED" } }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]).toMatchObject({
+      entityRef: "Book the venue",
+      entityPath: "/actions/action-1",
+      statusChange: { from: "ACTIVE", to: "COMPLETED" },
+    });
+    // Scoped to the workspace and to what the viewer may open.
+    const where = db.action.findMany.mock.calls[0]![0]!.where as { AND: unknown[] };
+    expect(where.AND[0]).toEqual({
+      id: { in: ["action-1"] },
+      workspaceId: { in: [WORKSPACE_ID] },
+    });
+    expect(JSON.stringify(where.AND[1])).toContain(`"createdById":"${VIEWER_ID}"`);
+  });
+
+  it("keeps the id slice for an action the viewer cannot open", async () => {
+    // The access clause filtered it out: no row comes back.
+    db.action.findMany.mockResolvedValue([] as never);
+    db.workspaceActivityEvent.findMany.mockResolvedValue([
+      row({ entityType: "action", entityId: "cmprivate0001", metadata: { from: "ACTIVE", to: "COMPLETED" } }),
+    ] as never);
+
+    const { events } = await getActivityFeed(db, { viewerId: VIEWER_ID, workspaceId: WORKSPACE_ID });
+
+    expect(events[0]!.entityRef).toBe("cmprivat");
   });
 
   it("links actions and pages, and never a deleted entity", async () => {

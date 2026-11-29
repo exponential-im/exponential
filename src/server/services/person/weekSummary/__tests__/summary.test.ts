@@ -101,6 +101,7 @@ beforeEach(() => {
   mockReset(db);
   // The feed reader looks up the title of every ticket a row names.
   db.ticket.findMany.mockResolvedValue([] as never);
+  db.action.findMany.mockResolvedValue([] as never);
   seq = 0;
 });
 
