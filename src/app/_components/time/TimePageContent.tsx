@@ -17,6 +17,7 @@ import { api } from "~/trpc/react";
 import { TimeEntryModal } from "~/app/_components/TimeEntryModal";
 import { TimeReports } from "./TimeReports";
 import { TimeDayView } from "./TimeDayView";
+import { AutoConfirmToggle } from "./AutoConfirmToggle";
 import type { CalendarTimeEntry } from "~/app/_components/calendar/types";
 import { toPlainText } from "~/lib/content/plainText";
 import { flagForgottenTimers } from "~/lib/time/forgottenTimer";
@@ -142,6 +143,7 @@ export function TimePageContent() {
           </Text>
         </div>
         <Group gap="sm">
+          <AutoConfirmToggle />
           <SegmentedControl
             value={view}
             onChange={(v) => setView(v as "day" | "week")}

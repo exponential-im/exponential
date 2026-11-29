@@ -10,7 +10,6 @@ import {
   Paper,
   Popover,
   Stack,
-  Switch,
   Table,
   Text,
   TextInput,
@@ -61,15 +60,6 @@ export function TimeDayView({ date, workspaceId, onEntryClick }: TimeDayViewProp
   const { data: report, isLoading } = api.timeEntry.dayReport.useQuery({
     date,
     workspaceId: workspaceId ?? undefined,
-  });
-  const { data: autoConfirm } = api.timeEntry.getAutoConfirm.useQuery();
-  const setAutoConfirm = api.timeEntry.setAutoConfirm.useMutation({
-    onSuccess: async () => {
-      await utils.timeEntry.getAutoConfirm.invalidate();
-    },
-    onError: (err) => {
-      notifications.show({ title: "Could not save", message: err.message, color: "red" });
-    },
   });
   const confirmDay = api.timeEntry.confirmDay.useMutation({
     onSuccess: async (result) => {
@@ -139,21 +129,6 @@ export function TimeDayView({ date, workspaceId, onEntryClick }: TimeDayViewProp
               >
                 Confirm day
               </Button>
-              <Tooltip
-                label="Worklog time placed on a Ticket or Project with high confidence is confirmed for you once it has sat untouched for 48 hours."
-                multiline
-                w={260}
-                withArrow
-              >
-                <Switch
-                  size="xs"
-                  label="Auto-confirm after 48h"
-                  checked={autoConfirm?.enabled ?? false}
-                  disabled={!autoConfirm || setAutoConfirm.isPending}
-                  onChange={(e) => setAutoConfirm.mutate({ enabled: e.currentTarget.checked })}
-                  data-testid="auto-confirm-toggle"
-                />
-              </Tooltip>
             </Group>
           )}
         </Group>
