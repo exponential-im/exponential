@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import type { PrismaClient, TicketStatus, TicketType } from "@prisma/client";
 import { notionPageUrl } from "~/lib/notionUrl";
 import { createTicketWithNumber } from "~/plugins/product/server/services/createTicket";
+import { applyTicketLabelRules } from "~/server/services/tags/ticketLabelRules";
 import { recordActivity } from "~/server/services/activity/recordActivity";
 import {
   attachTicketTags,
@@ -749,6 +750,9 @@ export async function runInboundTicketSync(
           where: { id: record.ticketId },
           select: {
             id: true,
+            productId: true,
+            epicId: true,
+            prUrl: true,
             title: true,
             status: true,
             type: true,
@@ -954,6 +958,17 @@ export async function runInboundTicketSync(
           }),
         );
         await db.$transaction(writes);
+
+        // Workspace label rules (#1007) when the sync changed the ticket's
+        // type. Add only; never throws.
+        if (hasLocalWrites && localWrites.type !== undefined && localWrites.type !== ticket.type) {
+          await applyTicketLabelRules(db, {
+            ticketId: ticket.id,
+            workspaceId: config.product.workspaceId,
+            ticket: { ...ticket, type: localWrites.type },
+            kinds: new Set(["TYPE"] as const),
+          });
+        }
 
         if (hasLocalWrites || hasConflicts) {
           counts.updated++;
