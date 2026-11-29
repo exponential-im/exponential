@@ -50,8 +50,10 @@ export interface BreakdownSlice {
   tickets: number;
   points: number;
   minutes: number;
-  /** Tickets carrying this label at all, unsplit. */
+  /** Counted tickets carrying this label at all, unsplit. */
   taggedTickets: number;
+  /** Tickets carrying this label with logged time, unsplit (any ticket). */
+  timedTickets: number;
 }
 
 export interface BreakdownTotals {
@@ -97,6 +99,7 @@ function breakdownFor(
         points: 0,
         minutes: 0,
         taggedTickets: 0,
+        timedTickets: 0,
       };
       slices.set(key, slice);
     }
@@ -126,6 +129,7 @@ function breakdownFor(
       slice.points += points * share;
       slice.minutes += minutes * share;
       slice.taggedTickets += count;
+      if (minutes > 0) slice.timedTickets += 1;
     }
   }
 

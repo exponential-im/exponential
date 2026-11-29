@@ -44,6 +44,7 @@ interface Slice {
   color: string;
   value: number;
   taggedTickets: number;
+  timedTickets: number;
   minutes: number;
 }
 
@@ -84,6 +85,7 @@ function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
     color: pickColor(s.color),
     value: s[measure],
     taggedTickets: s.taggedTickets,
+    timedTickets: s.timedTickets,
     minutes: s.minutes,
   }));
   if (rest.length > 0) {
@@ -93,6 +95,7 @@ function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
       color: OTHER_COLOR,
       value: rest.reduce((n, s) => n + s[measure], 0),
       taggedTickets: rest.reduce((n, s) => n + s.taggedTickets, 0),
+      timedTickets: rest.reduce((n, s) => n + s.timedTickets, 0),
       minutes: rest.reduce((n, s) => n + s.minutes, 0),
     });
   }
@@ -103,6 +106,7 @@ function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
       color: UNTAGGED_COLOR,
       value: untagged[measure],
       taggedTickets: untagged.taggedTickets,
+      timedTickets: untagged.timedTickets,
       minutes: untagged.minutes,
     });
   }
@@ -272,7 +276,7 @@ export function LabelBreakdownSection({
                     </Text>
                     <Text size="xs" className="shrink-0 text-text-muted">
                       {measure === 'minutes'
-                        ? `${s.taggedTickets} ${s.taggedTickets === 1 ? 'ticket' : 'tickets'}`
+                        ? `${s.timedTickets} ${s.timedTickets === 1 ? 'ticket' : 'tickets'}`
                         : s.minutes > 0
                           ? formatMinutes(Math.round(s.minutes))
                           : ''}

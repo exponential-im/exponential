@@ -20,6 +20,7 @@ import {
   type LabelBreakdownResult,
 } from "~/server/services/labelBreakdown";
 import { ticketDisplayId, ticketUrlId } from "~/lib/fun-ids";
+import { PILLAR_CATEGORY } from "~/types/tag";
 import { effortToLabel, type EffortUnit } from "~/types/effort";
 
 export interface SprintMetricsResult {
@@ -1464,12 +1465,15 @@ export class SprintAnalyticsService {
       ? { cycleId, product: { workspaceId } }
       : { product: { workspaceId } };
 
-    const tagSelect = {
-      tags: {
-        select: {
-          tag: { select: { id: true, name: true, color: true, category: true } },
-        },
+    const tagFields = {
+      select: {
+        tag: { select: { id: true, name: true, color: true, category: true } },
       },
+    } as const;
+    // A ticket inherits its Epic's Pillars (ADR-0086) — never its labels.
+    const tagSelect = {
+      tags: tagFields,
+      epic: { select: { tags: tagFields } },
     } as const;
 
     const [counted, entries] = await Promise.all([
@@ -1530,7 +1534,12 @@ export class SprintAnalyticsService {
         id: t.id,
         points: t.points,
         counted: isCounted,
-        tags: t.tags.map((tt) => tt.tag),
+        tags: [
+          ...t.tags.map((tt) => tt.tag),
+          ...(t.epic?.tags ?? [])
+            .map((et) => et.tag)
+            .filter((tag) => tag.category === PILLAR_CATEGORY),
+        ],
       });
 
     return computeLabelBreakdown(
