@@ -31,6 +31,7 @@ interface TicketRow {
   cycleId: string;
   status: string;
   points: number | null;
+  assigneeId?: string | null;
 }
 
 interface PrRow {
@@ -39,18 +40,27 @@ interface PrRow {
   /** When set, the PR is a merge event; otherwise it's an `opened` event. */
   prMergedAt?: Date;
   eventTimestamp?: Date;
+  prAuthor?: string;
 }
 
 /**
  * Minimal Prisma stub for `getAllCyclesMetrics`: canned cycles, tickets and
  * GitHubActivity rows. `gitHubActivity.findMany` branches on the query the
- * service issues (merged rows vs `opened` rows).
+ * service issues (merged rows vs `opened` rows). The member-filter options
+ * (`members`, `logins`, `prTickets`) feed GitHub login resolution and the
+ * Ticket-assignee fallback; `getContributions` runs on the same stub.
  */
 function makeService(opts: {
   cycles: CycleRow[];
   tickets: TicketRow[];
   merged?: PrRow[];
   opened?: PrRow[];
+  /** Workspace members (`WorkspaceUser`). */
+  members?: string[];
+  /** Members' connected GitHub accounts. */
+  logins?: { userId: string; login: string }[];
+  /** Tickets that link a PR (`Ticket.prUrl`), for the assignee fallback. */
+  prTickets?: { prUrl: string; assigneeId: string }[];
 }) {
   const prisma = {
     list: {
@@ -58,18 +68,56 @@ function makeService(opts: {
     },
     timeEntry: { findMany: vi.fn().mockResolvedValue([]) },
     ticket: {
-      findMany: vi.fn().mockResolvedValue(opts.tickets),
+      findMany: vi
+        .fn()
+        .mockImplementation((args: { where: { prUrl?: { in: string[]; mode?: string } } }) => {
+          const prUrl = args.where.prUrl;
+          if (!prUrl) {
+            return Promise.resolve(opts.tickets.map((t) => ({ assigneeId: null, ...t })));
+          }
+          // Mirrors Postgres: `in` ignores case only with mode "insensitive".
+          const norm = (u: string) => (prUrl.mode === "insensitive" ? u.toLowerCase() : u);
+          const wanted = new Set(prUrl.in.map(norm));
+          return Promise.resolve((opts.prTickets ?? []).filter((t) => wanted.has(norm(t.prUrl))));
+        }),
     },
+    workspaceUser: {
+      findMany: vi.fn().mockResolvedValue((opts.members ?? []).map((userId) => ({ userId }))),
+    },
+    teamUser: { findMany: vi.fn().mockResolvedValue([]) },
+    user: {
+      findMany: vi
+        .fn()
+        .mockImplementation((args: { where: { id?: { in: string[] } } }) =>
+          Promise.resolve(
+            args.where.id
+              ? args.where.id.in.map((id) => ({ id, name: id, email: null, image: null }))
+              : [], // no `User.githubLogin` claims
+          ),
+        ),
+    },
+    integration: {
+      // Every member's connected account in the workspace.
+      findMany: vi.fn().mockResolvedValue(
+        (opts.logins ?? []).map((g) => ({
+          userId: g.userId,
+          credentials: [{ key: JSON.stringify({ githubUsername: g.login }) }],
+        })),
+      ),
+    },
+    integrationUserMapping: { findMany: vi.fn().mockResolvedValue([]) },
     gitHubActivity: {
       findMany: vi
         .fn()
         .mockImplementation(
           (args: {
             where: {
+              eventType?: string;
               eventAction?: string;
               prMergedAt?: { gte?: Date; lte?: Date };
             };
           }) => {
+            if (args.where.eventType === "push") return Promise.resolve([]);
             if (args.where.eventAction === "opened") {
               return Promise.resolve(opts.opened ?? []);
             }
@@ -352,5 +400,153 @@ describe("SprintAnalyticsService.getAllCyclesMetrics", () => {
       cycles: [],
     });
     expect(Number.isNaN(result.completionRate)).toBe(false);
+  });
+});
+
+describe("SprintAnalyticsService.getAllCyclesMetrics — member filter and linked Tickets", () => {
+  const CYCLES: CycleRow[] = [
+    {
+      id: "c1",
+      name: "Cycle 1",
+      status: "COMPLETED",
+      startDate: new Date("2026-01-01"),
+      endDate: new Date("2026-01-14"),
+    },
+    {
+      id: "c2",
+      name: "Cycle 2",
+      status: "ACTIVE",
+      startDate: new Date("2026-01-15"),
+      endDate: new Date("2026-01-28"),
+    },
+  ];
+  const TICKETS: TicketRow[] = [
+    { cycleId: "c1", status: "DONE", points: 1, assigneeId: "alice" },
+    { cycleId: "c2", status: "DONE", points: 1, assigneeId: "carol" },
+  ];
+  // Alice linked GitHub; Carol (like most of CLEAR) did not.
+  const MEMBERS = ["alice", "carol"];
+  const LOGINS = [{ userId: "alice", login: "Alice-GH" }];
+  const url = (n: number) => `https://github.com/acme/app/pull/${n}`;
+  const pr = (n: number, author: string, mergedAt: string): PrRow => ({
+    prNumber: n,
+    repoFullName: "acme/app",
+    prMergedAt: new Date(mergedAt),
+    prAuthor: author,
+  });
+  const opened = (n: number, at: string): PrRow => ({
+    prNumber: n,
+    repoFullName: "acme/app",
+    eventTimestamp: new Date(at),
+  });
+
+  it("counts a PR for a member with no linked login through the Ticket that links it", async () => {
+    const service = makeService({
+      cycles: CYCLES,
+      tickets: TICKETS,
+      members: MEMBERS,
+      logins: LOGINS,
+      merged: [pr(1, "carol-unlinked", "2026-01-20T10:00:00Z")],
+      opened: [opened(1, "2026-01-20T00:00:00Z")],
+      prTickets: [{ prUrl: url(1), assigneeId: "carol" }],
+    });
+
+    const carol = await service.getAllCyclesMetrics("ws-1", { memberIds: ["carol"] });
+    expect(carol.mergedPrCount).toBe(1);
+    expect(carol.cycles.map((c) => c.mergedPrCount)).toEqual([0, 1]);
+    // Average PR hours come from the same PR set.
+    expect(carol.avgPrHours).toBe(10);
+    expect(carol.cycles[1]?.avgPrHours).toBe(10);
+
+    const alice = await service.getAllCyclesMetrics("ws-1", { memberIds: ["alice"] });
+    expect(alice.mergedPrCount).toBe(0);
+    expect(alice.avgPrHours).toBeNull();
+  });
+
+  it("keeps a linked author's PR with the author, whoever the Ticket's assignee is", async () => {
+    const service = makeService({
+      cycles: CYCLES,
+      tickets: TICKETS,
+      members: MEMBERS,
+      logins: LOGINS,
+      merged: [pr(2, "alice-gh", "2026-01-05T00:00:00Z")],
+      prTickets: [{ prUrl: url(2), assigneeId: "carol" }],
+    });
+
+    const alice = await service.getAllCyclesMetrics("ws-1", { memberIds: ["alice"] });
+    expect(alice.mergedPrCount).toBe(1);
+    const carol = await service.getAllCyclesMetrics("ws-1", { memberIds: ["carol"] });
+    expect(carol.mergedPrCount).toBe(0);
+  });
+
+  it("counts a PR linked from Tickets with different assignees for neither member", async () => {
+    const service = makeService({
+      cycles: CYCLES,
+      tickets: TICKETS,
+      members: MEMBERS,
+      logins: LOGINS,
+      merged: [pr(3, "someone", "2026-01-05T00:00:00Z")],
+      prTickets: [
+        { prUrl: url(3), assigneeId: "carol" },
+        { prUrl: url(3), assigneeId: "alice" },
+      ],
+    });
+
+    const both = await service.getAllCyclesMetrics("ws-1", {
+      memberIds: ["alice", "carol"],
+    });
+    expect(both.mergedPrCount).toBe(0);
+    // Unfiltered, the PR still counts for the team.
+    const team = await service.getAllCyclesMetrics("ws-1");
+    expect(team.mergedPrCount).toBe(1);
+  });
+
+  it("matches the Ticket's prUrl case-insensitively", async () => {
+    const service = makeService({
+      cycles: CYCLES,
+      tickets: TICKETS,
+      members: MEMBERS,
+      logins: LOGINS,
+      merged: [pr(4, "someone", "2026-01-05T00:00:00Z")],
+      prTickets: [{ prUrl: "https://github.com/ACME/App/pull/4", assigneeId: "carol" }],
+    });
+
+    const carol = await service.getAllCyclesMetrics("ws-1", { memberIds: ["carol"] });
+    expect(carol.mergedPrCount).toBe(1);
+  });
+
+  it("totals the same PRs as the members' Contributors rows", async () => {
+    const service = makeService({
+      cycles: CYCLES,
+      tickets: TICKETS,
+      members: MEMBERS,
+      logins: LOGINS,
+      merged: [
+        pr(1, "alice-gh", "2026-01-03T00:00:00Z"),
+        pr(2, "carol-unlinked", "2026-01-16T00:00:00Z"),
+        pr(3, "nobody", "2026-01-17T00:00:00Z"), // no Ticket links it
+        pr(4, "someone", "2026-01-18T00:00:00Z"), // conflicting assignees
+        pr(5, "alice-gh", "2026-01-19T00:00:00Z"),
+      ],
+      prTickets: [
+        { prUrl: url(2), assigneeId: "carol" },
+        { prUrl: url(4), assigneeId: "carol" },
+        { prUrl: url(4), assigneeId: "alice" },
+        { prUrl: url(5), assigneeId: "carol" }, // the author's login wins
+      ],
+    });
+
+    const { rows: contributors } = await service.getContributions("ws-1");
+    const mergedPrsOf = (ids: string[]) =>
+      contributors
+        .filter((c) => c.userId && ids.includes(c.userId))
+        .reduce((sum, c) => sum + c.mergedPrs, 0);
+
+    for (const ids of [["alice"], ["carol"], ["alice", "carol"]]) {
+      const trends = await service.getAllCyclesMetrics("ws-1", { memberIds: ids });
+      expect(trends.mergedPrCount).toBe(mergedPrsOf(ids));
+    }
+    expect(mergedPrsOf(["alice"])).toBe(2);
+    expect(mergedPrsOf(["carol"])).toBe(1);
   });
 });
