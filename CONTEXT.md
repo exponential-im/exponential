@@ -324,7 +324,7 @@ The live way to make a **Time entry**: start now, stop later, one running per pe
 _Avoid_: Stopwatch, clock.
 
 **Manual time**:
-A **Time entry** a person made by hand, with the **Timer** or by editing. Always authoritative over **Proposed time**: a proposed entry on the same Action is merged into it, one on a different Action is clipped to the minutes the manual entry does not cover (decision 2026-09-12). A manual entry that runs more than an hour past the person's last recorded activity is flagged as a likely forgotten timer, never edited.
+A **Time entry** a person made by hand, with the **Timer** or by editing. Always authoritative over **Proposed time**: a proposed entry on the same Action is merged into it, one on a different Action is clipped to the minutes the manual entry does not cover (decision 2026-09-12). A manual entry that runs more than an hour past the person's last recorded activity is flagged as a likely forgotten timer, never edited. One that runs through a quiet stretch of three hours or more (nothing else recorded, typically overnight) is treated as forgotten from the person's **first switch**, their first entry on a different Action after it began: from there it no longer beats **Proposed time**, and the day view counts it only up to that point. The entry itself still stands until the person fixes it (decision 2026-11-29).
 _Avoid_: Tracked time (both kinds are tracked), real time.
 
 **Proposed time**:

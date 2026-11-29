@@ -31,8 +31,10 @@ import { recordActivity } from "~/server/services/activity/recordActivity";
 import {
   appendReference,
   reconcileProposed,
+  type ManualInterval,
   type ProposedPiece,
 } from "./reconcile";
+import { FORGOTTEN_QUIET_MINUTES, judgeForgottenTimer, type SpanEntry } from "~/lib/time/forgottenTimer";
 import { computeDayReport, type DayReport } from "./dayReport";
 import { computeProjectTimeReport, type ProjectTimeReport } from "./projectTimeReport";
 
@@ -471,12 +473,7 @@ export class TimeEntryService {
       });
       const now = Date.now();
       const verdict = reconcileProposed(
-        manual.map((m) => ({
-          id: m.id,
-          actionId: m.actionId,
-          startMs: m.startedAt.getTime(),
-          endMs: m.endedAt?.getTime() ?? now,
-        })),
+        await this.yieldForgottenTimers(userId, manual, pieces[0]!, family, input, now),
         pieces[0]!,
       );
 
@@ -559,6 +556,62 @@ export class TimeEntryService {
       pieces: written,
       mergedInto: [],
     };
+  }
+
+  /**
+   * Manual time always wins — except a Timer left running through a long
+   * quiet stretch (decision 2026-11-29): it beats worklog time only until the
+   * person's first entry on another Action, judged against all their other
+   * entries plus this proposal. The manual entry itself is never edited; this
+   * only shortens the interval the reconcile treats as authoritative.
+   */
+  private async yieldForgottenTimers(
+    userId: string,
+    manual: Array<{ id: string; actionId: string; startedAt: Date; endedAt: Date | null }>,
+    proposal: { actionId: string; startMs: number; endMs: number },
+    family: Array<{ id: string }>,
+    input: { source: string },
+    now: number,
+  ): Promise<ManualInterval[]> {
+    const intervals = manual.map((m) => ({
+      id: m.id,
+      actionId: m.actionId,
+      startMs: m.startedAt.getTime(),
+      endMs: m.endedAt?.getTime() ?? now,
+    }));
+    // Only an entry at least as long as the quiet stretch can contain one —
+    // the common case (no long Timer) costs no extra query.
+    const quietMs = FORGOTTEN_QUIET_MINUTES * 60_000;
+    if (!intervals.some((m) => m.endMs - m.startMs >= quietMs)) return intervals;
+
+    const spanStart = new Date(Math.min(...intervals.map((m) => m.startMs)));
+    const spanEnd = new Date(Math.max(...intervals.map((m) => m.endMs)));
+    const others = await this.db.timeEntry.findMany({
+      where: {
+        userId,
+        id: { notIn: [...intervals.map((m) => m.id), ...family.map((row) => row.id)] },
+        startedAt: { lt: spanEnd },
+        OR: [{ endedAt: null }, { endedAt: { gt: spanStart } }],
+      },
+      select: { id: true, actionId: true, source: true, startedAt: true, endedAt: true },
+    });
+    const spans: SpanEntry[] = [
+      ...intervals.map((m) => ({ ...m, source: "manual" })),
+      ...others.map((o) => ({
+        id: o.id,
+        actionId: o.actionId,
+        source: o.source,
+        startMs: o.startedAt.getTime(),
+        endMs: o.endedAt?.getTime() ?? now,
+      })),
+      { id: "proposal", actionId: proposal.actionId, source: input.source, startMs: proposal.startMs, endMs: proposal.endMs },
+    ];
+
+    return intervals.flatMap((m) => {
+      const verdict = judgeForgottenTimer({ ...m, source: "manual" }, spans);
+      if (verdict.cutoffMs === null || verdict.cutoffMs >= m.endMs) return [m];
+      return verdict.cutoffMs > m.startMs ? [{ ...m, endMs: verdict.cutoffMs }] : [];
+    });
   }
 
   /**

@@ -1035,6 +1035,44 @@ describe("TimeEntryService.upsertBySourceRef", () => {
     expect(dbMock.timeEntry.update).not.toHaveBeenCalled();
   });
 
+  it("a forgotten overnight Timer on another Action no longer drops the proposal (decision 2026-11-29)", async () => {
+    // Timer left running 17:00 → 08:40 next day; the proposal is an evening session.
+    const evening = {
+      ...input,
+      startedAt: new Date("2026-09-11T17:30:00Z"),
+      endedAt: new Date("2026-09-11T18:15:00Z"),
+    };
+    const forgotten = {
+      id: "timer-1",
+      actionId: "action-9",
+      startedAt: new Date("2026-09-11T17:00:00Z"),
+      endedAt: new Date("2026-09-12T08:40:00Z"),
+      note: null,
+    };
+    arrange([], [forgotten]);
+    // The person's other entries in the Timer's span: none besides this proposal.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.timeEntry.findMany.mockResolvedValueOnce([] as any);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    dbMock.timeEntry.create.mockResolvedValueOnce(buildProposed() as any);
+
+    const svc = new TimeEntryService(dbMock);
+    const result = await svc.upsertBySourceRef(evening);
+
+    expect(result.outcome).toBe("created");
+    expect(dbMock.timeEntry.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          startedAt: evening.startedAt,
+          endedAt: evening.endedAt,
+          sourceRef: "claude-session:s1#0",
+        }),
+      }),
+    );
+    // The Timer itself is never edited.
+    expect(dbMock.timeEntry.update).not.toHaveBeenCalled();
+  });
+
   it("does not reconcile a CONFIRMED (human) write: manual time is not queried", async () => {
     arrange([], []);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

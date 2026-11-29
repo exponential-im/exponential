@@ -154,6 +154,22 @@ describe("computeDayReport", () => {
     expect(report.flags).toEqual([{ entryId: "m", flag: "forgotten-timer" }]);
   });
 
+  it("a Timer left running through a quiet stretch counts only until the first switch (decision 2026-11-29)", () => {
+    const report = computeDayReport(
+      [
+        entry("timer", t(9, 0), t(23, 0), { id: "N" }, { source: "plugin", status: "CONFIRMED" }),
+        entry("chat", t(9, 30), t(10, 0), { id: "C" }),
+      ],
+      products,
+      dayStart,
+      dayEnd,
+    );
+    const timer = report.entries.find((e) => e.id === "timer")!;
+    expect(timer.minutes).toBe(30); // 09:00 → 09:30, not 14 hours
+    expect(timer.flags).toEqual(["forgotten-timer"]);
+    expect(report.attentionMinutes).toBe(60);
+  });
+
   it("an empty day is all zeros", () => {
     const report = computeDayReport([], products, dayStart, dayEnd);
     expect(report).toMatchObject({
