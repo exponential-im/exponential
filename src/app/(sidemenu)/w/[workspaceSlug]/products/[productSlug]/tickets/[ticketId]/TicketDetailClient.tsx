@@ -24,6 +24,7 @@ import {
 } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import {
+  IconAlertTriangle,
   IconArrowLeft,
   IconBug,
   IconCalendar,
@@ -64,6 +65,7 @@ import { TicketDecisionsSection } from "~/app/_components/product/TicketDecision
 import { dependencyProgress } from "~/app/_components/product/dependencyOrdering";
 import { LinkedActionsSection } from "~/app/_components/product/LinkedActionsSection";
 import { LabelsCombobox } from "~/app/_components/product/LabelsCombobox";
+import { isMissingPillar } from "~/lib/pillars/missingPillar";
 import { useTicketPropertyMutations } from "~/app/_components/product/useTicketPropertyMutations";
 import { STATUS_OPTIONS } from "~/lib/ticket-statuses";
 import { TicketStatusBadge } from "~/app/_components/product/TicketStatusBadge";
@@ -754,6 +756,14 @@ export function TicketDetailClient() {
             }}
           />
         </PropertyRow>
+        {isMissingPillar(tags?.workspaceTags ?? [], (ticket.tags ?? []).map((t) => t.tag)) && (
+          <Group gap={6} wrap="nowrap" className="px-2" role="status" data-testid="ticket-no-pillar">
+            <IconAlertTriangle size={14} className="shrink-0 text-brand-warning" />
+            <Text size="xs" className="text-brand-warning">
+              No Pillar. Add one in Labels.
+            </Text>
+          </Group>
+        )}
 
         {/* Links */}
         {(ticket.branchName ?? ticket.prUrl ?? ticket.designUrl ?? ticket.specUrl) && (

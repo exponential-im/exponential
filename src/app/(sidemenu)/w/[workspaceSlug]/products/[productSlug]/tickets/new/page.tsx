@@ -21,6 +21,7 @@ import { SizeSuggestionChip } from "~/app/_components/product/SizeSuggestionChip
 import { api } from "~/trpc/react";
 import { ticketUrlId } from "~/lib/fun-ids";
 import { invalidateTicketLists } from "~/app/_components/product/invalidateTicketLists";
+import { showTicketWarnings } from "~/app/_components/product/showTicketWarnings";
 
 const TYPE_OPTIONS = [
   { value: "BUG", label: "Bug" },
@@ -102,6 +103,7 @@ export default function NewTicketPage() {
 
   const createTicket = api.product.ticket.create.useMutation({
     onSuccess: async (ticket) => {
+      showTicketWarnings(ticket.warnings);
       if (product?.id) {
         await invalidateTicketLists(utils, { productId: product.id });
       }

@@ -27,7 +27,12 @@ vi.mock("~/server/services/activity/recordActivity", () => ({
   recordActivity: vi.fn(() => Promise.resolve()),
 }));
 
+vi.mock("~/server/services/tags/ticketLabelRules", () => ({
+  applyTicketLabelRules: vi.fn(() => Promise.resolve({ addedTagIds: [] })),
+}));
+
 import { generateFunId } from "~/lib/fun-ids";
+import { applyTicketLabelRules } from "~/server/services/tags/ticketLabelRules";
 import { recordActivity } from "~/server/services/activity/recordActivity";
 import { createTicketWithNumber, type CreateTicketInput } from "../createTicket";
 
@@ -183,5 +188,20 @@ describe("createTicketWithNumber", () => {
         data: expect.objectContaining({ type: "FEATURE", status: "BACKLOG" }),
       }),
     );
+  });
+
+  it("runs the workspace's label rules on every create (#1007)", async () => {
+    primeDb({ ticketCounter: 7, funTicketIds: false });
+
+    const ticket = await createTicketWithNumber(
+      dbMock,
+      baseInput({ type: "BUG", prUrl: "https://github.com/a/b/pull/1" }),
+    );
+
+    expect(applyTicketLabelRules).toHaveBeenCalledWith(dbMock, {
+      ticketId: ticket.id,
+      workspaceId: "ws-1",
+      ticket,
+    });
   });
 });

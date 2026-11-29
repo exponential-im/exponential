@@ -36,6 +36,11 @@ import {
 import { emitTicketCommentMention } from "~/server/services/notifications/emit/mentionAdapters";
 import { notifyTicketAssigned } from "../services/notifyTicketAssigned";
 import { createTicketWithNumber } from "../services/createTicket";
+import {
+  applyTicketLabelRules,
+  changedRuleKinds,
+  ticketLabelWarnings,
+} from "~/server/services/tags/ticketLabelRules";
 import { wouldCreateCycle } from "../services/ticketDependencies";
 import {
   dispatchTicketCreate,
@@ -771,7 +776,14 @@ export const ticketRouter = createTRPCRouter({
       // Notion-born tickets are never mirrored back.)
       await dispatchTicketCreate(ctx.db, { ticketId: ticket.id });
 
-      return ticket;
+      // Never blocks the save (#1007): MCP, CLI and SDK callers read these
+      // from the response; the UI shows them after the create.
+      const warnings = await ticketLabelWarnings(ctx.db, {
+        ticketId: ticket.id,
+        workspaceId: product.workspaceId,
+      });
+
+      return { ...ticket, warnings };
     }),
 
   update: protectedProcedure
@@ -994,6 +1006,14 @@ export const ticketRouter = createTRPCRouter({
           });
       }
 
+      // Workspace label rules (#1007) for the fields this edit changed. Add only.
+      await applyTicketLabelRules(ctx.db, {
+        ticketId: id,
+        workspaceId: previousTicket.product.workspaceId,
+        ticket: updatedTicket,
+        kinds: changedRuleKinds(previousTicket, updatedTicket),
+      });
+
       await notifyTicketAssigned(ctx.db, {
         ticketId: id,
         assigneeId: input.assigneeId,
@@ -1154,6 +1174,9 @@ export const ticketRouter = createTRPCRouter({
           cycleId: true,
           assigneeId: true,
           productId: true,
+          type: true,
+          epicId: true,
+          prUrl: true,
           product: { select: { workspaceId: true } },
         },
       });
@@ -1229,6 +1252,26 @@ export const ticketRouter = createTRPCRouter({
           where: { id: { in: keepIds } },
           data,
         });
+      }
+
+      // Workspace label rules (#1007) when the bulk edit moved a ticket's
+      // type or epic. Add only; never fails the edit.
+      if (input.type !== undefined || input.epicId !== undefined) {
+        await Promise.all(
+          tickets.map((t) => {
+            const after = {
+              ...t,
+              ...(input.type !== undefined ? { type: input.type } : {}),
+              ...(input.epicId !== undefined ? { epicId: input.epicId } : {}),
+            };
+            return applyTicketLabelRules(ctx.db, {
+              ticketId: t.id,
+              workspaceId: t.product.workspaceId,
+              ticket: after,
+              kinds: changedRuleKinds(t, after),
+            });
+          }),
+        );
       }
 
       // One notification per ticket that actually changed hands. Every
