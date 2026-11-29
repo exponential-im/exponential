@@ -606,7 +606,7 @@ export const actionRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const { id, ...patch } = input;
 
-      const { action: updatedAction, previous, transitions } = await applyActionUpdate(
+      const { action: updatedAction, previous, transitions, columnMoveLogged } = await applyActionUpdate(
         actionWriteDeps(ctx),
         id,
         patch,
@@ -620,8 +620,10 @@ export const actionRouter = createTRPCRouter({
       // in, so a change made while moving it lands in the new project's feed.
       const activityProjectId = updatedAction.projectId ?? previous.projectId;
       if (activityProjectId) {
+        // A status change that moved the card (completing → Done, reopening
+        // → To do) is already in the feed as that column move.
         const statusDiff =
-          patch.status !== undefined && transitions.statusChanged
+          patch.status !== undefined && transitions.statusChanged && !columnMoveLogged
             ? { from: previous.status, to: transitions.nextStatus }
             : undefined;
         const dueDateDiff =

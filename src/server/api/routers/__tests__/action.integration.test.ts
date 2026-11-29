@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { TRPCError } from "@trpc/server";
 import { getTestDb } from "~/test/test-db";
 import { createTestCaller } from "~/test/trpc-helpers";
@@ -410,6 +410,28 @@ describe("action router", () => {
       expect(updated.projectId).toBeNull();
       expect(updated.kanbanStatus).toBeNull();
       expect(updated.workspaceId).toBe(ws.id);
+    });
+
+    it("a completion that moves the card shows once in the project feed", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "action-kanban-feed-once" });
+      const project = await createProject(db, { createdById: user.id, workspaceId: ws.id });
+      const action = await createAction(db, {
+        createdById: user.id,
+        projectId: project.id,
+        kanbanStatus: "IN_PROGRESS",
+      });
+
+      await createTestCaller(user.id).action.update({ id: action.id, status: "COMPLETED" });
+
+      const statusRows = () =>
+        db.projectActivity.findMany({ where: { actionId: action.id, type: "STATUS_CHANGED" } });
+      await vi.waitFor(async () => expect(await statusRows()).toHaveLength(1));
+      // Give a second (duplicate) background write time to land, if any.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const rows = await statusRows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ fromValue: "IN_PROGRESS", toValue: "DONE" });
     });
 
     it("an explicit column in the same update wins over the status sync", async () => {

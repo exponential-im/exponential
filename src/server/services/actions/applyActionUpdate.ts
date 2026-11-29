@@ -55,6 +55,12 @@ export interface ApplyActionUpdateResult<TAction> {
   /** The row before the write. */
   previous: ActionUpdateSnapshot;
   transitions: ActionPatchTransitions;
+  /**
+   * The module logged a column move on the board (status change + project
+   * activity). A caller logging its own status diff skips it then, or one
+   * completion shows twice in the project feed.
+   */
+  columnMoveLogged: boolean;
 }
 
 /** Keys the `updated` activity event never lists: identifiers and write attribution. */
@@ -330,7 +336,10 @@ export async function applyActionUpdate<
   const projectMoved =
     columns.projectId !== undefined && columns.projectId !== previous.projectId;
   const nextKanbanStatus = derived.transitions.nextKanbanStatus;
-  if (derived.transitions.kanbanChanged && previous.kanbanStatus && nextKanbanStatus && !projectMoved) {
+  const columnMoveLogged = Boolean(
+    derived.transitions.kanbanChanged && previous.kanbanStatus && nextKanbanStatus && !projectMoved,
+  );
+  if (columnMoveLogged && previous.kanbanStatus && nextKanbanStatus) {
     try {
       await db.actionStatusChange.create({
         data: {
@@ -359,5 +368,5 @@ export async function applyActionUpdate<
     }
   }
 
-  return { action, previous, transitions: derived.transitions };
+  return { action, previous, transitions: derived.transitions, columnMoveLogged };
 }
