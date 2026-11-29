@@ -225,6 +225,16 @@ function LabelChip({
       className={tag.isOptimistic ? "opacity-60" : canEdit ? "cursor-text" : ""}
       title={canEdit ? "Click to rename" : undefined}
       onClick={startEditing}
+      role={canEdit ? "button" : undefined}
+      tabIndex={canEdit ? 0 : undefined}
+      aria-label={canEdit ? `Rename label ${tag.name}` : undefined}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          startEditing();
+        }
+      }}
       rightSection={
         !tag.isSystem ? (
           <ActionIcon
