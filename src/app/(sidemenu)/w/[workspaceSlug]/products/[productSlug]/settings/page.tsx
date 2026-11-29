@@ -175,8 +175,10 @@ function LabelChip({
     setIsEditing(true);
   };
 
-  // Enter followed by the field losing focus would otherwise save twice.
+  // The ref stops Enter-then-blur from saving twice; the state makes the field
+  // read-only while a save is in flight, so nothing typed then can be lost.
   const isSavingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const save = async () => {
     if (isSavingRef.current) return;
@@ -186,8 +188,10 @@ function LabelChip({
       return;
     }
     isSavingRef.current = true;
+    setIsSaving(true);
     const saved = await onRename(tag.id, trimmed);
     isSavingRef.current = false;
+    setIsSaving(false);
     if (saved) setIsEditing(false);
   };
 
@@ -198,13 +202,15 @@ function LabelChip({
         autoFocus
         value={draft}
         maxLength={50}
+        readOnly={isSaving}
+        aria-busy={isSaving}
         aria-label={`Rename label ${tag.name}`}
         onChange={(e) => setDraft(e.currentTarget.value)}
         onFocus={(e) => e.currentTarget.select()}
         onBlur={() => void save()}
         onKeyDown={(e) => {
           if (e.key === "Enter") void save();
-          if (e.key === "Escape") setIsEditing(false);
+          if (e.key === "Escape" && !isSaving) setIsEditing(false);
         }}
         styles={{ input: { minHeight: 26, height: 26, width: 160 } }}
       />
