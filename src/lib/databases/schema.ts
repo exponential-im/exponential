@@ -218,6 +218,16 @@ export function newView(name = "Table", propertyOrder: string[] = []): DatabaseV
   };
 }
 
+/** A name for a new view of `layout` that no view has yet: "Table", "Table 2", … */
+export function nextViewName(views: readonly { name: string }[], base: string): string {
+  const taken = new Set(views.map((v) => v.name.trim().toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; ; n++) {
+    const candidate = `${base} ${n}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
 /** Apply `fn` to every view — a property change that every view must follow. */
 export function mapViews(
   views: readonly DatabaseView[],

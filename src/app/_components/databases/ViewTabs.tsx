@@ -14,6 +14,7 @@ import {
 } from "@tabler/icons-react";
 
 import {
+  nextViewName,
   SUPPORTED_VIEW_LAYOUTS,
   VIEW_LAYOUTS,
   type DatabaseView,
@@ -27,16 +28,6 @@ function LayoutIcon({ layout }: { layout: ViewLayout }) {
   if (layout === "board") return <IconLayoutKanban size={16} stroke={1.5} aria-hidden />;
   if (layout === "gallery") return <IconLayoutGrid size={16} stroke={1.5} aria-hidden />;
   return <IconTable size={16} stroke={1.5} aria-hidden />;
-}
-
-/** A name for a new view of `layout` that no view has yet: "Table", "Table 2", … */
-export function nextViewName(views: readonly Pick<DatabaseView, "name">[], base: string): string {
-  const taken = new Set(views.map((v) => v.name.trim().toLowerCase()));
-  if (!taken.has(base.toLowerCase())) return base;
-  for (let n = 2; ; n++) {
-    const candidate = `${base} ${n}`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
 }
 
 export interface ViewTabsProps {
@@ -174,4 +165,4 @@ export function ViewTabs({
   );
 }
 
-export { LAYOUT_LABEL };
+export { LAYOUT_LABEL, nextViewName };

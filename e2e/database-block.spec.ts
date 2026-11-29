@@ -4,13 +4,19 @@
  * header; a row is added and two cells typed; a reload shows the values; the
  * row opens as a page with its property header and a crumb back.
  *
- * The first spec to drive `RichDocEditor`; kept to the tracer path.
+ * The first spec to drive `RichDocEditor`; kept to the tracer path. The
+ * second (ADR-0089, V5) puts a second block of one database on the page,
+ * showing a filtered view of its own.
  */
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { loadFixture } from "./fixture-data";
 
 const fixture = loadFixture();
 const FIRST_PAINT_TIMEOUT = 60_000;
+
+// Both specs edit the same fixture page: run them one after the other, or
+// each one's autosave conflicts with the other's.
+test.describe.configure({ mode: "serial" });
 
 /**
  * Wait for the block's pending cell write to land. The block sets `aria-busy`
@@ -88,4 +94,73 @@ test("/database inserts a block; cells persist; the row is a page", async ({ pag
   await expect(header).toContainText("Status");
   await expect(header).toContainText("Tracked");
   await expect(page.getByTestId("page-database-crumb")).toBeVisible();
+});
+
+test("a second block of the same database shows its own view; both persist", async ({ page }) => {
+  test.setTimeout(240_000);
+  const editor = await openEditor(page);
+
+  // A fresh database at the end of the body, renamed so the slash menu can name it.
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/database");
+  await page.getByRole("button", { name: /A typed table/ }).click();
+  const inserted = page.locator('[data-type="database"]').filter({ hasText: "0 rows" }).last();
+  await expect(inserted).toContainText("New database");
+  const databaseId = await inserted.getAttribute("data-database-id");
+  expect(databaseId).toBeTruthy();
+  const first = page.locator(`[data-type="database"][data-database-id="${databaseId}"]`);
+  const nameInput = first.getByRole("textbox", { name: "Database name" });
+  // Right after insertion the editor can take the first click as a selection.
+  await expect(async () => {
+    await first.getByRole("button", { name: "New database" }).click();
+    await expect(nameInput).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await nameInput.fill("Problems");
+  await nameInput.press("Enter");
+  await expect(first.getByRole("button", { name: "Problems" })).toBeVisible();
+
+  // Two rows.
+  for (const title of ["Alert latency", "Coverage"]) {
+    await first.getByRole("button", { name: "New page" }).click();
+    const titleInput = first.getByRole("textbox", { name: "Name" });
+    await titleInput.fill(title);
+    await titleInput.press("Enter");
+    await expect(first.getByRole("link", { name: title })).toBeVisible();
+    await rowWriteSettled(first);
+  }
+
+  // A second block of the same database from the slash menu: a new view of its own.
+  // Clicking the air under the last block puts the caret at the end of the page.
+  const surface = page.locator(".knowledge-page").first();
+  const box = (await surface.boundingBox())!;
+  await surface.click({ position: { x: 20, y: box.height - 8 } });
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/Problems");
+  await page.getByRole("button", { name: /Another block of Problems/ }).click();
+  const blocks = page.locator(`[data-type="database"][data-database-id="${databaseId}"]`);
+  await expect(blocks).toHaveCount(2);
+  const second = blocks.nth(1);
+  await expect(second.getByRole("tab", { name: "Table 2" })).toHaveAttribute("aria-selected", "true");
+
+  // Filter the second block's view only.
+  await second.getByRole("button", { name: "Filter" }).click();
+  await page.getByRole("button", { name: "Add filter" }).click();
+  await page.getByLabel("Value").last().fill("latency");
+  await page.keyboard.press("Escape");
+  await expect(second.getByRole("link", { name: "Coverage" })).toHaveCount(0, { timeout: 15_000 });
+  await expect(second.getByRole("link", { name: "Alert latency" })).toBeVisible();
+  await expect(blocks.nth(0).getByRole("link", { name: "Coverage" })).toBeVisible();
+
+  // Both blocks, and the second one's view, survive a reload.
+  await page.waitForTimeout(2_000);
+  await page.reload();
+  const reloaded = page.locator(`[data-type="database"][data-database-id="${databaseId}"]`);
+  await expect(reloaded).toHaveCount(2, { timeout: FIRST_PAINT_TIMEOUT });
+  await expect(reloaded.nth(0).getByRole("link", { name: "Coverage" })).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  await expect(reloaded.nth(0).getByRole("link", { name: "Alert latency" })).toBeVisible();
+  await expect(reloaded.nth(1).getByRole("tab", { name: "Table 2" })).toHaveAttribute("aria-selected", "true");
+  await expect(reloaded.nth(1).getByRole("link", { name: "Alert latency" })).toBeVisible();
+  await expect(reloaded.nth(1).getByRole("link", { name: "Coverage" })).toHaveCount(0);
 });

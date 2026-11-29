@@ -380,9 +380,16 @@ const suggestion: Omit<SuggestionOptions<SlashCommandItem>, "editor" | "items"> 
   },
 };
 
+/**
+ * Host-injected commands: a fixed list, or a function of the editor read
+ * each time the menu opens — for commands that depend on the document (the
+ * Pages editor's "another view of a database on this page").
+ */
+export type ExtraSlashCommands = SlashCommandItem[] | ((editor: Editor) => SlashCommandItem[]);
+
 export interface SlashCommandOptions {
   /** Host-injected commands appended after the built-in block commands. */
-  extraCommands: SlashCommandItem[];
+  extraCommands: ExtraSlashCommands;
   /** Enables the `/image` block. The same uploader the paste/drop path uses. */
   uploadImage?: UploadImage;
 }
@@ -399,11 +406,12 @@ export const SlashCommand = Extension.create<SlashCommandOptions>({
         ...suggestion,
         items: ({ query }) => {
           const upload = this.options.uploadImage;
+          const extras = this.options.extraCommands;
           return filterSlashCommands(
             [
               ...COMMANDS,
               ...(upload ? [imageCommand(upload)] : []),
-              ...this.options.extraCommands,
+              ...(typeof extras === "function" ? extras(this.editor) : extras),
             ],
             query,
           );

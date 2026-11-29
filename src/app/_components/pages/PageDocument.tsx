@@ -2,15 +2,16 @@
 
 import { useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
-import type { JSONContent } from "@tiptap/core";
+import type { Editor, JSONContent } from "@tiptap/core";
 import { notifications } from "@mantine/notifications";
-import { IconFileText, IconTable } from "@tabler/icons-react";
+import { IconFileText, IconLayoutList, IconTable } from "@tabler/icons-react";
 import { api } from "~/trpc/react";
 import {
   RichDocEditor,
   type RichDocEditorHandle,
 } from "~/app/_components/shared/RichDocEditor";
-import type { SlashCommandItem } from "~/lib/prd/slash-command";
+import type { ExtraSlashCommands, SlashCommandItem } from "~/lib/prd/slash-command";
+import { nextViewName } from "~/lib/databases/schema";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { useAnchoredComments } from "~/app/_components/prd/useAnchoredComments";
 import { PageEditorProvider } from "./PageEditorContext";
@@ -66,6 +67,8 @@ export function PageDocument({
   const createPageMutate = createPage.mutate;
   const createDatabase = api.database.create.useMutation();
   const createDatabaseMutate = createDatabase.mutate;
+  const addView = api.database.addView.useMutation();
+  const addViewMutateAsync = addView.mutateAsync;
 
   const createComment = api.pageComment.create.useMutation();
   const replyComment = api.pageComment.reply.useMutation();
@@ -218,6 +221,55 @@ export function PageDocument({
     [createPageMutate, createDatabaseMutate, workspaceId, projectId, workspaceSlug, pageId, router, utils],
   );
 
+  /**
+   * One command per database already on this page (ADR-0089 §1): a second
+   * block of it, showing a new view of its own — so the same table can
+   * appear again, filtered differently. Read from the doc each time the menu
+   * opens; two blocks of one database are listed once.
+   */
+  const slashCommands = useMemo<ExtraSlashCommands>(() => {
+    const blockOf = (databaseId: string, name: string): SlashCommandItem => ({
+      title: `${name} view`,
+      description: `Another block of ${name}, with its own view`,
+      icon: IconLayoutList,
+      run: ({ editor, range }) => {
+        editor.chain().focus().deleteRange(range).run();
+        void (async () => {
+          try {
+            const database = await utils.database.get.fetch({ id: databaseId });
+            const result = await addViewMutateAsync({ id: databaseId, name: nextViewName(database.views, "Table") });
+            utils.database.get.setData({ id: databaseId }, (old) => (old ? { ...old, views: result.database.views } : old));
+            if (editor.isDestroyed) return;
+            editor
+              .chain()
+              .focus()
+              .insertContent({
+                type: "database",
+                attrs: { databaseId, viewId: result.view.id, name: database.name },
+              })
+              .run();
+            await handleRef.current?.flushSave();
+          } catch {
+            notifications.show({
+              title: "Could not add the view",
+              message: "Please try again.",
+              color: "red",
+            });
+          }
+        })();
+      },
+    });
+    return (editor: Editor) => {
+      const seen = new Map<string, string>();
+      editor.state.doc.descendants((node) => {
+        if (node.type.name !== "database") return;
+        const id = node.attrs.databaseId as string | null;
+        if (id && !seen.has(id)) seen.set(id, (node.attrs.name as string | null) ?? "Database");
+      });
+      return [...slashExtras, ...[...seen].map(([id, name]) => blockOf(id, name))];
+    };
+  }, [slashExtras, addViewMutateAsync, utils]);
+
   return (
     <PageEditorProvider value={{ pageId, workspaceId, workspaceSlug, editable }}>
       {/* The reading surface: Notion-grade typography (globals.css
@@ -258,7 +310,7 @@ export function PageDocument({
         uploadImage={(base64Data) =>
           uploadImage.mutateAsync({ id: pageId, base64Data })
         }
-        slashExtras={slashExtras}
+        slashExtras={slashCommands}
         extraExtensions={anchored.extraExtensions}
         bubbleExtras={anchored.bubbleExtras}
         onDocUpdate={anchored.onDocUpdate}
