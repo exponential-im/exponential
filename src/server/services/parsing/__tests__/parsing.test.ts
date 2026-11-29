@@ -91,6 +91,37 @@ describe("matchProject", () => {
     expect(result.cleanedText).not.toContain("for sales project");
     expect(result.cleanedText).toContain("Send email");
   });
+
+  describe("near-miss names (D-0103: a tighter threshold)", () => {
+    const named: ProjectForMatching[] = [
+      { id: "k", name: "Kitchen" },
+      { id: "e", name: "Exponential" },
+      { id: "s", name: "Sales" },
+      { id: "g", name: "Garage" },
+    ];
+
+    it.each([
+      ["buy hinges for kitchn project", "k"],
+      ["buy hinges for the kitchens project", "k"],
+      ["ship it for Exponentail project", "e"],
+    ])("still matches a small typo or plural: %s", (text, id) => {
+      expect(matchProject(text, named).project?.id).toBe(id);
+    });
+
+    it.each([
+      "repair the boat for sails project",
+      "write up the experimental project",
+      "plant tulips for garden project",
+    ])("refuses another word that only looks close: %s", (text) => {
+      const result = matchProject(text, named);
+      expect(result.project).toBeNull();
+      expect(result.cleanedText).toBe(text);
+    });
+
+    it("names no project without an explicit phrase", () => {
+      expect(matchProject("clean the kitchen", named).project).toBeNull();
+    });
+  });
 });
 
 // ── parseDictation (integration of DateParser + ProjectMatcher) ──────

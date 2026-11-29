@@ -8,7 +8,17 @@ export interface ProjectMatchResult {
   cleanedText: string;
 }
 
-// Patterns to detect project references in text
+/**
+ * The strictest fuse.js score (0 = exact, 1 = anything) a project name may
+ * score against the phrase and still match. 0.2 keeps small typos and
+ * plurals ("kitchn", "kitchens" → Kitchen, "Exponentail" → Exponential) and
+ * refuses near-misses that are other words ("sails" → Sales at 0.40,
+ * "experimental" → Exponential at 0.42, "garden" → Garage at 0.50).
+ */
+export const PROJECT_MATCH_THRESHOLD = 0.2;
+
+// Only explicit phrases name a project (D-0103): "for X project",
+// "add to X", "on X project", "X project".
 const PROJECT_PATTERNS = [
   /\bfor\s+(?:the\s+)?([^,.\n]+?)\s+project\b/i,
   /\badd\s+(?:this\s+)?to\s+([^,.\n]+?)(?:\s+project)?\b/i,
@@ -37,7 +47,7 @@ export function matchProject(
       // Use fuse.js for fuzzy matching
       const fuseOptions: IFuseOptions<ProjectForMatching> = {
         keys: ["name"],
-        threshold: 0.4, // Lower = stricter matching
+        threshold: PROJECT_MATCH_THRESHOLD, // Lower = stricter matching
         includeScore: true,
       };
 
@@ -49,7 +59,7 @@ export function matchProject(
         const score = bestMatch.score ?? 0;
 
         // Only accept if score is good enough (lower is better in fuse.js)
-        if (score <= 0.5) {
+        if (score <= PROJECT_MATCH_THRESHOLD) {
           const cleanedText = removePhrase(text, fullMatch);
           return {
             project: {

@@ -3,12 +3,21 @@ import type { PrismaClient } from "@prisma/client";
 import { parseDictation } from "./DictationParser";
 import type { ProjectForMatching } from "./types";
 import { buildProjectAccessWhere } from "~/server/services/access";
+import { loadWorkspaceFallbacks } from "~/server/services/actions/resolveActionWorkspace";
 
 export interface ParseActionInputResult {
   name: string;
   scheduledStart: Date | null;
   dueDate: Date | null;
   projectId: string | null;
+  /**
+   * The workspace project matching ran in: the one passed, else the user's
+   * default workspace (when writable), else their Personal one. Null when an
+   * explicit `projectId` skipped matching, or the user has no workspace. A
+   * caller files a project-less Action here, so it lands where the text was
+   * matched.
+   */
+  workspaceId: string | null;
   parsingMetadata: {
     originalInput: string;
     datePhrase: string | null;
@@ -22,7 +31,11 @@ export interface ParseActionInputOptions {
   projectId?: string;
   /** Whether to parse natural language (default: true) */
   parseNaturalLanguage?: boolean;
-  /** If provided, only match against projects in this workspace. */
+  /**
+   * The workspace to match projects in. Without it, the user's default
+   * workspace (when writable), else their Personal workspace. Matching never
+   * looks across workspaces (D-0103).
+   */
   workspaceId?: string;
 }
 
@@ -43,45 +56,55 @@ export async function parseActionInput(
   options?: ParseActionInputOptions
 ): Promise<ParseActionInputResult> {
   const shouldParse = options?.parseNaturalLanguage ?? true;
+  const explicitProjectId = options?.projectId ?? null;
 
   if (!shouldParse) {
     return {
       name: input.trim(),
       scheduledStart: null,
       dueDate: null,
-      projectId: options?.projectId ?? null,
+      projectId: explicitProjectId,
+      workspaceId: options?.workspaceId ?? null,
       parsingMetadata: null,
     };
   }
 
-  // Fetch the user's active projects for matching. Use the centralized
-  // access-aware filter (not owner-only `createdById`) so the deterministic
-  // matcher can also resolve shared/team projects the user can access but did
-  // not personally create.
-  const userProjects: ProjectForMatching[] = await db.project.findMany({
-    where: {
-      ...buildProjectAccessWhere(userId),
-      status: { not: "COMPLETED" },
-      ...(options?.workspaceId ? { workspaceId: options.workspaceId } : {}),
-    },
-    select: {
-      id: true,
-      name: true,
-    },
-  });
+  // A passed projectId is the target: no project matching at all, so a name
+  // in the text can never redirect it. Otherwise candidates are the user's
+  // open projects in ONE workspace, never every project they can reach: a
+  // capture filed in one workspace must not land in a same-named project in
+  // another (D-0103).
+  let workspaceId: string | null = options?.workspaceId ?? null;
+  if (!explicitProjectId && !workspaceId) {
+    const fallbacks = await loadWorkspaceFallbacks(db, userId, { includeDefault: true });
+    workspaceId = fallbacks.writableDefaultWorkspaceId ?? fallbacks.personalWorkspaceId;
+  }
+  const userProjects: ProjectForMatching[] =
+    explicitProjectId || !workspaceId
+      ? []
+      : await db.project.findMany({
+          where: {
+            ...buildProjectAccessWhere(userId),
+            status: { not: "COMPLETED" },
+            workspaceId,
+          },
+          select: {
+            id: true,
+            name: true,
+          },
+        });
 
   // Parse the input
   const parsed = parseDictation(input, userProjects);
 
-  // Use explicit projectId if provided, otherwise use matched project
-  const finalProjectId =
-    options?.projectId ?? parsed.matchedProject?.id ?? null;
+  const finalProjectId = explicitProjectId ?? parsed.matchedProject?.id ?? null;
 
   return {
     name: parsed.cleanedName,
     scheduledStart: parsed.scheduledStart,
     dueDate: parsed.dueDate,
     projectId: finalProjectId,
+    workspaceId: explicitProjectId ? (options?.workspaceId ?? null) : workspaceId,
     parsingMetadata: {
       originalInput: parsed.originalInput,
       datePhrase: parsed.extractionDetails.datePhrase,

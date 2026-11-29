@@ -2465,9 +2465,15 @@ export const actionRouter = createTRPCRouter({
       // Parse natural language input using shared helper. Parsing stays
       // here (it is the quick-create callers' concern); the create itself is
       // the module's, which gates on the project the parser actually resolved.
+      // Project names in the text match only inside one workspace: the one
+      // named (or the ticked Pillars'), else the default, else Personal. A
+      // passed projectId skips matching. The Action files into that same
+      // workspace when no project wins (D-0103).
+      const requestedWorkspaceId = input.workspaceId ?? pillarWorkspaceId ?? undefined;
       const parsed = await parseActionInput(input.name, userId, ctx.db, {
         projectId: input.projectId,
         parseNaturalLanguage: input.parseNaturalLanguage,
+        ...(requestedWorkspaceId ? { workspaceId: requestedWorkspaceId } : {}),
       });
 
       const created = await createAction(
@@ -2483,7 +2489,7 @@ export const actionRouter = createTRPCRouter({
           name: parsed.name,
           projectId: parsed.projectId ?? undefined,
           // Ignored when there is a project: the project decides the workspace.
-          workspaceId: input.workspaceId ?? pillarWorkspaceId ?? undefined,
+          workspaceId: requestedWorkspaceId ?? parsed.workspaceId ?? undefined,
           ...(input.tagIds?.length && { tagIds: input.tagIds }),
           priority: input.priority,
           status: "ACTIVE",

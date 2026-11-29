@@ -131,6 +131,74 @@ describe("action router", () => {
     });
   });
 
+  describe("quickCreate — project matching stays in one workspace", () => {
+    it("never matches a same-named project in another workspace", async () => {
+      const user = await createUser(db);
+      const home = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-home" });
+      const other = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-other" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: home.id } });
+      await createProject(db, { createdById: user.id, workspaceId: other.id, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBeNull();
+      expect(stored.workspaceId).toBe(home.id);
+    });
+
+    it("matches the named project inside the default workspace", async () => {
+      const user = await createUser(db);
+      const home = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-in-home" });
+      const other = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-in-other" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: home.id } });
+      await createProject(db, { createdById: user.id, workspaceId: other.id, name: "Kitchen" });
+      const homeKitchen = await createProject(db, { createdById: user.id, workspaceId: home.id, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBe(homeKitchen.id);
+      expect(stored.workspaceId).toBe(home.id);
+      expect(stored.name).toBe("Buy hinges");
+    });
+
+    it("an explicit workspace scopes matching to it", async () => {
+      const user = await createUser(db);
+      const home = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-ws-home" });
+      const named = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-ws-named" });
+      await db.user.update({ where: { id: user.id }, data: { defaultWorkspaceId: home.id } });
+      await createProject(db, { createdById: user.id, workspaceId: home.id, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+        workspaceId: named.id,
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBeNull();
+      expect(stored.workspaceId).toBe(named.id);
+    });
+
+    it("a passed projectId skips matching", async () => {
+      const user = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-explicit" });
+      const garden = await createProject(db, { createdById: user.id, workspaceId: ws.id, name: "Garden" });
+      await createProject(db, { createdById: user.id, workspaceId: ws.id, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+        projectId: garden.id,
+      });
+
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBe(garden.id);
+    });
+  });
+
   describe("getAll", () => {
     it("returns actions created by user (unassigned)", async () => {
       const user = await createUser(db);
