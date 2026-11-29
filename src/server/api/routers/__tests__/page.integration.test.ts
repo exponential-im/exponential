@@ -418,6 +418,66 @@ describe("page router", () => {
     });
   });
 
+  describe("update — the editing guard and force", () => {
+    async function pageWithEditorSession(slug: string) {
+      const owner = await createUser(db);
+      const editor = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug });
+      await addWorkspaceMember(db, ws.id, editor.id, "member");
+      const page = await createPage(db, { createdById: owner.id, workspaceId: ws.id });
+      // A person's editor tab autosaves: an `editor` revision, just now.
+      await saveDoc(db, editor.id, page.id, {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: "typing" }] }],
+      });
+      return { owner, editor, page };
+    }
+
+    it("refuses a whole-page Markdown write within 10 minutes of another person's editor save", async () => {
+      const { owner, page } = await pageWithEditorSession("pg-guard-refused");
+      const error = await createTestCaller(owner.id)
+        .page.update({ id: page.id, body: "An agent rewrite." })
+        .then(() => null, (e: unknown) => e as TRPCError);
+      expect(error?.code).toBe("CONFLICT");
+      expect(error?.cause).toMatchObject({ conflict: { reason: "editing" } });
+    });
+
+    it("lets the write through with force", async () => {
+      const { owner, page } = await pageWithEditorSession("pg-guard-forced");
+      const { docVersion } = await db.knowledgePage.findUniqueOrThrow({
+        where: { id: page.id },
+        select: { docVersion: true },
+      });
+      await createTestCaller(owner.id).page.update({
+        id: page.id,
+        body: "An agent rewrite.",
+        baseVersion: docVersion,
+        force: true,
+      });
+      const stored = await db.knowledgePage.findUniqueOrThrow({ where: { id: page.id } });
+      expect(stored.body).toBe("An agent rewrite.");
+      expect(stored.docVersion).toBe(docVersion + 1);
+    });
+
+    it("force does not override a stale baseVersion: a conflicting write still gets CONFLICT", async () => {
+      const { owner, page } = await pageWithEditorSession("pg-guard-force-stale");
+      const { docVersion } = await db.knowledgePage.findUniqueOrThrow({
+        where: { id: page.id },
+        select: { docVersion: true },
+      });
+      const caller = createTestCaller(owner.id);
+      await caller.page.update({ id: page.id, body: "first rewrite", baseVersion: docVersion, force: true });
+
+      // Same base, same line changed differently: no clean merge, so CONFLICT.
+      const error = await caller.page
+        .update({ id: page.id, body: "second rewrite", baseVersion: docVersion, force: true })
+        .then(() => null, (e: unknown) => e as TRPCError);
+      expect(error?.code).toBe("CONFLICT");
+      const stored = await db.knowledgePage.findUniqueOrThrow({ where: { id: page.id } });
+      expect(stored.body).toBe("first rewrite");
+    });
+  });
+
   describe("page links — the PageLink index behind tree / parentCrumb / children", () => {
     it("editing links updates the tree, the crumb and the children", async () => {
       const owner = await createUser(db);
