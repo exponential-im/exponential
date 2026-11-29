@@ -49,7 +49,9 @@ const SCALAR_PARAMS = ["sort", "group", "layout", "entity", "nest"] as const;
 /** Every query param that is part of a ticket view (and nothing else). */
 export const TICKET_VIEW_PARAMS: readonly string[] = [...FACET_PARAMS, ...SCALAR_PARAMS];
 
-export const TICKET_VIEW_SORT_FIELDS = ["status", "title", "priority", "assignee", "type"] as const;
+export const TICKET_VIEW_SORT_FIELDS = [
+  "status", "title", "priority", "assignee", "type", "created", "updated", "points",
+] as const;
 export const TICKET_VIEW_LAYOUTS = ["table", "board", "list", "timeline"] as const;
 
 /** The literal a link uses for "the person opening it" in the assignee facet. */

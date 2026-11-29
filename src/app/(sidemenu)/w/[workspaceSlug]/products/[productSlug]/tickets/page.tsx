@@ -167,8 +167,27 @@ const NEST_INDENT = 20;
 // Sort
 // ---------------------------------------------------------------------------
 
-type SortField = "status" | "title" | "priority" | "assignee" | "type" | "epic" | "cycle";
+type SortField =
+  | "status" | "title" | "priority" | "assignee" | "type" | "epic" | "cycle"
+  | "created" | "updated" | "points";
 type SortDir = "asc" | "desc";
+
+/** The "Order by" choices in Display. Table headers sort by the same fields. */
+const SORT_OPTIONS: Array<{ value: SortField; label: string }> = [
+  { value: "priority", label: "Priority" },
+  { value: "status", label: "Status" },
+  { value: "created", label: "Created" },
+  { value: "updated", label: "Updated" },
+  { value: "points", label: "Points" },
+  { value: "title", label: "Title" },
+  { value: "type", label: "Type" },
+  { value: "assignee", label: "DRI" },
+  { value: "epic", label: "Epic" },
+  { value: "cycle", label: "Cycle" },
+];
+
+/** Fields where newest or largest first is the useful start direction. */
+const DESC_FIRST_FIELDS: ReadonlySet<SortField> = new Set(["created", "updated", "points"]);
 
 /** The group-by values a shared link may name. */
 const GROUP_BY_VALUES: readonly string[] = [
@@ -177,13 +196,21 @@ const GROUP_BY_VALUES: readonly string[] = [
   "area",
 ];
 
-function cmp(a: string | number, b: string | number, dir: SortDir) {
+/** Compares two sort values. A null value (no date, no points) sorts last in both directions. */
+function cmp(a: string | number | null, b: string | number | null, dir: SortDir) {
+  if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
   if (a < b) return dir === "asc" ? -1 : 1;
   if (a > b) return dir === "asc" ? 1 : -1;
   return 0;
 }
 
-function sortValue(t: Record<string, unknown>, field: SortField): string | number {
+function timeOf(value: unknown): number | null {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string") return new Date(value).getTime();
+  return null;
+}
+
+function sortValue(t: Record<string, unknown>, field: SortField): string | number | null {
   switch (field) {
     case "status": return STATUS_ORDER[(t.status as string) ?? ""] ?? 99;
     case "title": return ((t.title as string) ?? "").toLowerCase();
@@ -192,6 +219,9 @@ function sortValue(t: Record<string, unknown>, field: SortField): string | numbe
     case "type": return (t.type as string) ?? "";
     case "epic": return ((t.epic as { name?: string } | null)?.name ?? "zzz").toLowerCase();
     case "cycle": return ((t.cycle as { name?: string } | null)?.name ?? "zzz").toLowerCase();
+    case "created": return timeOf(t.createdAt);
+    case "updated": return timeOf(t.updatedAt);
+    case "points": return (t.points as number | null) ?? null;
   }
 }
 
@@ -679,7 +709,7 @@ export default function TicketsBacklogPage() {
     if (sortField === field) {
       applyView({ sortField: field, sortDir: sortDir === "asc" ? "desc" : "asc" });
     } else {
-      applyView({ sortField: field, sortDir: "asc" });
+      applyView({ sortField: field, sortDir: DESC_FIRST_FIELDS.has(field) ? "desc" : "asc" });
     }
   };
 
@@ -1319,6 +1349,38 @@ export default function TicketsBacklogPage() {
                             input: { fontSize: "0.8rem", height: 28, minHeight: 28 },
                           }}
                         />
+                      </div>
+                      <div className="flex items-center justify-between gap-4 py-1">
+                        <Text size="xs" className="text-text-muted whitespace-nowrap">Order by</Text>
+                        <div className="flex flex-1 items-center gap-1">
+                          <Select
+                            aria-label="Order by"
+                            value={sortField}
+                            onChange={(v) => {
+                              if (!v) return;
+                              const field = v as SortField;
+                              applyView({ sortField: field, sortDir: DESC_FIRST_FIELDS.has(field) ? "desc" : "asc" });
+                            }}
+                            data={SORT_OPTIONS}
+                            size="xs"
+                            variant="filled"
+                            comboboxProps={{ withinPortal: true }}
+                            styles={{
+                              root: { flex: 1 },
+                              input: { fontSize: "0.8rem", height: 28, minHeight: 28 },
+                            }}
+                          />
+                          <Tooltip label={sortDir === "asc" ? "Ascending" : "Descending"} withArrow>
+                            <ActionIcon
+                              variant="subtle"
+                              size="md"
+                              aria-label={sortDir === "asc" ? "Sort ascending, click for descending" : "Sort descending, click for ascending"}
+                              onClick={() => applyView({ sortField, sortDir: sortDir === "asc" ? "desc" : "asc" })}
+                            >
+                              {sortDir === "asc" ? <IconSortAscending size={14} /> : <IconSortDescending size={14} />}
+                            </ActionIcon>
+                          </Tooltip>
+                        </div>
                       </div>
                       <div className="flex items-center justify-between gap-4 py-1">
                         <Text size="xs" className="text-text-muted whitespace-nowrap">Nest dependencies</Text>
