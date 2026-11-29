@@ -35,9 +35,16 @@ ENV SKIP_ENV_VALIDATION=1 \
 # No LLM key at build time: no module builds an LLM client at module scope
 # (guarded by noModuleScopeLlmClients.test.ts), and AI keys are optional at
 # runtime too. .next/cache is build-only.
-# Memory: this step needs a builder with at least 10 GB. Measured in a
-# container: working set peaks near 9.2 GB; OOM-killed under an 8 GB limit.
-RUN npm run build \
+# Memory: this step needs a builder with at least 12 GB. Measured in a
+# container: working set peaked near 9.2 GB with a 6 GB heap; OOM-killed under
+# an 8 GB limit.
+# Heap: `npm run build` caps V8 at 6144 MB, which suits Vercel's build machine
+# but no longer fits this cold build (no .next/cache): it died with "JavaScript
+# heap out of memory" in Nov 2026. So the image runs `next build` itself with a
+# larger heap. Lower NEXT_BUILD_HEAP_MB with --build-arg on a builder that has
+# less memory.
+ARG NEXT_BUILD_HEAP_MB=8192
+RUN NODE_OPTIONS="--max-old-space-size=${NEXT_BUILD_HEAP_MB}" npx next build \
  && rm -rf .next/cache
 
 # --- runtime -----------------------------------------------------------------
