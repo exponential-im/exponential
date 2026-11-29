@@ -86,6 +86,12 @@ describe("ticketViewUrl", () => {
     expect(parsed?.sortDir).toBe("asc");
   });
 
+  it.each(["created", "updated", "points"])("reads sort=%s:desc from a link", (field) => {
+    const parsed = parseTicketViewParams(q(`sort=${field}:desc`));
+    expect(parsed?.sortField).toBe(field);
+    expect(parsed?.sortDir).toBe("desc");
+  });
+
   it("keeps params that are not part of the view, such as peek", () => {
     const params = buildTicketViewParams(FULL_STATE, q("peek=cmticket00001&status=DONE"));
     expect(params.get("peek")).toBe("cmticket00001");
