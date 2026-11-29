@@ -129,9 +129,10 @@ function DatabaseBlock({ node, editor, updateAttributes, selected }: NodeViewPro
         return { ...old, pages };
       });
     },
-    // rowsKey is rebuilt each render but only its id matters.
+    // rowsKey is rebuilt each render but only its id and view matter: a
+    // block switched to another view must edit that view's cached rows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [utils, databaseId],
+    [utils, databaseId, viewIdAttr],
   );
 
   /**
@@ -179,7 +180,7 @@ function DatabaseBlock({ node, editor, updateAttributes, selected }: NodeViewPro
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [database, databaseId, setRows, updateRow, utils],
+    [database, databaseId, viewIdAttr, setRows, updateRow, utils],
   );
 
   /** The relation picker's data source: `database.searchTargets` for the property. */
