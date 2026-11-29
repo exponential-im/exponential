@@ -42,8 +42,8 @@ export const themes: Record<ValidDomain, ThemeConfig> = {
         secondary: 'bg-background-secondary'
       },
       text: {
-        primary: 'text-white',
-        secondary: 'text-gray-400'
+        primary: 'text-text-primary',
+        secondary: 'text-text-secondary'
       }
     },
     branding: {
@@ -66,8 +66,8 @@ export const themes: Record<ValidDomain, ThemeConfig> = {
           secondary: 'bg-background-secondary'
         },
         text: {
-          primary: 'text-white',
-          secondary: 'text-gray-400'
+          primary: 'text-text-primary',
+          secondary: 'text-text-secondary'
         }
       },
     branding: {
