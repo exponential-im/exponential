@@ -5,13 +5,14 @@ import { defineConfig, devices } from "@playwright/test";
  * dev-fixture workspace, in dark and light, at 1280×800.
  *
  * Separate from playwright.config.ts so the capture never runs as part of
- * `test:e2e`. Reuses its global setup (seed + minted session) and dev server.
+ * `test:e2e`. Reuses its global setup (seed + minted session), adds the docs-only
+ * Pillars (e2e/docs-screenshots/seedPillars.ts), and reuses its dev server.
  */
 const PORT = Number(process.env.E2E_PORT ?? 3100);
 
 export default defineConfig({
   testDir: "./e2e/docs-screenshots",
-  globalSetup: "./e2e/global-setup",
+  globalSetup: "./e2e/docs-screenshots/global-setup",
   outputDir: "./e2e/.results/docs-screenshots",
   timeout: 180_000,
   fullyParallel: false,

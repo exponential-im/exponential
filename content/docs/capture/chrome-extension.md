@@ -4,7 +4,7 @@ description: Dictate recordings, save pages, create actions, add contacts and tr
 icon: IconMicrophone
 order: 2
 sidebarTitle: Chrome extension
-updated: 2026-10-23
+updated: 2026-11-29
 ---
 
 The Exponential Whisper extension adds a side panel to Chrome so you can capture without leaving the tab you are in: dictate a recording with on-device speech recognition, save the page you are reading, create an action, add a CRM contact or start the timer. Recordings are saved as meetings in Exponential, screenshots included.
@@ -54,6 +54,21 @@ Otherwise it shows **API Key Required**:
 - **Track Time** — type what you are working on and start the timer; **Time Entries** lists what you have logged. The running timer also shows in Exponential's sidebar. See [Time tracking](/docs/do/time-tracking).
 
 Each tab lists your recent items underneath its form.
+
+## How to choose where a capture goes
+
+The selector above the tabs asks for three things, in this order:
+
+1. **Workspace**.
+2. **Pillars**. Click one or more Pillars. This row shows only when the workspace has Pillars.
+3. **Project**. This is optional. The list shows only the projects under the Pillars that you selected.
+
+- The panel selects the Pillars that match the open page. These Pillars show a ✦ mark. Click a Pillar to clear it.
+- When you select a project, the panel also selects the Pillars of that project.
+- **Save Page**, **Create Action** and the actions from a recording use these choices. Select a project, a Pillar, or both.
+- **Track Time** uses only the workspace.
+
+For more about Pillars, see [Pillars](/docs/plan/pillars).
 
 ## How it connects
 
