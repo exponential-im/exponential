@@ -27,10 +27,10 @@
 # No secret appears here and none is needed: the repo is public, the stack
 # generates its own secrets, and no LLM key is set (AI features switch off).
 #
-# Memory: building the app image needs about 10 GB (Next build; OOM-killed at
-# 8 GB, see the Dockerfile). GitHub-hosted ubuntu-latest runners for public
-# repositories have 4 vCPUs and 16 GB, which fits. Do not move this job to a
-# smaller runner. A cold build takes roughly 10-15 minutes; nothing is cached
+# Memory: building the app image needs about 12 GB (Next build with an 8 GB V8
+# heap; see the Dockerfile). GitHub-hosted ubuntu-latest runners for public
+# repositories have 4 vCPUs and 16 GB, which fits; the "Runner memory" step
+# prints what the runner actually has. Do not move this job to a smaller runner. A cold build takes roughly 10-15 minutes; nothing is cached
 # between runs, and no image is pushed anywhere.
 name: Self-host smoke
 
@@ -95,6 +95,9 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
+
+      - name: Runner memory
+        run: free -h
 
       - name: Build images
         run: docker compose build
