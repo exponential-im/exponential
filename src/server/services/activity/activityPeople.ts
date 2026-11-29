@@ -5,10 +5,11 @@
  * A person's count is rolled up the same way the feed's person filter is
  * (`buildActorWhere`): their own events, their agents' events, and GitHub rows
  * recorded under their login. Each agent keeps its own count too, so the page
- * can show them split.
+ * can show them split. Page edits are not counted (see the query below).
  */
 import type { PrismaClient } from "@prisma/client";
 import { HIDDEN_ENTITY_TYPES } from "./feed";
+import { PAGE_ENTITY_TYPE } from "./pageActivity";
 import {
   resolveAgentOwners,
   resolveGithubPeople,
@@ -55,7 +56,12 @@ function readAuthor(metadata: unknown): string | null {
 
 export async function getActivityPeople(
   db: PrismaClient,
-  args: { workspaceId: string; now?: Date },
+  args: {
+    workspaceId: string;
+    now?: Date;
+    /** Count this range instead of the last seven days (both ends included). */
+    range?: { from: Date; to: Date };
+  },
 ): Promise<ActivityPeople> {
   const now = args.now ?? new Date();
   const since = new Date(
@@ -63,8 +69,14 @@ export async function getActivityPeople(
   );
   const window = {
     workspaceId: args.workspaceId,
-    createdAt: { gte: since },
-    entityType: { notIn: [...HIDDEN_ENTITY_TYPES] },
+    createdAt: args.range
+      ? { gte: args.range.from, lte: args.range.to }
+      : { gte: since },
+    // Page events are left out: a page may be private, and this count is
+    // shown to every member with no per-viewer access check. Counting them
+    // would reveal activity on pages the viewer cannot open, and a chip could
+    // promise events its filter then does not show.
+    entityType: { notIn: [...HIDDEN_ENTITY_TYPES, PAGE_ENTITY_TYPE] },
   };
 
   const [members, counted, githubRows, githubPeople] = await Promise.all([

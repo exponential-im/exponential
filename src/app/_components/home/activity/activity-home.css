@@ -1154,6 +1154,181 @@ a.wsa-feed__avatar {
   color: var(--color-text-secondary);
 }
 
+/* A folded burst: the rows about one thing by one person, behind a toggle. */
+.wsa-feed__thread {
+  border-top: 1px solid var(--color-border-primary);
+}
+.wsa-feed__thread:first-of-type {
+  border-top: 0;
+}
+.wsa-feed__thread > .wsa-feed__row {
+  border-top: 0;
+}
+.wsa-feed__more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -6px 0 10px 42px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.wsa-feed__more:hover {
+  color: var(--color-text-primary);
+  background: var(--color-surface-hover);
+}
+.wsa-feed__more svg[data-open='true'] {
+  transform: rotate(180deg);
+}
+.wsa-feed__earlier {
+  margin: 0 0 8px 42px;
+  padding-left: 12px;
+  border-left: 1px solid var(--color-border-primary);
+}
+.wsa-feed__earlier .wsa-feed__row {
+  padding: 8px 0;
+}
+
+/* A status change's two ends, under the sentence: "In progress → QA". */
+.wsa-feed__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+}
+.wsa-feed__status b {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+/* --------------------------------------------------------------------------
+   SHIPPED THIS WEEK — the top of the workspace activity page
+   -------------------------------------------------------------------------- */
+.wsa-shipped__stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.wsa-shipped__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wsa-shipped__stat-val {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.wsa-shipped__stat[data-zero='true'] .wsa-shipped__stat-val {
+  color: var(--color-text-muted);
+}
+.wsa-shipped__stat-lbl {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+.wsa-shipped__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.wsa-shipped__item {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 0;
+  border-top: 1px solid var(--color-border-primary);
+  font-size: 13px;
+}
+.wsa-shipped__kind {
+  display: inline-flex;
+  align-self: center;
+  color: var(--color-text-muted);
+}
+.wsa-shipped__kind[data-kind='pr'] {
+  color: var(--accent-okr);
+}
+.wsa-shipped__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+}
+.wsa-shipped__title a {
+  color: inherit;
+  text-decoration: none;
+}
+.wsa-shipped__title a:hover {
+  text-decoration: underline;
+}
+.wsa-shipped__by {
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+.wsa-shipped__people {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.wsa-shipped__person {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+}
+.wsa-shipped__person[data-active='true'] {
+  border-color: var(--color-brand-primary);
+}
+.wsa-shipped__person-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.wsa-shipped__person-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsa-shipped__person-line {
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+}
+.wsa-trends__title {
+  margin: 8px 0 -8px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+@media (max-width: 640px) {
+  .wsa-shipped__stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wsa-shipped__by {
+    display: none;
+  }
+}
+
 .wsa-feed__footer {
   margin-top: 12px;
   padding-top: 10px;

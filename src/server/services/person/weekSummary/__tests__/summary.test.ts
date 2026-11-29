@@ -99,6 +99,8 @@ function stored(eventIds: string[], ageMs = 0, extra: Record<string, unknown> = 
 
 beforeEach(() => {
   mockReset(db);
+  // The feed reader looks up the title of every ticket a row names.
+  db.ticket.findMany.mockResolvedValue([] as never);
   seq = 0;
 });
 

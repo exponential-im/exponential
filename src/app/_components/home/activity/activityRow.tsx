@@ -177,7 +177,7 @@ function Sentence({
           );
         }
         if (part.kind === 'entity') {
-          // In-app targets (the OKR drawer) navigate client-side in this tab.
+          // In-app targets (a ticket, an action, the OKR drawer) navigate client-side in this tab.
           if (entityHref && entityIsInternal) {
             return (
               <Link
@@ -190,8 +190,8 @@ function Sentence({
             );
           }
           // External sources (GitHub) pass a href so the title itself is the
-          // link out. Other internal rows keep a plain span — the feed is not
-          // a navigation surface for entities it already renders in-app.
+          // link out. A row with no href (a deleted entity, one with no page
+          // of its own) keeps a plain span.
           if (entityHref) {
             return (
               <a
@@ -231,6 +231,14 @@ export interface FeedRowEvent {
   source: string;
   /** OKR drawer target (`objective:{id}` / `keyResult:{id}`); null otherwise. */
   drawerParam?: string | null;
+  /** In-app path of the entity, relative to the workspace (`/actions/abc`). */
+  entityPath?: string | null;
+  /** Rows sharing a key are about the same thing; see `foldFeed`. */
+  subjectKey?: string | null;
+  /** A status change's two ends, as stored (`IN_PROGRESS` → `QA`). */
+  statusChange?: { from: string | null; to: string } | null;
+  /** The start of a comment's text. */
+  snippet?: string | null;
   channel: {
     provider: string;
     displayName: string | null;
@@ -268,6 +276,14 @@ interface ActivityRowProps {
    * with the agent named in the chip. Off, the agent is its own actor.
    */
   groupAgents?: boolean;
+}
+
+/** `IN_PROGRESS` → "In progress". */
+export function statusLabel(status: string): string {
+  // Short all-caps statuses are initialisms ("QA") and stay as they are.
+  if (status.length <= 3) return status;
+  const words = status.replace(/_/g, ' ').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /**
@@ -471,6 +487,10 @@ export function ActivityRow({
     slug && event.drawerParam
       ? `/w/${slug}/goals?tab=okrs&drawer=${encodeURIComponent(event.drawerParam)}`
       : null;
+  // Tickets, actions, pages and projects open their own page.
+  const entityHref =
+    drawerHref ?? (slug && event.entityPath ? `/w/${slug}${event.entityPath}` : null);
+  const statusChange = event.statusChange ?? null;
 
   const avatar = who?.image ? (
     // eslint-disable-next-line @next/next/no-img-element
@@ -510,9 +530,24 @@ export function ActivityRow({
           actorIsAgent={showAgentChip}
           agentLabel={agentLabel}
           actorHref={actorHref}
-          entityHref={drawerHref}
+          entityHref={entityHref}
           entityIsInternal
         />
+        {statusChange ? (
+          <span className="wsa-feed__status" data-testid="status-change">
+            {statusChange.from ? (
+              <>
+                <span>{statusLabel(statusChange.from)}</span>
+                <span aria-hidden="true">→</span>
+                <span className="sr-only">to</span>
+              </>
+            ) : null}
+            <b>{statusLabel(statusChange.to)}</b>
+          </span>
+        ) : null}
+        {event.snippet ? (
+          <span className="wsa-feed__summary">{event.snippet}</span>
+        ) : null}
         {event.agentRun?.summary ? (
           <span className="wsa-feed__summary" data-testid="agent-run-summary">
             {event.agentRun.summary}
