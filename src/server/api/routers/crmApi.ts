@@ -5,7 +5,12 @@ import { apiKeyMiddleware } from "~/server/api/middleware/apiKeyAuth";
 import { encryptString, decryptBufferSafe } from "~/server/utils/encryption";
 import { Prisma } from "@prisma/client";
 import type { CrmContact, PrismaClient } from "@prisma/client";
-import { getProjectAccess, hasProjectAccess } from "~/server/services/access";
+import {
+  assertWorkspaceWriteRole,
+  canEditProject,
+  getProjectAccess,
+  hasProjectAccess,
+} from "~/server/services/access";
 import { emailHashFor } from "~/server/services/crm/createCrmContact";
 import { RETIRED_PIPELINE_STATUSES } from "~/server/services/crm/pipelineDefaults";
 import {
@@ -75,6 +80,42 @@ async function verifyWorkspaceAccess(
     throw new TRPCError({
       code: "FORBIDDEN",
       message: "You do not have access to this workspace",
+    });
+  }
+}
+
+/**
+ * The write-side check for this router: the caller must hold a role that can
+ * change workspace content (`owner`, `admin` or `member`). A bare membership
+ * check (`verifyWorkspaceAccess`) also admits `viewer` and `guest`, which let
+ * read-only members write contacts, organizations, pipelines and deals through
+ * the SDK, CLI and MCP, while the app's own routers (`crmContact`,
+ * `crmOrganization`, `pipeline`) refuse them. Same argument order as
+ * `verifyWorkspaceAccess` so the two read alike at call sites.
+ */
+async function verifyWorkspaceWriteAccess(
+  db: PrismaClient,
+  workspaceId: string,
+  userId: string,
+) {
+  await assertWorkspaceWriteRole(db, userId, workspaceId);
+}
+
+/**
+ * Deals live on a pipeline (a `Project` of type pipeline), which can be
+ * restricted to its members. Writing a deal needs edit access to that
+ * pipeline, the same rule the app's `pipeline` router applies (`ensureDealAccess`).
+ */
+async function ensurePipelineEditAccess(
+  db: PrismaClient,
+  userId: string,
+  pipelineId: string,
+) {
+  const access = await getProjectAccess(db, userId, pipelineId);
+  if (!canEditProject(access)) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "You do not have edit access to this pipeline",
     });
   }
 }
@@ -326,7 +367,7 @@ export const crmApiRouter = createTRPCRouter({
     .input(contactCreateInput)
     .mutation(async ({ ctx, input }) => {
       const { workspaceId, organizationName, ...contactData } = input;
-      await verifyWorkspaceAccess(ctx.db, workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, workspaceId, ctx.userId);
 
       if (contactData.organizationId) {
         const org = await ctx.db.crmOrganization.findUnique({
@@ -436,7 +477,7 @@ export const crmApiRouter = createTRPCRouter({
       if (!existing) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Contact not found" });
       }
-      await verifyWorkspaceAccess(ctx.db, existing.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, existing.workspaceId, ctx.userId);
 
       const dbUpdate: Record<string, unknown> = {};
 
@@ -501,7 +542,7 @@ export const crmApiRouter = createTRPCRouter({
       if (!contact) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Contact not found" });
       }
-      await verifyWorkspaceAccess(ctx.db, contact.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, contact.workspaceId, ctx.userId);
 
       await ctx.db.crmContact.delete({ where: { id: input.id } });
       return { success: true };
@@ -528,7 +569,7 @@ export const crmApiRouter = createTRPCRouter({
       if (!contact) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Contact not found" });
       }
-      await verifyWorkspaceAccess(ctx.db, contact.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, contact.workspaceId, ctx.userId);
 
       const interaction = await ctx.db.crmContactInteraction.create({
         data: {
@@ -572,7 +613,7 @@ export const crmApiRouter = createTRPCRouter({
       if (!contact) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Contact not found" });
       }
-      await verifyWorkspaceAccess(ctx.db, contact.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, contact.workspaceId, ctx.userId);
 
       return enqueueContactEnrichment(
         ctx.db,
@@ -654,7 +695,7 @@ export const crmApiRouter = createTRPCRouter({
     .input(organizationCreateInput)
     .mutation(async ({ ctx, input }) => {
       const { workspaceId, ...organizationData } = input;
-      await verifyWorkspaceAccess(ctx.db, workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, workspaceId, ctx.userId);
 
       const organization = await ctx.db.crmOrganization.create({
         data: {
@@ -701,7 +742,7 @@ export const crmApiRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await verifyWorkspaceAccess(ctx.db, input.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, input.workspaceId, ctx.userId);
       return createPipelineProject(ctx.db, {
         workspaceId: input.workspaceId,
         name: input.name,
@@ -828,7 +869,7 @@ export const crmApiRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      await verifyWorkspaceAccess(ctx.db, input.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, input.workspaceId, ctx.userId);
       const pipeline = await getPipelineForWorkspace(
         ctx.db,
         input.workspaceId,
@@ -837,6 +878,7 @@ export const crmApiRouter = createTRPCRouter({
       );
       // The stage must be on the pipeline the deal is created in, otherwise
       // the deal would be listed on one board but placed in another's column.
+      await ensurePipelineEditAccess(ctx.db, ctx.userId, pipeline.id);
       await requireStageOnPipeline(ctx.db, input.stageId, pipeline.id);
 
       // Position at end of stage
@@ -904,12 +946,13 @@ export const crmApiRouter = createTRPCRouter({
 
       const oldDeal = await ctx.db.deal.findUnique({
         where: { id },
-        select: { value: true, workspaceId: true },
+        select: { value: true, workspaceId: true, projectId: true },
       });
       if (!oldDeal) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
       }
-      await verifyWorkspaceAccess(ctx.db, oldDeal.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, oldDeal.workspaceId, ctx.userId);
+      await ensurePipelineEditAccess(ctx.db, ctx.userId, oldDeal.projectId);
 
       const deal = await ctx.db.deal.update({
         where: { id },
@@ -957,7 +1000,8 @@ export const crmApiRouter = createTRPCRouter({
       if (!oldDeal) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
       }
-      await verifyWorkspaceAccess(ctx.db, oldDeal.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, oldDeal.workspaceId, ctx.userId);
+      await ensurePipelineEditAccess(ctx.db, ctx.userId, oldDeal.projectId);
 
       // A target pipeline must be in the deal's workspace and visible to the
       // caller (getPipelineForWorkspace checks both).
@@ -973,6 +1017,10 @@ export const crmApiRouter = createTRPCRouter({
             ).id
           : oldDeal.projectId;
       const isPipelineChange = targetPipelineId !== oldDeal.projectId;
+      // Moving onto another board writes to it too.
+      if (isPipelineChange) {
+        await ensurePipelineEditAccess(ctx.db, ctx.userId, targetPipelineId);
+      }
 
       const newStage = await requireStageOnPipeline(
         ctx.db,
@@ -1025,12 +1073,13 @@ export const crmApiRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const deal = await ctx.db.deal.findUnique({
         where: { id: input.id },
-        select: { workspaceId: true },
+        select: { workspaceId: true, projectId: true },
       });
       if (!deal) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Deal not found" });
       }
-      await verifyWorkspaceAccess(ctx.db, deal.workspaceId, ctx.userId);
+      await verifyWorkspaceWriteAccess(ctx.db, deal.workspaceId, ctx.userId);
+      await ensurePipelineEditAccess(ctx.db, ctx.userId, deal.projectId);
 
       await ctx.db.deal.delete({ where: { id: input.id } });
       return { success: true };
