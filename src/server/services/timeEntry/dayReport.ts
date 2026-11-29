@@ -131,6 +131,8 @@ export function computeDayReport(
   dayStart: Date,
   dayEnd: Date,
   now: Date = new Date(),
+  /** Entries before the day, only to judge a Timer that began before it (never counted). */
+  context: Array<{ id: string; actionId: string; source: string; startedAt: Date; endedAt: Date | null }> = [],
 ): DayReport {
   const productName = new Map(products.map((p) => [p.id, p.name]));
   const forgotten = flagForgottenTimers(rows);
@@ -139,7 +141,7 @@ export function computeDayReport(
   // person's first entry on another Action (decision 2026-11-29): the entry is
   // untouched, but the day's totals stop double-counting the worklog time it
   // no longer beats (see judgeForgottenTimer).
-  const spans = rows.map((r) => ({
+  const spans = [...rows, ...context].map((r) => ({
     id: r.id,
     actionId: r.actionId,
     source: r.source,
@@ -147,8 +149,9 @@ export function computeDayReport(
     endMs: r.endedAt?.getTime() ?? now.getTime(),
   }));
   const countUntil = new Map<string, number>();
+  const rowIds = new Set(rows.map((r) => r.id));
   for (const span of spans) {
-    if (!MANUAL_SOURCES.has(span.source)) continue;
+    if (!rowIds.has(span.id) || !MANUAL_SOURCES.has(span.source)) continue;
     const verdict = judgeForgottenTimer(span, spans);
     if (!verdict.forgotten) continue;
     forgotten.add(span.id);
@@ -163,7 +166,13 @@ export function computeDayReport(
       cutoff !== undefined && (row.endedAt === null || cutoff < row.endedAt.getTime())
         ? { startedAt: row.startedAt, endedAt: new Date(cutoff) }
         : row;
-    const window = clampToWindow(counted, dayStart, dayEnd, now);
+    let window = clampToWindow(counted, dayStart, dayEnd, now);
+    if (!window && counted !== row) {
+      // A forgotten Timer cut off before today still shows on the day, at 0
+      // minutes and flagged, so the person can find it and fix it.
+      const original = clampToWindow(row, dayStart, dayEnd, now);
+      if (original) window = { startMin: original.startMin, endMin: original.startMin };
+    }
     if (!window) continue;
     windows.set(row.id, window);
     const productId = row.action.ticket?.productId ?? row.action.project?.productId ?? null;

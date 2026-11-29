@@ -170,6 +170,33 @@ describe("computeDayReport", () => {
     expect(report.attentionMinutes).toBe(60);
   });
 
+  it("an overnight Timer whose first switch was the evening before counts 0 today but stays flagged", () => {
+    const yesterday = (h: number, m: number) => new Date(Date.UTC(2026, 8, 10, h, m));
+    const report = computeDayReport(
+      [
+        entry("timer", yesterday(17, 0), t(8, 40), { id: "N" }, { source: "plugin", status: "CONFIRMED" }),
+        entry("morning", t(9, 0), t(10, 0), { id: "C" }),
+      ],
+      products,
+      dayStart,
+      dayEnd,
+      new Date(Date.UTC(2026, 8, 12)),
+      [
+        {
+          id: "evening",
+          actionId: "X",
+          source: "claude-desktop",
+          startedAt: yesterday(17, 30),
+          endedAt: yesterday(18, 15),
+        },
+      ],
+    );
+    const timer = report.entries.find((e) => e.id === "timer")!;
+    expect(timer.minutes).toBe(0);
+    expect(timer.flags).toEqual(["forgotten-timer"]);
+    expect(report.attentionMinutes).toBe(60); // only the morning session
+  });
+
   it("an empty day is all zeros", () => {
     const report = computeDayReport([], products, dayStart, dayEnd);
     expect(report).toMatchObject({
