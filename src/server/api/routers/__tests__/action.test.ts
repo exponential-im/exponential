@@ -3196,7 +3196,7 @@ describe("action router (mocked)", () => {
       });
       // Project-name matching is scoped to the same workspace.
       expect(dbMock.project.findMany.mock.calls[0]?.[0]).toMatchObject({
-        where: { workspaceId: "w1" },
+        where: { AND: [{ OR: [{ workspaceId: "w1" }] }] },
       });
     });
 

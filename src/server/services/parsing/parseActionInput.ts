@@ -4,6 +4,7 @@ import { parseDictation } from "./DictationParser";
 import type { ProjectForMatching } from "./types";
 import { buildProjectAccessWhere } from "~/server/services/access";
 import { loadWorkspaceFallbacks } from "~/server/services/actions/resolveActionWorkspace";
+import { findPersonalWorkspaceId } from "~/server/services/assistant/personalWorkspace";
 
 export interface ParseActionInputResult {
   name: string;
@@ -79,20 +80,32 @@ export async function parseActionInput(
     const fallbacks = await loadWorkspaceFallbacks(db, userId, { includeDefault: true });
     workspaceId = fallbacks.writableDefaultWorkspaceId ?? fallbacks.personalWorkspaceId;
   }
-  const userProjects: ProjectForMatching[] =
-    explicitProjectId || !workspaceId
-      ? []
-      : await db.project.findMany({
-          where: {
-            ...buildProjectAccessWhere(userId),
-            status: { not: "COMPLETED" },
-            workspaceId,
-          },
-          select: {
-            id: true,
-            name: true,
-          },
-        });
+  // Personal projects (no workspace of their own) belong with the user's
+  // Personal workspace: they are candidates when matching runs there, or when
+  // the user has no workspace at all. Never alongside a team workspace.
+  const includePersonalProjects =
+    !explicitProjectId &&
+    (!workspaceId || workspaceId === (await findPersonalWorkspaceId(db, userId)));
+  const userProjects: ProjectForMatching[] = explicitProjectId
+    ? []
+    : await db.project.findMany({
+        where: {
+          ...buildProjectAccessWhere(userId),
+          status: { not: "COMPLETED" },
+          AND: [
+            {
+              OR: [
+                ...(workspaceId ? [{ workspaceId }] : []),
+                ...(includePersonalProjects ? [{ workspaceId: null, createdById: userId }] : []),
+              ],
+            },
+          ],
+        },
+        select: {
+          id: true,
+          name: true,
+        },
+      });
 
   // Parse the input
   const parsed = parseDictation(input, userProjects);

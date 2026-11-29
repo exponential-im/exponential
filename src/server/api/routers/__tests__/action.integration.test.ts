@@ -183,6 +183,36 @@ describe("action router", () => {
       expect(stored.workspaceId).toBe(named.id);
     });
 
+    it("matches the user's own personal project when filing into their Personal workspace", async () => {
+      const user = await createUser(db);
+      const personal = await db.workspace.create({
+        data: {
+          name: "Personal",
+          slug: `personal-${user.id}`,
+          type: "personal",
+          ownerId: user.id,
+          members: { create: { userId: user.id, role: "owner" } },
+        },
+      });
+      const team = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-personal-team" });
+      const kitchen = await createProject(db, { createdById: user.id, workspaceId: null, name: "Kitchen" });
+
+      const { action } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+      });
+      const stored = await db.action.findUniqueOrThrow({ where: { id: action.id } });
+      expect(stored.projectId).toBe(kitchen.id);
+      expect(stored.workspaceId).toBe(personal.id);
+
+      // Filing into a team workspace never reaches the personal project.
+      const { action: teamAction } = await createTestCaller(user.id).action.quickCreate({
+        name: "buy hinges for kitchen project",
+        workspaceId: team.id,
+      });
+      const teamStored = await db.action.findUniqueOrThrow({ where: { id: teamAction.id } });
+      expect(teamStored.projectId).toBeNull();
+    });
+
     it("a passed projectId skips matching", async () => {
       const user = await createUser(db);
       const ws = await createWorkspace(db, { ownerId: user.id, slug: "qc-match-explicit" });
