@@ -399,7 +399,13 @@ export function readTotals(
   const out: Record<string, number | null> = {};
   totals.forEach(({ propertyId }, index) => {
     const raw = row?.[`t${index}`];
-    const value = raw === null || raw === undefined ? null : Number(String(raw));
+    // Postgres numeric arrives as a Prisma Decimal (or a string from a mock); both print as the number.
+    const value =
+      raw === null || raw === undefined
+        ? null
+        : typeof raw === "number"
+          ? raw
+          : Number(typeof raw === "string" ? raw : (raw as { toString(): string }).toString());
     out[propertyId] = value === null || !Number.isFinite(value) ? null : Math.round(value * 1e10) / 1e10;
   });
   return out;
