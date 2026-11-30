@@ -19,6 +19,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { encryptString } from "../../src/server/utils/encryption";
 import { createAssistantPrincipal } from "../../src/server/services/assistant/principal";
 import { memberGrant } from "../../src/server/services/externalAgentAccess";
+import { newView } from "../../src/lib/databases/schema";
 
 export const FIXTURE = {
   userEmail: "dev-fixture@exponential.test",
@@ -1310,7 +1311,7 @@ export async function seedDevFixture(db: PrismaClient): Promise<SeededFixture> {
       workspaceId: workspace.id,
       name: "Phantom fixture table",
       properties: [phantomTitleProperty],
-      view: { filters: [], hiddenPropertyIds: [], propertyOrder: [phantomTitleProperty.id] },
+      views: [newView("Table", [phantomTitleProperty.id])] as unknown as Prisma.InputJsonValue,
       titlePropertyId: phantomTitleProperty.id,
       createdById: user.id,
     },
