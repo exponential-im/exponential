@@ -64,6 +64,24 @@ test("/database inserts a block; cells persist; the row is a page", async ({ pag
   await editorPopover.getByRole("button", { name: "Add", exact: true }).click();
   await expect(block.getByRole("columnheader", { name: /Status/ })).toBeVisible();
 
+  // Rename and remove a property: the writes return only the property
+  // (D-0104), and the block re-reads its schema after each.
+  await block.getByRole("button", { name: "Add a property" }).click();
+  const addPopover = page.getByRole("dialog", { name: "Add a property" });
+  await addPopover.getByLabel("Name").first().fill("Notes");
+  await addPopover.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(block.getByRole("columnheader", { name: /Notes/ })).toBeVisible();
+  await block.getByRole("button", { name: "Edit property Notes" }).click();
+  const notesPopover = page.getByRole("dialog").filter({ has: page.getByRole("button", { name: "Save" }) });
+  await notesPopover.getByLabel("Name").first().fill("Remarks");
+  await notesPopover.getByRole("button", { name: "Save" }).click();
+  await expect(block.getByRole("columnheader", { name: /Remarks/ })).toBeVisible();
+  await expect(block.getByRole("columnheader", { name: /Notes/ })).toHaveCount(0);
+  await block.getByRole("button", { name: "Edit property Remarks" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove" }).click();
+  await expect(block.getByRole("columnheader", { name: /Remarks/ })).toHaveCount(0);
+  await expect(block.getByRole("columnheader", { name: /Status/ })).toBeVisible();
+
   // Add a row and type its title.
   await block.getByRole("button", { name: "New page" }).click();
   const titleInput = block.getByRole("textbox", { name: "Name" });
