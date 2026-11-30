@@ -15,9 +15,11 @@ import {
 } from "~/server/services/deliveryFlow";
 import {
   computeLabelBreakdown,
+  computeLabelTrend,
   WORKED_TICKET_STATUSES,
   type BreakdownTicket,
   type LabelBreakdownResult,
+  type LabelTrendPoint,
 } from "~/server/services/labelBreakdown";
 import { ticketDisplayId, ticketUrlId } from "~/lib/fun-ids";
 import { PILLAR_CATEGORY } from "~/types/tag";
@@ -259,6 +261,9 @@ const KANBAN_STATUSES: ActionStatus[] = [
  * {@link SprintAnalyticsService.getWorkspaceCycles} so the Metrics page's
  * default cycle and the server's no-`cycleId` fallback are the same cycle.
  */
+/** Cycles shown in the line view of "Where the work goes". */
+const LABEL_TREND_CYCLES = 12;
+
 const RECENT_CYCLE_ORDER = [
   { startDate: { sort: "desc", nulls: "last" } },
   { createdAt: "desc" },
@@ -1464,7 +1469,48 @@ export class SprintAnalyticsService {
     const ticketScope: Prisma.TicketWhereInput = cycleId
       ? { cycleId, product: { workspaceId } }
       : { product: { workspaceId } };
+    const { tickets, timeEntries } = await this.loadBreakdownInputs(ticketScope, memberIds);
+    return computeLabelBreakdown(tickets, timeEntries);
+  }
 
+  /**
+   * "Where the work goes" per cycle, oldest first, for the line view: the
+   * last {@link LABEL_TREND_CYCLES} cycles that have started.
+   */
+  async getLabelTrend(
+    workspaceId: string,
+    opts?: MetricsMemberFilter,
+  ): Promise<LabelTrendPoint[]> {
+    const memberIds = filterMemberIds(opts);
+    const now = new Date();
+    const recent = await this.prisma.list.findMany({
+      where: {
+        workspaceId,
+        listType: "SPRINT",
+        OR: [{ startDate: null }, { startDate: { lte: now } }],
+      },
+      orderBy: RECENT_CYCLE_ORDER,
+      take: LABEL_TREND_CYCLES,
+      select: { id: true, name: true, startDate: true, endDate: true },
+    });
+    if (recent.length === 0) return [];
+    const cycles = [...recent].reverse();
+
+    const { tickets, timeEntries } = await this.loadBreakdownInputs(
+      { cycleId: { in: cycles.map((c) => c.id) }, product: { workspaceId } },
+      memberIds,
+    );
+    return computeLabelTrend(cycles, tickets, timeEntries);
+  }
+
+  /**
+   * Rows behind "Where the work goes": worked tickets in scope, confirmed time
+   * on any ticket in scope, and the tags of every ticket that time touches.
+   */
+  private async loadBreakdownInputs(
+    ticketScope: Prisma.TicketWhereInput,
+    memberIds: string[] | null,
+  ) {
     const tagFields = {
       select: {
         tag: { select: { id: true, name: true, color: true, category: true } },
@@ -1483,7 +1529,7 @@ export class SprintAnalyticsService {
           status: { in: [...WORKED_TICKET_STATUSES] },
           ...(memberIds ? { assigneeId: { in: memberIds } } : {}),
         },
-        select: { id: true, points: true, ...tagSelect },
+        select: { id: true, points: true, cycleId: true, ...tagSelect },
       }),
       this.prisma.timeEntry.findMany({
         where: {
@@ -1524,14 +1570,15 @@ export class SprintAnalyticsService {
       extraIds.length > 0
         ? await this.prisma.ticket.findMany({
             where: { id: { in: extraIds } },
-            select: { id: true, points: true, ...tagSelect },
+            select: { id: true, points: true, cycleId: true, ...tagSelect },
           })
         : [];
 
     const toBreakdown =
       (isCounted: boolean) =>
-      (t: (typeof counted)[number]): BreakdownTicket => ({
+      (t: (typeof counted)[number]): BreakdownTicket & { cycleId: string | null } => ({
         id: t.id,
+        cycleId: t.cycleId,
         points: t.points,
         counted: isCounted,
         tags: [
@@ -1542,10 +1589,10 @@ export class SprintAnalyticsService {
         ],
       });
 
-    return computeLabelBreakdown(
-      [...counted.map(toBreakdown(true)), ...extra.map(toBreakdown(false))],
+    return {
+      tickets: [...counted.map(toBreakdown(true)), ...extra.map(toBreakdown(false))],
       timeEntries,
-    );
+    };
   }
 
   /**

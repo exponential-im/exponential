@@ -4,8 +4,19 @@ import { useMemo, useState } from 'react';
 import { keepPreviousData } from '@tanstack/react-query';
 import { Group, SegmentedControl, Select, Stack, Text, UnstyledButton } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
-import { IconChartPie } from '@tabler/icons-react';
-import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts';
+import { IconChartLine, IconChartPie } from '@tabler/icons-react';
+import {
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { api, type RouterOutputs } from '~/trpc/react';
 import { Panel } from '~/app/_components/ui';
 import { getTagMantineColor } from '~/utils/tagColors';
@@ -14,6 +25,8 @@ import { formatMinutes } from './format';
 type Breakdown = RouterOutputs['sprintAnalytics']['getLabelBreakdown']['labels'];
 type Measure = 'tickets' | 'points' | 'minutes';
 type Dimension = 'labels' | 'pillars';
+type ChartKind = 'donut' | 'line';
+type Trend = RouterOutputs['sprintAnalytics']['getLabelTrend'];
 
 const ALL_TIME = 'all';
 /** Slices past this many fold into "Other" so the pie stays readable. */
@@ -63,14 +76,10 @@ function unitFor(measure: Measure, value: number): string {
   return value === 1 ? 'ticket' : 'tickets';
 }
 
-/** Breakdown rows → pie slices: distinct colours, top N, the rest as "Other". */
-function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
-  const rows = breakdown.slices.filter((s) => s[measure] > 0);
-  const tagged = rows.filter((s) => s.tagId != null).sort((a, b) => b[measure] - a[measure]);
-  const untagged = rows.find((s) => s.tagId == null);
-
+/** Distinct colours per series: a label's own colour unless already taken. */
+function colorPicker() {
   const used = new Set<string>();
-  const pickColor = (colorKey: string | null) => {
+  return (colorKey: string | null) => {
     const preferred = colorKey ? getTagMantineColor(colorKey) : null;
     const color =
       preferred && preferred !== 'gray' && !used.has(preferred)
@@ -79,6 +88,14 @@ function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
     used.add(color);
     return mantineVar(color);
   };
+}
+
+/** Breakdown rows → pie slices: distinct colours, top N, the rest as "Other". */
+function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
+  const rows = breakdown.slices.filter((s) => s[measure] > 0);
+  const tagged = rows.filter((s) => s.tagId != null).sort((a, b) => b[measure] - a[measure]);
+  const untagged = rows.find((s) => s.tagId == null);
+  const pickColor = colorPicker();
 
   const shown = tagged.slice(0, MAX_SLICES);
   const rest = tagged.slice(MAX_SLICES);
@@ -113,6 +130,65 @@ function toSlices(breakdown: Breakdown, measure: Measure): Slice[] {
   return slices;
 }
 
+interface Series {
+  key: string;
+  name: string;
+  color: string;
+}
+
+/**
+ * Per-cycle breakdowns → one line per label: the top N labels across all the
+ * cycles shown, the rest folded into "Other", then the untagged line.
+ */
+function toTrend(
+  trend: Trend,
+  dimension: Dimension,
+  measure: Measure,
+): { series: Series[]; rows: Record<string, number | string>[] } {
+  const totals = new Map<string, { name: string; color: string | null; value: number }>();
+  let untaggedName: string | null = null;
+  for (const point of trend) {
+    for (const s of point[dimension].slices) {
+      if (s[measure] <= 0) continue;
+      if (s.tagId == null) {
+        untaggedName = s.name;
+        continue;
+      }
+      const t = totals.get(s.tagId) ?? { name: s.name, color: s.color, value: 0 };
+      t.value += s[measure];
+      totals.set(s.tagId, t);
+    }
+  }
+
+  const ranked = [...totals.entries()].sort((a, b) => b[1].value - a[1].value);
+  const shown = ranked.slice(0, MAX_SLICES);
+  const shownIds = new Set(shown.map(([id]) => id));
+  const pickColor = colorPicker();
+  const series: Series[] = shown.map(([id, t]) => ({
+    key: id,
+    name: t.name,
+    color: pickColor(t.color),
+  }));
+  const restCount = ranked.length - shown.length;
+  if (restCount > 0) {
+    series.push({ key: 'other', name: `Other (${restCount})`, color: OTHER_COLOR });
+  }
+  if (untaggedName) series.push({ key: 'none', name: untaggedName, color: UNTAGGED_COLOR });
+
+  const round = (v: number) => (measure === 'minutes' ? Math.round(v) : Math.round(v * 10) / 10);
+  const rows = trend.map((point) => {
+    const row: Record<string, number | string> = { name: point.cycleName };
+    for (const s of series) row[s.key] = 0;
+    for (const s of point[dimension].slices) {
+      const key = s.tagId == null ? 'none' : shownIds.has(s.tagId) ? s.tagId : 'other';
+      if (key in row) row[key] = Number(row[key]) + s[measure];
+    }
+    for (const s of series) row[s.key] = round(Number(row[s.key]));
+    return row;
+  });
+  return { series, rows };
+}
+
 /**
  * "Where the work goes" — a donut of tickets, points or logged time by label
  * (or Pillar), scoped to one cycle or all time. Multi-label tickets are split
@@ -135,6 +211,10 @@ export function LabelBreakdownSection({
     key: 'metrics:label-breakdown-dimension',
     defaultValue: 'labels',
   });
+  const [chart, setChart] = useLocalStorage<ChartKind>({
+    key: 'metrics:label-breakdown-chart',
+    defaultValue: 'donut',
+  });
   const [scope, setScope] = useState<string>(ALL_TIME);
   const [hovered, setHovered] = useState<string | null>(null);
 
@@ -147,7 +227,18 @@ export function LabelBreakdownSection({
       cycleId,
       memberIds: memberIds.length > 0 ? memberIds : undefined,
     },
-    { placeholderData: keepPreviousData },
+    { placeholderData: keepPreviousData, enabled: chart === 'donut' },
+  );
+  const { data: trendData, isLoading: trendLoading } = api.sprintAnalytics.getLabelTrend.useQuery(
+    {
+      workspaceId,
+      memberIds: memberIds.length > 0 ? memberIds : undefined,
+    },
+    { placeholderData: keepPreviousData, enabled: chart === 'line' },
+  );
+  const trend = useMemo(
+    () => (trendData ? toTrend(trendData, dimension, measure) : null),
+    [trendData, dimension, measure],
   );
 
   const breakdown = data?.[dimension];
@@ -168,6 +259,7 @@ export function LabelBreakdownSection({
           <Text size="sm" className="text-text-secondary">
             Started and finished tickets, and the time logged on them, by{' '}
             {dimension === 'labels' ? 'label' : 'Pillar'}
+            {chart === 'line' ? ', cycle by cycle' : ''}
           </Text>
         </div>
         <Group gap="xs" wrap="wrap">
@@ -188,6 +280,23 @@ export function LabelBreakdownSection({
             onChange={(v) => setMeasure(v as Measure)}
             data={MEASURES}
           />
+          <SegmentedControl
+            size="xs"
+            aria-label="Chart type"
+            value={chart}
+            onChange={(v) => setChart(v as ChartKind)}
+            data={[
+              {
+                value: 'donut',
+                label: <IconChartPie size={14} aria-label="Donut" className="block" />,
+              },
+              {
+                value: 'line',
+                label: <IconChartLine size={14} aria-label="Line" className="block" />,
+              },
+            ]}
+          />
+          {chart === 'donut' && (
           <Select
             aria-label="Label breakdown scope"
             data={[{ value: ALL_TIME, label: 'All time' }, ...cycleOptions]}
@@ -198,11 +307,92 @@ export function LabelBreakdownSection({
             w={200}
             size="xs"
           />
+          )}
         </Group>
       </Group>
 
       <Panel>
-        {isLoading && !data ? (
+        {chart === 'line' ? (
+          trendLoading && !trendData ? (
+            <div className="h-64 animate-pulse rounded-md bg-surface-hover" />
+          ) : !trend || trend.series.length === 0 ? (
+            <Group gap="xs" className="py-6">
+              <IconChartLine size={16} className="text-text-muted" />
+              <Text size="sm" className="text-text-muted">
+                No cycle has {measure === 'minutes' ? 'confirmed time on tickets' : 'started tickets'}{' '}
+                yet.
+              </Text>
+            </Group>
+          ) : (
+            <Stack gap="sm">
+              <ResponsiveContainer width="100%" height={300}>
+                <LineChart data={trend.rows} margin={{ top: 8, right: 8, bottom: 8, left: -8 }}>
+                  <CartesianGrid strokeDasharray="2 2" stroke="var(--color-border-secondary)" />
+                  <XAxis
+                    dataKey="name"
+                    stroke="var(--color-text-muted)"
+                    fontSize={11}
+                    interval="preserveStartEnd"
+                    minTickGap={8}
+                  />
+                  <YAxis
+                    stroke="var(--color-text-muted)"
+                    fontSize={11}
+                    allowDecimals={measure !== 'tickets'}
+                    tickFormatter={(v: number) =>
+                      measure === 'minutes' ? formatMinutes(v) : String(v)
+                    }
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      background: 'var(--color-surface-primary)',
+                      border: '1px solid var(--color-border-primary)',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: 12,
+                    }}
+                    labelStyle={{ color: 'var(--color-text-primary)', fontWeight: 600 }}
+                    itemSorter={(item) => -Number(item.value ?? 0)}
+                    formatter={(v: number) => formatValue(measure, v)}
+                  />
+                  {trend.series.map((s) => (
+                    <Line
+                      key={s.key}
+                      type="monotone"
+                      dataKey={s.key}
+                      name={s.name}
+                      stroke={s.color}
+                      strokeWidth={hovered === s.key ? 3 : 2}
+                      strokeOpacity={hovered && hovered !== s.key ? 0.25 : 1}
+                      dot={{ r: 3 }}
+                      activeDot={{ r: 5 }}
+                      isAnimationActive={false}
+                    />
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+              <Group gap="xs" wrap="wrap">
+                {trend.series.map((s) => (
+                  <UnstyledButton
+                    key={s.key}
+                    onMouseEnter={() => setHovered(s.key)}
+                    onMouseLeave={() => setHovered(null)}
+                    onFocus={() => setHovered(s.key)}
+                    onBlur={() => setHovered(null)}
+                    className={`flex items-center gap-2 rounded-md px-2 py-1 text-xs text-text-primary transition-colors ${
+                      hovered === s.key ? 'bg-surface-hover' : ''
+                    }`}
+                  >
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: s.color }}
+                    />
+                    {s.name}
+                  </UnstyledButton>
+                ))}
+              </Group>
+            </Stack>
+          )
+        ) : isLoading && !data ? (
           <div className="h-64 animate-pulse rounded-md bg-surface-hover" />
         ) : slices.length === 0 ? (
           <Group gap="xs" className="py-6">
