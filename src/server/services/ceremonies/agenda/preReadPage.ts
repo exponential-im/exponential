@@ -21,6 +21,7 @@ import { syncPageLinks } from "~/server/services/pages/page-links";
 import { recordPageActivity } from "~/server/services/pages/pageActivity";
 import { getEmbeddingTriggerService } from "~/server/services/embedding/EmbeddingTriggerService";
 import { formatNotesPageTitle, resolveNotesPageProjectId } from "../notesPage";
+import { withAgendaTransaction } from "./items";
 import { readAgendaSnapshot, type AgendaItem, type AgendaSnapshot } from "./types";
 
 export const PRE_READ_HEADINGS = {
@@ -269,9 +270,12 @@ export async function createPreReadPage(
   const body = renderPreReadMarkdown(groups, prose);
   const bodyDoc = markdownToDocServer(body);
 
-  const result = await db.$transaction(async (tx) => {
-    // Serialise concurrent clicks on this occurrence: the second caller waits
-    // here, then sees the first one's link and returns that page.
+  // The serializable transaction every agenda writer uses (`generateAgenda`,
+  // item edits, circulation): a regeneration that read the agenda before this
+  // commits fails to serialise and retries against the snapshot with the link,
+  // instead of overwriting it. The row lock makes a second click wait here,
+  // then see the first click's link and return that page.
+  const result = await withAgendaTransaction(db, async (tx) => {
     await tx.$queryRaw`SELECT 1 FROM "CeremonyOccurrence" WHERE "id" = ${occurrenceId} FOR UPDATE`;
     const fresh = await tx.ceremonyOccurrence.findUnique({ where: { id: occurrenceId }, select: { agenda: true } });
     const current = readAgendaSnapshot(fresh?.agenda) ?? agenda;
