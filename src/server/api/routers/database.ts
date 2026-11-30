@@ -72,7 +72,14 @@ import {
 } from "~/lib/databases/csv";
 import { resolveOptionNames, resolvePersonEmails } from "~/server/services/databases/csv";
 import type { PropertyValue } from "~/lib/databases/properties";
-import { FormulaError, findFormulaCycle, formulaText, parseFormula, withFormulaValues } from "~/lib/databases/formula";
+import {
+  FormulaError,
+  findFormulaCycle,
+  formulaReferences,
+  formulaText,
+  parseFormula,
+  withFormulaValues,
+} from "~/lib/databases/formula";
 
 /**
  * Databases (ADR-0078): the typed write path for a Database and its Rows.
@@ -243,6 +250,22 @@ function parseFormulaOrThrow(text: string, properties: readonly PropertyDef[], d
       throw new TRPCError({ code: "BAD_REQUEST", message: `Formula "${def.name}": ${error.message}`, cause: error });
     }
     throw error;
+  }
+}
+
+/**
+ * Refuse a change to `def` while a formula reads it, naming the formula: its
+ * value would go empty on every row without anyone deciding that.
+ */
+function assertNotReadByFormula(properties: readonly PropertyDef[], def: PropertyDef, change: string): void {
+  const reader = properties.find(
+    (p) => p.id !== def.id && p.formula && formulaReferences(p.formula.expression).includes(def.id),
+  );
+  if (reader) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `The formula "${reader.name}" reads "${def.name}"; change the formula before you ${change}`,
+    });
   }
 }
 
@@ -1238,6 +1261,8 @@ export const databaseRouter = createTRPCRouter({
         type: addableTypeInput.optional(),
         /** The full option list; an option left out is removed (rows keep the old id). */
         options: optionInput.array().optional(),
+        /** A formula property's new formula, e.g. `prop("Price") * prop("Qty")`. */
+        formula: formulaInput.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -1247,12 +1272,17 @@ export const databaseRouter = createTRPCRouter({
       const current = requireProperty(properties, input.propertyId);
 
       if (input.type !== undefined && input.type !== current.type) {
-        if (current.type === "title" || current.type === "relation") {
+        if (current.type === "title" || current.type === "relation" || current.type === "formula") {
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: `The ${current.type} property "${current.name}" keeps its type`,
           });
         }
+        // A formula reads numbers: a number it reads stays one.
+        if (current.type === "number") assertNotReadByFormula(properties, current, "change its type");
+      }
+      if (input.formula !== undefined && current.type !== "formula") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "A formula applies to formula properties only" });
       }
       const nextType = input.type ?? current.type;
       if (input.options && !hasOptions(nextType)) {
@@ -1281,12 +1311,14 @@ export const databaseRouter = createTRPCRouter({
       } else {
         delete next.options;
       }
+      if (input.formula !== undefined) {
+        next.formula = { expression: parseFormulaOrThrow(input.formula, properties, next) };
+      }
 
-      await writeDefinition(ctx.db, database.id, {
-        properties: properties.map((p) => (p.id === current.id ? next : p)),
-      });
+      const written = properties.map((p) => (p.id === current.id ? next : p));
+      await writeDefinition(ctx.db, database.id, { properties: written });
       reindex(ctx.db, database.pageId);
-      return { property: next };
+      return { property: presentProperty(next, written) };
     }),
 
   /**
@@ -1311,6 +1343,7 @@ export const databaseRouter = createTRPCRouter({
           message: "The title property cannot be removed",
         });
       }
+      assertNotReadByFormula(properties, def, "remove it");
       if (def.type !== "relation") {
         await writeDefinition(ctx.db, database.id, withoutProperty(properties, views, def.id));
         reindex(ctx.db, database.pageId);

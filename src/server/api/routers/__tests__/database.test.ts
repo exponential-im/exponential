@@ -1869,3 +1869,107 @@ describe("a workspace viewer cannot write a database", () => {
     await expect(viewer().database.get({ id: DB_ID })).resolves.toMatchObject({ id: DB_ID });
   });
 });
+
+describe("formula properties (ADR-0089 §4, V9)", () => {
+  const db = getDbMock();
+  const PRICE = "pprice000001";
+  const QTY = "pqty00000001";
+  const TOTAL = "ptotal000001";
+  const withFormula = () =>
+    databaseRow({
+      properties: [
+        { id: TITLE_ID, name: "Name", type: "title" },
+        { id: PRICE, name: "Price", type: "number" },
+        { id: QTY, name: "Qty", type: "number" },
+        {
+          id: TOTAL,
+          name: "Total",
+          type: "formula",
+          formula: {
+            expression: { kind: "bin", op: "*", left: { kind: "prop", id: PRICE }, right: { kind: "prop", id: QTY } },
+          },
+        },
+      ],
+    });
+  const writtenProperties = () =>
+    (db.pageDatabase.update.mock.calls[0]![0].data as { properties: { id: string; name: string; formula?: { expression: unknown } }[] }).properties;
+  const failure = async (promise: Promise<unknown>) => {
+    try {
+      await promise;
+    } catch (error) {
+      return error as { code: string; message: string };
+    }
+    throw new Error("expected a failure");
+  };
+
+  beforeEach(() => {
+    mockReset(db);
+    install(db);
+    db.pageDatabase.findUnique.mockImplementation((() => Promise.resolve(withFormula())) as never);
+    db.pageDatabase.update.mockImplementation(((args: { data: Record<string, unknown> }) =>
+      Promise.resolve({ ...withFormula(), ...args.data })) as never);
+  });
+
+  it("addProperty stores the formula by id and returns its text; an unknown or non-number property is refused naming it", async () => {
+    const caller = createMockCaller({ userId: OWNER, db });
+    const { property } = await caller.database.addProperty({ id: DB_ID, name: "With tax", type: "formula", formula: 'prop("total") * 1.2' });
+    expect(property.formula).toEqual({
+      expression: { kind: "bin", op: "*", left: { kind: "prop", id: TOTAL }, right: { kind: "num", value: 1.2 } },
+      text: 'prop("Total") * 1.2',
+    });
+
+    const unknown = await failure(caller.database.addProperty({ id: DB_ID, name: "Bad", type: "formula", formula: 'prop("Cost") + 1' }));
+    expect(unknown).toMatchObject({ code: "BAD_REQUEST", message: 'Formula "Bad": No property "Cost" on this database' });
+    const text = await failure(caller.database.addProperty({ id: DB_ID, name: "Bad", type: "formula", formula: 'prop("Name") * 2' }));
+    expect(text.message).toContain('"Name" is a title property');
+    await expect(caller.database.addProperty({ id: DB_ID, name: "Bad", type: "formula" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.database.addProperty({ id: DB_ID, name: "Bad", type: "number", formula: "1" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("updateProperty changes a formula, refuses a cycle naming the property, and a formula keeps its type", async () => {
+    const caller = createMockCaller({ userId: OWNER, db });
+    const { property } = await caller.database.updateProperty({ id: DB_ID, propertyId: "Total", formula: 'prop("Price") + prop("Qty")' });
+    expect(property.formula?.text).toBe('prop("Price") + prop("Qty")');
+    expect(writtenProperties().find((p) => p.id === TOTAL)!.formula).toEqual({
+      expression: { kind: "bin", op: "+", left: { kind: "prop", id: PRICE }, right: { kind: "prop", id: QTY } },
+    });
+
+    const cycle = await failure(caller.database.updateProperty({ id: DB_ID, propertyId: "Total", formula: 'prop("Total") + 1' }));
+    expect(cycle).toMatchObject({ code: "BAD_REQUEST" });
+    expect(cycle.message).toContain("Total");
+    await expect(caller.database.updateProperty({ id: DB_ID, propertyId: "Total", type: "number" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.database.updateProperty({ id: DB_ID, propertyId: "Price", formula: "1" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("a property a formula reads cannot be removed or retyped, the refusal naming the formula", async () => {
+    const caller = createMockCaller({ userId: OWNER, db });
+    const removal = await failure(caller.database.removeProperty({ id: DB_ID, propertyId: "Price" }));
+    expect(removal).toMatchObject({ code: "BAD_REQUEST", message: 'The formula "Total" reads "Price"; change the formula before you remove it' });
+    const retype = await failure(caller.database.updateProperty({ id: DB_ID, propertyId: "Qty", type: "text" }));
+    expect(retype.message).toBe('The formula "Total" reads "Qty"; change the formula before you change its type');
+    expect(db.pageDatabase.update).not.toHaveBeenCalled();
+  });
+
+  it("renaming a property it reads shows the formula with the new name; the stored formula is untouched", async () => {
+    const caller = createMockCaller({ userId: OWNER, db });
+    await caller.database.updateProperty({ id: DB_ID, propertyId: "Price", name: "Unit price" });
+    const stored = writtenProperties();
+    expect(stored.find((p) => p.id === TOTAL)!.formula).toEqual(withFormula().properties[3]!.formula);
+    db.pageDatabase.findUnique.mockResolvedValue({ ...withFormula(), properties: stored } as never);
+    const database = await caller.database.get({ id: DB_ID });
+    expect(database.properties.find((p) => p.id === TOTAL)!.formula).toMatchObject({ text: 'prop("Unit price") * prop("Qty")' });
+  });
+
+  it("a formula's value cannot be written; rows read with it computed", async () => {
+    const caller = createMockCaller({ userId: OWNER, db });
+    const refused = await failure(caller.database.createRow({ id: DB_ID, values: { Total: 3 } }));
+    expect(refused).toMatchObject({ code: "BAD_REQUEST" });
+    expect(refused.message).toContain('Property "Total" is a formula');
+
+    db.$queryRaw.mockResolvedValue([
+      { id: "row-basin", title: "Basin", properties: { [PRICE]: 4, [QTY]: 2.5 }, databaseId: DB_ID, createdById: OWNER, createdAt: new Date(), updatedAt: new Date() },
+    ] as never);
+    const page = await caller.database.listRows({ id: DB_ID });
+    expect(page.rows[0]!.values[TOTAL]).toBe(10);
+  });
+});
