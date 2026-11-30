@@ -13,7 +13,14 @@ import {
   type RelationTargetKind,
 } from "~/lib/databases/schema";
 import { RELATION_TARGET_LABELS } from "~/lib/databases/relations";
-import { findFormulaCycle, FormulaError, formulaText, parseFormula } from "~/lib/databases/formula";
+import {
+  expandedFormulaSize,
+  findFormulaCycle,
+  FormulaError,
+  formulaText,
+  MAX_EXPANDED_FORMULA_SIZE,
+  parseFormula,
+} from "~/lib/databases/formula";
 import styles from "./DatabaseBlock.module.css";
 
 const TYPE_LABELS: Record<PropertyType, string> = {
@@ -81,7 +88,10 @@ export function formulaProblem(text: string, properties: readonly PropertyDef[],
   try {
     const expression = parseFormula(text, properties.filter((p) => p.id !== self?.id));
     const cycle = findFormulaCycle(properties, { id: self?.id ?? "__new__", name: self?.name ?? "this formula", expression });
-    return cycle ? `The formula would refer to itself through "${cycle}"` : null;
+    if (cycle) return `The formula would refer to itself through "${cycle}"`;
+    return expandedFormulaSize(expression, properties) > MAX_EXPANDED_FORMULA_SIZE
+      ? "The formula is too large once the formulas it reads are included"
+      : null;
   } catch (error) {
     return error instanceof FormulaError ? error.message : "This is not a formula";
   }

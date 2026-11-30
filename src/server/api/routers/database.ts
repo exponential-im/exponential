@@ -77,8 +77,10 @@ import {
 import { resolveOptionNames, resolvePersonEmails } from "~/server/services/databases/csv";
 import type { PropertyValue } from "~/lib/databases/properties";
 import {
+  expandedFormulaSize,
   FormulaError,
   findFormulaCycle,
+  MAX_EXPANDED_FORMULA_SIZE,
   formulaReferences,
   formulaText,
   parseFormula,
@@ -283,6 +285,13 @@ function parseFormulaOrThrow(text: string, properties: readonly PropertyDef[], d
     const cycle = findFormulaCycle(properties, { id: def.id, name: def.name, expression });
     if (cycle) {
       throw new FormulaError(`The formula would refer to itself through "${cycle}"`, cycle);
+    }
+    // With the formulas it reads inlined, this is what every sort, filter and total compiles.
+    const candidate = [...properties.filter((p) => p.id !== def.id), { ...def, type: "formula" as const, formula: { expression } }];
+    if (expandedFormulaSize(expression, candidate) > MAX_EXPANDED_FORMULA_SIZE) {
+      throw new FormulaError(
+        "The formula is too large once the formulas it reads are included; read fewer formulas, or read each one once",
+      );
     }
     return expression;
   } catch (error) {

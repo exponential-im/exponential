@@ -1942,6 +1942,25 @@ describe("formula properties (ADR-0089 §4, V9)", () => {
     await expect(caller.database.updateProperty({ id: DB_ID, propertyId: "Price", formula: "1" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
+  it("a formula whose inlined references would explode the SQL is refused on save", async () => {
+    const chain = withFormula();
+    let previous = TOTAL;
+    for (let i = 0; i < 11; i++) {
+      chain.properties.push({
+        id: `f${i}`,
+        name: `F${i}`,
+        type: "formula",
+        formula: { expression: { kind: "bin", op: "+", left: { kind: "prop", id: previous }, right: { kind: "prop", id: previous } } },
+      } as never);
+      previous = `f${i}`;
+    }
+    db.pageDatabase.findUnique.mockResolvedValue(chain as never);
+    const caller = createMockCaller({ userId: OWNER, db });
+    const error = await failure(caller.database.addProperty({ id: DB_ID, name: "Big", type: "formula", formula: 'prop("F10") + prop("F10")' }));
+    expect(error).toMatchObject({ code: "BAD_REQUEST" });
+    expect(error.message).toContain("too large");
+  });
+
   it("a property a formula reads cannot be removed or retyped, the refusal naming the formula", async () => {
     const caller = createMockCaller({ userId: OWNER, db });
     const removal = await failure(caller.database.removeProperty({ id: DB_ID, propertyId: "Price" }));
