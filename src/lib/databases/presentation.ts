@@ -1,4 +1,4 @@
-import type { DatabaseView, PropertyDef, PropertyType } from "./schema";
+import type { DatabaseViewSettings, PropertyDef, PropertyType } from "./schema";
 
 /**
  * How a database draws, shared by the editor's table and the published
@@ -22,7 +22,7 @@ const DEFAULT_WIDTHS: Partial<Record<PropertyType, number>> = {
 const FALLBACK_WIDTH = 180;
 
 /** The width a column draws at: the saved one, else its type's default. */
-export function columnWidth(def: PropertyDef, view?: DatabaseView): number {
+export function columnWidth(def: PropertyDef, view?: DatabaseViewSettings): number {
   return view?.columnWidths?.[def.id] ?? DEFAULT_WIDTHS[def.type] ?? FALLBACK_WIDTH;
 }
 

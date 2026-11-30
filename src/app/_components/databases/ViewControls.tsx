@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ActionIcon, Checkbox, MultiSelect, Popover, Select, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { IconArrowsSort, IconEyeOff, IconFilter, IconPlus, IconX } from "@tabler/icons-react";
-import type { DatabaseView, Filter, FilterOp, PropertyDef, PropertyType } from "~/lib/databases/schema";
+import type { DatabaseViewSettings, Filter, FilterOp, PropertyDef, PropertyType } from "~/lib/databases/schema";
 import type { RelationTarget } from "~/lib/databases/relations";
 import styles from "./DatabaseBlock.module.css";
 
@@ -48,9 +48,9 @@ export function isCompleteFilter(filter: Filter): boolean {
 
 interface ViewControlsProps {
   properties: PropertyDef[];
-  view: DatabaseView;
+  view: DatabaseViewSettings;
   /** Replace the saved view whole. */
-  onChangeView: (next: DatabaseView) => void;
+  onChangeView: (next: DatabaseViewSettings) => void;
   /** Targets a relation filter may name, by title; absent → relation filters take no value. */
   onSearchRelation?: (def: PropertyDef, query: string) => Promise<RelationTarget[]>;
 }

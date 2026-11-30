@@ -9,6 +9,7 @@ import {
   sanitizeDocForPublic,
   type PageLinkRewrite,
   type PublicDatabaseTable,
+  publicDatabaseKey,
 } from "../public-doc";
 import { buildPrdExtensions } from "~/lib/prd/extensions";
 import { PublicDatabaseNode } from "~/app/_components/databases/publicDatabaseNode";
@@ -234,6 +235,20 @@ describe("sanitizeDocForPublic — database blocks (ADR-0078)", () => {
     const html = render(sanitizeDocForPublic(doc([databaseNode]), undefined, new Map([["db1", metrics]])));
     expect(html).not.toContain('href="/p/coverage');
     expect(html).toMatch(/Coverage<\/span>[\s\S]*?<\/td>\s*<td[^>]*><\/td>/);
+  });
+
+  it("two blocks of one database each take the table for their own view (ADR-0089)", () => {
+    const filtered = { ...metrics, rows: [] };
+    const out = sanitizeDocForPublic(
+      doc([databaseNode, { type: "database", attrs: { databaseId: "db1", viewId: "v2", name: "Metrics" } }]),
+      undefined,
+      new Map([
+        [publicDatabaseKey("db1", null), metrics],
+        [publicDatabaseKey("db1", "v2"), filtered],
+      ]),
+    );
+    const tables = (out.content ?? []).map((n) => (n.attrs?.table as { rows: unknown[] }).rows.length);
+    expect(tables).toEqual([metrics.rows.length, 0]);
   });
 
   it("drops a database block the caller did not project, leaving no id or name behind", () => {

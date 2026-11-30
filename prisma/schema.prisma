@@ -3875,7 +3875,8 @@ model PageDatabase {
   workspaceId     String
   name            String
   properties      Json
-  view            Json
+  /// Named views (ADR-0089 §1): a non-empty JSON array; the first is the default.
+  views           Json
   titlePropertyId String
   detachedAt      DateTime?
   createdById     String

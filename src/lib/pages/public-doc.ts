@@ -79,7 +79,16 @@ export interface PublicDatabaseTable {
   titleIndex?: number;
 }
 
+/**
+ * Projections by block: keyed {@link publicDatabaseKey}`(databaseId, viewId)`,
+ * one per (database, view) pair the doc's blocks name (ADR-0089).
+ */
 export type PublicDatabaseMap = ReadonlyMap<string, PublicDatabaseTable>;
+
+/** The map key for a block: its database and the view it names (null: the first view). */
+export function publicDatabaseKey(databaseId: string, viewId: string | null | undefined): string {
+  return viewId ? `${databaseId}:${viewId}` : databaseId;
+}
 
 const KNOWN_PROPERTY_TYPES: ReadonlySet<string> = new Set(PROPERTY_TYPES);
 const KNOWN_PILL_COLORS: ReadonlySet<string> = new Set(PILL_COLORS);
@@ -175,7 +184,11 @@ function sanitizeNode(
     // (deleted, or the caller chose not to publish it) is left out entirely,
     // so neither its id nor its name reaches the public HTML.
     const databaseId = node.attrs?.databaseId;
-    const table = typeof databaseId === "string" ? databases.get(databaseId) : undefined;
+    const viewId = node.attrs?.viewId;
+    const table =
+      typeof databaseId === "string"
+        ? databases.get(publicDatabaseKey(databaseId, typeof viewId === "string" ? viewId : null))
+        : undefined;
     return table ? publicDatabaseNode(table) : null;
   }
 

@@ -43,16 +43,46 @@
   padding: 4px 0;
 }
 
+/* One tab per named view (ADR-0089); the active one is filled. */
+.viewTabs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
 .viewTab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 4px 12px;
   border-radius: var(--radius-full);
-  background: var(--color-bg-hover);
   font-size: 14px;
   font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+.viewTab:hover {
   color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.viewTab[data-active='true'] {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.viewTabInput {
+  width: 140px;
+  border: 1px solid var(--color-border-focus);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  outline: none;
+}
+
+.soon {
+  font-size: 12px;
+  color: var(--color-text-muted);
 }
 
 .meta {

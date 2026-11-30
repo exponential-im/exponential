@@ -8,18 +8,19 @@ import {
 } from "@tiptap/react";
 import { Button, UnstyledButton } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconTable, IconUpload } from "@tabler/icons-react";
+import { IconUpload } from "@tabler/icons-react";
 import { api, type RouterOutputs } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { DatabaseNode } from "~/lib/prd/database-node";
 import { refreshCachedAttrs } from "~/lib/prd/cache-refresh";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { usePageEditorContext } from "~/app/_components/pages/PageEditorContext";
-import type { DatabaseView, PropertyDef } from "~/lib/databases/schema";
+import { resolveView, type DatabaseViewSettings, type PropertyDef, type ViewLayout } from "~/lib/databases/schema";
 import type { PickerUser } from "~/app/_components/shared/PersonPicker";
 import { DatabaseTable } from "./DatabaseTable";
 import type { PropertyDraft } from "./PropertyEditorPopover";
 import { ViewControls } from "./ViewControls";
+import { LAYOUT_LABEL, nextViewName, ViewTabs } from "./ViewTabs";
 import { CsvImportDialog } from "./CsvImportDialog";
 import type { RelationTarget } from "~/lib/databases/relations";
 import styles from "./DatabaseBlock.module.css";
@@ -33,7 +34,9 @@ type Row = RowsPage["rows"][number];
 /**
  * Interactive node view for the {@link DatabaseNode} block (ADR-0078): the
  * database's table, read from `database.get` and `database.listRows` through
- * the saved view. The node carries only the id and a cached `name`; the
+ * the named view the node's `viewId` names, else the first (ADR-0089). The
+ * view tabs switch it — a real edit of the node that saves the page; a reader
+ * who cannot edit switches locally. The node carries only the id and a cached `name`; the
  * schema, view and rows live in the database, so a cell edit never touches
  * the document — it goes to `database.updateRow`, optimistically applied to
  * the cached rows and rolled back (with the server's reason, which names the
@@ -49,6 +52,9 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
   const workspaceId = pageCtx?.workspaceId ?? workspace?.id ?? null;
   const editable = pageCtx?.editable ?? editor.isEditable;
   const utils = api.useUtils();
+  /** A reader's own tab choice; editors switch the node itself. */
+  const [localViewId, setLocalViewId] = useState<string | null>(null);
+  const viewIdAttr = (editable ? null : localViewId) ?? (node.attrs.viewId as string | null);
 
   // Members by id for person and created-by cells — one shared query per
   // workspace, the same one PersonPicker reads.
@@ -73,12 +79,12 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
     [relatable],
   );
 
-  const rowsKey = { id: databaseId ?? "", limit: BLOCK_ROW_LIMIT };
+  const rowsKey = { id: databaseId ?? "", ...(viewIdAttr ? { viewId: viewIdAttr } : {}), limit: BLOCK_ROW_LIMIT };
   const databaseQuery = api.database.get.useQuery(
     { id: databaseId ?? "" },
     { enabled: !!databaseId, retry: false },
   );
-  // Pages of rows through the saved view; "Load more" fetches the next.
+  // Pages of rows through the block's view; "Load more" fetches the next.
   const rowsQuery = api.database.listRows.useInfiniteQuery(rowsKey, {
     enabled: !!databaseId,
     retry: false,
@@ -93,12 +99,17 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
   const updateProperty = api.database.updateProperty.useMutation();
   const removeProperty = api.database.removeProperty.useMutation();
   const updateDatabase = api.database.update.useMutation();
+  const addView = api.database.addView.useMutation();
+  const updateView = api.database.updateView.useMutation();
+  const removeView = api.database.removeView.useMutation();
   const [renaming, setRenaming] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   /** A row the toolbar's "New" made, whose title the table opens for typing. */
   const [newRowId, setNewRowId] = useState<string | null>(null);
   const database = databaseQuery.data;
   const liveName = database?.name;
+  /** The view this block shows: the node's, or the first when it names none (or a deleted one). */
+  const activeView = database ? resolveView(database.views, viewIdAttr) : undefined;
 
   useEffect(() => {
     if (editor.isEditable && liveName && liveName !== cachedName) {
@@ -120,9 +131,10 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
         return { ...old, pages };
       });
     },
-    // rowsKey is rebuilt each render but only its id matters.
+    // rowsKey is rebuilt each render but only its id and view matter: a
+    // block switched to another view must edit that view's cached rows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [utils, databaseId],
+    [utils, databaseId, viewIdAttr],
   );
 
   /**
@@ -170,7 +182,7 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [database, databaseId, setRows, updateRow, utils],
+    [database, databaseId, viewIdAttr, setRows, updateRow, utils],
   );
 
   /** The relation picker's data source: `database.searchTargets` for the property. */
@@ -293,22 +305,76 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
     [databaseId, refetchSchema, updateProperty],
   );
 
-  /** Save the view whole (ADR-0078 §6: one view per block), then re-read rows through it. */
+  /** Save this block's view (only it — other views are untouched), then re-read rows through it. */
   const saveView = useCallback(
-    async (next: DatabaseView) => {
-      if (!databaseId) return;
+    async (next: DatabaseViewSettings) => {
+      if (!databaseId || !activeView) return;
+      const viewId = activeView.id;
       // Show the new view at once; the server's copy replaces it on refetch.
-      utils.database.get.setData({ id: databaseId }, (old) => (old ? { ...old, view: next } : old));
+      utils.database.get.setData({ id: databaseId }, (old) => {
+        if (!old) return old;
+        const views = old.views.map((v) => (v.id === viewId ? { ...v, ...next } : v));
+        return { ...old, views, view: views[0]! };
+      });
       try {
-        await updateDatabase.mutateAsync({ id: databaseId, view: next });
+        await updateView.mutateAsync({
+          id: databaseId,
+          viewId,
+          patch: { ...next, sort: next.sort ?? null },
+        });
         await refetchSchema();
       } catch (error) {
         await utils.database.get.invalidate({ id: databaseId });
         failed("Could not save the view", error);
       }
     },
-    [databaseId, refetchSchema, updateDatabase, utils],
+    [activeView, databaseId, refetchSchema, updateView, utils],
   );
+
+  /** Point this block at another view: an edit of the node (saved with the page), or a reader's local choice. */
+  const selectView = useCallback(
+    (viewId: string | null) => {
+      if (editable) updateAttributes({ viewId });
+      else setLocalViewId(viewId);
+    },
+    [editable, updateAttributes],
+  );
+
+  const onAddView = async (layout: ViewLayout, copyFrom?: string) => {
+    if (!databaseId || !database) return;
+    const source = copyFrom ? database.views.find((v) => v.id === copyFrom) : undefined;
+    const name = nextViewName(database.views, source ? `${source.name} copy` : LAYOUT_LABEL[layout]);
+    try {
+      const result = await addView.mutateAsync({ id: databaseId, name, layout, ...(copyFrom ? { copyFrom } : {}) });
+      utils.database.get.setData({ id: databaseId }, (old) => (old ? { ...old, views: result.database.views } : old));
+      selectView(result.view.id);
+      await utils.database.get.invalidate({ id: databaseId });
+    } catch (error) {
+      failed("Could not add the view", error);
+    }
+  };
+
+  const onRenameView = async (viewId: string, viewName: string) => {
+    if (!databaseId) return;
+    try {
+      await updateView.mutateAsync({ id: databaseId, viewId, patch: { name: viewName } });
+      await utils.database.get.invalidate({ id: databaseId });
+    } catch (error) {
+      failed("Could not rename the view", error);
+    }
+  };
+
+  const onDeleteView = async (viewId: string) => {
+    if (!databaseId) return;
+    try {
+      await removeView.mutateAsync({ id: databaseId, viewId });
+      // This block falls back to the first view; any other block showing it does too.
+      if (viewIdAttr === viewId) selectView(null);
+      await refetchSchema();
+    } catch (error) {
+      failed("Could not delete the view", error);
+    }
+  };
 
   const commitName = async () => {
     const next = renaming?.trim();
@@ -344,10 +410,11 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
         database={database}
         rows={rows}
         columns={columns}
-        view={database.view}
-        onReorderColumns={(propertyIds) => void saveView({ ...database.view, propertyOrder: propertyIds })}
+        view={activeView}
+        onReorderColumns={(propertyIds) => activeView && void saveView({ ...activeView, propertyOrder: propertyIds })}
         onResizeColumn={(propertyId, width) =>
-          void saveView({ ...database.view, columnWidths: { ...database.view.columnWidths, [propertyId]: width } })
+          activeView &&
+          void saveView({ ...activeView, columnWidths: { ...activeView.columnWidths, [propertyId]: width } })
         }
         hasMore={rowsQuery.hasNextPage}
         isLoadingMore={rowsQuery.isFetchingNextPage}
@@ -409,19 +476,30 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
         )}
       </div>
       <div className={styles.header}>
-        <span className={styles.viewTab}>
-          <IconTable size={16} stroke={1.5} aria-hidden />
-          Table
-        </span>
+        {database && activeView ? (
+          <ViewTabs
+            views={database.views}
+            activeViewId={activeView.id}
+            editable={editable}
+            onSelect={(viewId) => selectView(viewId)}
+            onRename={(viewId, viewName) => void onRenameView(viewId, viewName)}
+            onDuplicate={(viewId) => {
+              const source = database.views.find((v) => v.id === viewId);
+              void onAddView(source?.layout ?? "table", viewId);
+            }}
+            onDelete={(viewId) => void onDeleteView(viewId)}
+            onAdd={(layout) => void onAddView(layout)}
+          />
+        ) : null}
         {typeof rowCount === "number" ? (
           <span className={styles.meta}>
             {rowCount} row{rowCount === 1 ? "" : "s"}
           </span>
         ) : null}
-        {database && editable ? (
+        {database && activeView && editable ? (
           <ViewControls
             properties={database.properties}
-            view={database.view}
+            view={activeView}
             onChangeView={(next) => void saveView(next)}
             onSearchRelation={searchRelation}
           />

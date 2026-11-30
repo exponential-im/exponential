@@ -7,7 +7,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { getEmbeddingTriggerService } from "~/server/services/embedding/EmbeddingTriggerService";
-import { parseProperties, parseView, type PropertyDef } from "~/lib/databases/schema";
+import { parseProperties, parseViews, type DatabaseView, type PropertyDef } from "~/lib/databases/schema";
 import { withoutProperty } from "./schema-edits";
 
 /** How long a detached database keeps its rows before the purge takes them. */
@@ -50,17 +50,17 @@ async function removeColumnsPointingAt(
 ): Promise<void> {
   const others = await tx.pageDatabase.findMany({
     where: { workspaceId, id: { not: databaseId } },
-    select: { id: true, properties: true, view: true },
+    select: { id: true, properties: true, views: true },
   });
   for (const other of others) {
     const properties = parseProperties(other.properties);
     const pointing = properties.filter((p) => p.relation?.targetDatabaseId === databaseId);
     if (pointing.length === 0) continue;
-    let next: { properties: PropertyDef[]; view: ReturnType<typeof parseView> } = {
+    let next: { properties: PropertyDef[]; views: DatabaseView[] } = {
       properties,
-      view: parseView(other.view),
+      views: parseViews(other.views),
     };
-    for (const def of pointing) next = withoutProperty(next.properties, next.view, def.id);
+    for (const def of pointing) next = withoutProperty(next.properties, next.views, def.id);
     await tx.databaseRelation.deleteMany({
       where: { databaseId: other.id, propertyId: { in: pointing.map((p) => p.id) } },
     });
@@ -68,7 +68,7 @@ async function removeColumnsPointingAt(
       where: { id: other.id },
       data: {
         properties: next.properties as unknown as Prisma.InputJsonValue,
-        view: next.view as unknown as Prisma.InputJsonValue,
+        views: next.views as unknown as Prisma.InputJsonValue,
       },
     });
   }

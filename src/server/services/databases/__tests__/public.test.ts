@@ -29,7 +29,7 @@ describe("publicDatabaseTables", () => {
           { id: STATUS, name: "Status", type: "select", options: [{ id: "o_tr", name: "Tracked", color: "green" }] },
           { id: OWNER, name: "Owner", type: "person" },
         ],
-        view: { filters: [], hiddenPropertyIds: [OWNER], propertyOrder: [STATUS, TITLE, OWNER] },
+        views: [{ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [OWNER], propertyOrder: [STATUS, TITLE, OWNER] }],
         titlePropertyId: TITLE,
       },
     ] as never);
@@ -66,7 +66,7 @@ describe("publicDatabaseTables", () => {
         id: "db1",
         name: "Metrics",
         properties: [{ id: TITLE, name: "Name", type: "title" }],
-        view: { filters: [{ propertyId: "gone", op: "eq", value: "x" }], hiddenPropertyIds: [], propertyOrder: [] },
+        views: [{ id: "v1", name: "Table", layout: "table", filters: [{ propertyId: "gone", op: "eq", value: "x" }], hiddenPropertyIds: [], propertyOrder: [] }],
         titlePropertyId: TITLE,
       },
     ] as never);
@@ -76,6 +76,41 @@ describe("publicDatabaseTables", () => {
     expect(tables.get("db1")?.rows).toEqual([]);
     // The compiler threw on the stale filter before any query; the fallback ran once.
     expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it("projects each block through its own view, keyed by (database, view); a deleted view shows the first", async () => {
+    db.pageDatabase.findMany.mockResolvedValue([
+      {
+        id: "db1",
+        name: "Metrics",
+        properties: [
+          { id: TITLE, name: "Name", type: "title" },
+          { id: STATUS, name: "Status", type: "text" },
+        ],
+        views: [
+          { id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [] },
+          { id: "v2", name: "Names", layout: "table", filters: [{ propertyId: STATUS, op: "isNotEmpty" }], hiddenPropertyIds: [STATUS], propertyOrder: [] },
+        ],
+        titlePropertyId: TITLE,
+      },
+    ] as never);
+    db.$queryRaw.mockResolvedValue([] as never);
+    db.knowledgePage.findMany.mockResolvedValue([] as never);
+    const doc = {
+      type: "doc",
+      content: [
+        { type: "database", attrs: { databaseId: "db1" } },
+        { type: "database", attrs: { databaseId: "db1", viewId: "v2" } },
+        { type: "database", attrs: { databaseId: "db1", viewId: "deleted" } },
+      ],
+    };
+    const tables = await publicDatabaseTables(db, "page-1", doc);
+    expect([...tables.keys()]).toEqual(["db1", "db1:v2", "db1:deleted"]);
+    expect(tables.get("db1")!.columns.map((c) => c.name)).toEqual(["Name", "Status"]);
+    expect(tables.get("db1:v2")!.columns.map((c) => c.name)).toEqual(["Name"]);
+    // A view since deleted shows the first view, sharing its query.
+    expect(tables.get("db1:deleted")).toBe(tables.get("db1"));
+    expect(db.$queryRaw).toHaveBeenCalledTimes(2);
   });
 
   it("returns an empty map for a page without databases", async () => {

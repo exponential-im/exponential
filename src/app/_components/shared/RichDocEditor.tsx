@@ -20,7 +20,7 @@ import {
 import { modals } from "@mantine/modals";
 import { notifications } from "@mantine/notifications";
 import { buildPrdExtensions } from "~/lib/prd/extensions";
-import { SlashCommand, type SlashCommandItem } from "~/lib/prd/slash-command";
+import { SlashCommand, type ExtraSlashCommands } from "~/lib/prd/slash-command";
 import { DomSelectionSync } from "~/lib/prd/dom-selection-sync";
 import { markdownToDoc, EMPTY_DOC, isDocEmpty } from "~/lib/prd/codec";
 import { createSaveQueue } from "~/lib/prd/save-queue";
@@ -187,7 +187,7 @@ export interface RichDocEditorProps {
   /** Extra Tiptap extensions layered on top of the shared set. */
   extraExtensions?: Extensions;
   /** Extra `/` slash-menu commands appended after the built-in blocks. */
-  slashExtras?: SlashCommandItem[];
+  slashExtras?: ExtraSlashCommands;
   /** Extra bubble-menu controls (rendered after the formatting group). */
   bubbleExtras?: React.ReactNode;
   /** Fires on every doc change, so a host can re-read live marks. */
@@ -520,6 +520,10 @@ export function RichDocEditor({
     await saveQueueRef.current.request();
   };
   const editorRef = useRef<Editor | null>(null);
+  // The editor is built once; read the host's commands through a ref so a
+  // re-rendered host (new closures, new list) is what the menu offers.
+  const slashExtrasRef = useRef(slashExtras);
+  slashExtrasRef.current = slashExtras;
 
   const editor = useEditor({
     editable,
@@ -535,7 +539,10 @@ export function RichDocEditor({
             // Keys act on the selection the person sees (see the module).
             DomSelectionSync,
             SlashCommand.configure({
-              extraCommands: slashExtras ?? [],
+              extraCommands: (current: Editor) => {
+                const extras = slashExtrasRef.current;
+                return typeof extras === "function" ? extras(current) : (extras ?? []);
+              },
               ...(stableUpload ? { uploadImage: stableUpload } : {}),
             }),
           ]

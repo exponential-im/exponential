@@ -18,13 +18,14 @@ import {
 } from "~/lib/databases/properties";
 import {
   parseProperties,
-  parseView,
+  parseViews,
+  resolveView,
   visibleProperties,
-  type DatabaseView,
+  type DatabaseViewSettings,
   type PropertyDef,
 } from "~/lib/databases/schema";
 import {
-  collectDatabaseMarkerIds,
+  collectDatabaseMarkers,
   DATABASE_MARKER_LINE_RE,
   stripProjectedTables,
 } from "~/lib/databases/marker";
@@ -63,7 +64,8 @@ export interface ProjectedDatabase {
   id: string;
   name: string;
   properties: PropertyDef[];
-  view: DatabaseView;
+  /** The view the block shows: its visible columns, in its order. */
+  view: DatabaseViewSettings;
   rows: ProjectedRow[];
   /** Rows the view matches beyond `rows`, when the projection was capped. */
   moreRows?: number;
@@ -173,7 +175,6 @@ export async function projectRowPage(
       name: true,
       pageId: true,
       properties: true,
-      view: true,
       page: { select: { title: true } },
       workspace: { select: { slug: true } },
     },
@@ -191,7 +192,7 @@ export async function projectRowPage(
     relations: relations.get(page.id),
   };
   const ctx = await personNames(db, [
-    { id: database.id, name: database.name, properties, view: parseView(database.view), rows: [row] },
+    { id: database.id, name: database.name, properties, view: { filters: [], hiddenPropertyIds: [], propertyOrder: [] }, rows: [row] },
   ]);
   const header = renderRowHeader(properties, row, ctx);
   const prose = page.body?.trim() ? page.body : null;
@@ -237,10 +238,10 @@ export function renderDatabaseTable(
  */
 export function expandMarkers(
   body: string,
-  lookup: (databaseId: string) => string | null,
+  lookup: (databaseId: string, viewId: string | null) => string | null,
 ): string {
-  return body.replace(DATABASE_MARKER_LINE_RE, (line, id: string) => {
-    const table = lookup(id);
+  return body.replace(DATABASE_MARKER_LINE_RE, (line, id: string, viewId: string | undefined) => {
+    const table = lookup(id, viewId ?? null);
     return table ? `${line.trim()}\n\n${table}` : line;
   });
 }
@@ -248,8 +249,10 @@ export function expandMarkers(
 /**
  * Expand the database markers in `pageId`'s body. Only databases the page
  * owns expand — a marker pasted from another page stays inert, so a body can
- * never read rows its holder has no access to. Each table is the saved view
- * (its sort and filters), capped at {@link PROJECTION_ROW_LIMIT} rows.
+ * never read rows its holder has no access to. Each block's table is the view
+ * its marker names (its sort, filters and visible columns), or the first view
+ * when the marker names none or a view that is gone, capped at
+ * {@link PROJECTION_ROW_LIMIT} rows.
  */
 export async function expandDatabaseMarkers(
   db: Db,
@@ -257,29 +260,39 @@ export async function expandDatabaseMarkers(
   body: string | null | undefined,
 ): Promise<string | null> {
   if (!body) return body ?? null;
-  const ids = collectDatabaseMarkerIds(body);
-  if (ids.length === 0) return body;
+  const refs = collectDatabaseMarkers(body);
+  if (refs.length === 0) return body;
   // A body that somehow still carries a projected table (written before the
   // Markdown path normalised it) expands once, not on top of the old copy.
   body = stripProjectedTables(body);
 
   const databases = await db.pageDatabase.findMany({
-    where: { id: { in: ids }, pageId },
+    where: { id: { in: [...new Set(refs.map((r) => r.databaseId))] }, pageId },
     select: {
       id: true,
       name: true,
       properties: true,
-      view: true,
+      views: true,
       titlePropertyId: true,
       workspace: { select: { slug: true } },
     },
   });
   if (databases.length === 0) return body;
+  const byId = new Map(databases.map((d) => [d.id, d]));
 
-  const parsed: (ProjectedDatabase & { titlePropertyId: string })[] = [];
-  for (const database of databases) {
+  // One table per (database, resolved view): two markers naming the same
+  // view — or an old marker and one naming the first view — share it.
+  const tableKey = (databaseId: string, viewId: string) => `${databaseId}\u0000${viewId}`;
+  const parsed: (ProjectedDatabase & { titlePropertyId: string; key: string })[] = [];
+  const resolvedKey = new Map<string, string>();
+  for (const ref of refs) {
+    const database = byId.get(ref.databaseId);
+    if (!database) continue;
     const properties = parseProperties(database.properties);
-    const view = parseView(database.view);
+    const view = resolveView(parseViews(database.views), ref.viewId);
+    const key = tableKey(database.id, view.id);
+    resolvedKey.set(tableKey(ref.databaseId, ref.viewId ?? ""), key);
+    if (parsed.some((p) => p.key === key)) continue;
     let records: RowQueryRecord[];
     try {
       records = await db.$queryRaw<RowQueryRecord[]>(
@@ -321,6 +334,7 @@ export async function expandDatabaseMarkers(
     );
     parsed.push({
       id: database.id,
+      key,
       name: database.name,
       properties,
       view,
@@ -342,9 +356,12 @@ export async function expandDatabaseMarkers(
 
   const tables = new Map<string, string>();
   for (const database of parsed) {
-    tables.set(database.id, renderDatabaseTable(database, database.titlePropertyId, ctx));
+    tables.set(database.key, renderDatabaseTable(database, database.titlePropertyId, ctx));
   }
-  return expandMarkers(body, (id) => tables.get(id) ?? null);
+  return expandMarkers(body, (id, viewId) => {
+    const key = resolvedKey.get(tableKey(id, viewId ?? ""));
+    return key ? (tables.get(key) ?? null) : null;
+  });
 }
 
 /** Resolve every person value across the tables to a display name, in one query. */

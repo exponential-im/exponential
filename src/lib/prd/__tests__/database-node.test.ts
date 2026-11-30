@@ -33,6 +33,26 @@ describe("database node", () => {
     expect(docToMarkdown(doc)).toBe(`# Data strategy\n\n${databaseMarker(DB)}\n\nClosing.`);
   });
 
+  it("a block showing a named view serialises the view into its marker and parses it back", () => {
+    const doc: JSONContent = {
+      type: "doc",
+      content: [
+        { type: "database", attrs: { databaseId: DB, viewId: "sinks1", name: "Kitchen" } },
+        { type: "database", attrs: { databaseId: DB, name: "Kitchen" } },
+      ],
+    };
+    const markdown = docToMarkdown(doc);
+    expect(markdown).toBe(`${databaseMarker(DB, "sinks1")}\n\n${databaseMarker(DB)}`);
+    expect(markdown).toContain(`<!-- database:${DB} view:sinks1 -->`);
+    const back = markdownToDoc(`${databaseMarker(DB, "sinks1")}\n\n${TABLE}\n\n${databaseMarker(DB)}`);
+    expect(nodesOf(back)).toEqual(["database", "database"]);
+    expect(back.content?.[0]?.attrs).toMatchObject({ databaseId: DB, viewId: "sinks1" });
+    expect(back.content?.[1]?.attrs?.viewId).toBeNull();
+    // Two blocks of one database are one attachment.
+    expect(collectDatabaseNodeIds(back)).toEqual([DB]);
+    expect(docToMarkdown(back)).toBe(markdown);
+  });
+
   it("parses a bare marker into the node", () => {
     const doc = markdownToDoc(`Intro.\n\n${databaseMarker(DB)}\n\nAfter.`);
     expect(nodesOf(doc)).toEqual(["paragraph", "database", "paragraph"]);

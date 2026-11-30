@@ -8,8 +8,13 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { computedValue, displayValue, rowValues } from "~/lib/databases/display";
 import { columnWidth, isStatusColumn } from "~/lib/databases/presentation";
-import { parseProperties, parseView, visibleProperties, type PropertyDef } from "~/lib/databases/schema";
+import type { JSONContent } from "@tiptap/core";
+
+import { parseProperties, parseViews, resolveView, visibleProperties, type PropertyDef } from "~/lib/databases/schema";
+import { collectDatabaseNodeRefs } from "~/lib/databases/doc";
+import type { DatabaseMarkerRef } from "~/lib/databases/marker";
 import { buildPublicPagePath } from "~/lib/pages/public-url";
+import { publicDatabaseKey } from "~/lib/pages/public-doc";
 import type {
   PublicDatabaseCell,
   PublicDatabaseMap,
@@ -50,22 +55,47 @@ async function personNames(db: Db, ids: Iterable<string>): Promise<(id: string) 
 }
 
 /**
- * Every database the page holds, projected for the public render. Rows come
- * through the saved view; the public row page link is built from the row's
- * own `publicSlug`/`publicId`, set by `publishPage` alongside the holder.
+ * The page's database blocks, projected for the public render: one table per
+ * (database, view) pair `doc`'s blocks name — keyed {@link publicDatabaseKey}
+ * — each through its view (the first view when the block names none, or a
+ * view since deleted). Without a doc, each attached database's first view.
+ * The public row page link is built from the row's own
+ * `publicSlug`/`publicId`, set by `publishPage` alongside the holder.
  */
-export async function publicDatabaseTables(db: Db, pageId: string): Promise<PublicDatabaseMap> {
+export async function publicDatabaseTables(
+  db: Db,
+  pageId: string,
+  doc?: JSONContent | null,
+): Promise<PublicDatabaseMap> {
   const databases = await db.pageDatabase.findMany({
     where: { pageId, detachedAt: null },
-    select: { id: true, name: true, properties: true, view: true, titlePropertyId: true },
+    select: { id: true, name: true, properties: true, views: true, titlePropertyId: true },
   });
   const tables = new Map<string, PublicDatabaseTable>();
   if (databases.length === 0) return tables;
 
-  const prepared = [];
-  for (const database of databases) {
+  const refs: DatabaseMarkerRef[] = doc
+    ? collectDatabaseNodeRefs(doc)
+    : databases.map((d) => ({ databaseId: d.id, viewId: null }));
+  const byId = new Map(databases.map((d) => [d.id, d]));
+  /** Block key → the (database, resolved view) whose table it shows. */
+  const blockTable = new Map<string, string>();
+
+  const prepared: {
+    database: (typeof databases)[number];
+    properties: PropertyDef[];
+    view: ReturnType<typeof resolveView>;
+    rows: PublicRowRecord[];
+    tableKey: string;
+  }[] = [];
+  for (const ref of refs) {
+    const database = byId.get(ref.databaseId);
+    if (!database) continue;
     const properties = parseProperties(database.properties);
-    const view = parseView(database.view);
+    const view = resolveView(parseViews(database.views), ref.viewId);
+    const tableKey = `${database.id}\u0000${view.id}`;
+    blockTable.set(publicDatabaseKey(ref.databaseId, ref.viewId), tableKey);
+    if (prepared.some((p) => p.tableKey === tableKey)) continue;
     let ids: RowQueryRecord[];
     try {
       ids = await db.$queryRaw<RowQueryRecord[]>(
@@ -100,7 +130,7 @@ export async function publicDatabaseTables(db: Db, pageId: string): Promise<Publ
       publicSlug: publicById.get(row.id)?.publicSlug ?? null,
       relations: relations.get(row.id) ?? {},
     }));
-    prepared.push({ database, properties, view, rows });
+    prepared.push({ database, properties, view, rows, tableKey });
   }
 
   const personIds = new Set<string>();
@@ -118,11 +148,12 @@ export async function publicDatabaseTables(db: Db, pageId: string): Promise<Publ
   }
   const personName = await personNames(db, personIds);
 
-  for (const { database, properties, view, rows } of prepared) {
+  const byTable = new Map<string, PublicDatabaseTable>();
+  for (const { database, properties, view, rows, tableKey } of prepared) {
     const columns = visibleProperties(properties, view);
     const isTitle = (def: PropertyDef) => def.id === database.titlePropertyId || def.type === "title";
     const titleIndex = columns.findIndex(isTitle);
-    tables.set(database.id, {
+    byTable.set(tableKey, {
       name: database.name,
       columns: columns.map((def) => ({
         name: def.name,
@@ -153,6 +184,10 @@ export async function publicDatabaseTables(db: Db, pageId: string): Promise<Publ
         };
       }),
     });
+  }
+  for (const [blockKey, tableKey] of blockTable) {
+    const table = byTable.get(tableKey);
+    if (table) tables.set(blockKey, table);
   }
   return tables;
 }

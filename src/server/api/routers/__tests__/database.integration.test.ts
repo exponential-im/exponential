@@ -22,6 +22,8 @@ import {
 import { buildKnowledgePageAccessWhere } from "~/server/services/access";
 import { purgeDetachedDatabases } from "~/server/services/databases/lifecycle";
 import { databaseMarker } from "~/lib/databases/marker";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 type Db = ReturnType<typeof getTestDb>;
 
@@ -152,6 +154,90 @@ describe("database router (integration)", () => {
       view: { filters: [{ propertyId: status.id, op: "anyOf", value: ["Tracked", "Instrumenting"] }], hiddenPropertyIds: [], propertyOrder: [] },
     });
     expect(anyOf.rows).toHaveLength(2);
+  });
+
+  it("named views (V5 tracer): a second view with a filter, a second marker naming it, two tables with different rows", async () => {
+    const { owner, page } = await setup(db, "db-views");
+    const { caller, database, status, latency, coverage } = await seedMetrics(db, owner.id, page.id);
+    expect(database.views).toHaveLength(1);
+    expect(database.views[0]!.name).toBe("Table");
+
+    const tracked = status.options!.find((o) => o.name === "Tracked")!.id;
+    const added = await caller.database.addView({
+      id: database.id,
+      name: "Tracked",
+      view: { filters: [{ propertyId: status.id, op: "eq", value: tracked }] },
+    });
+    expect(added.marker).toBe(databaseMarker(database.id, added.view.id));
+    expect(added.database.views.map((v) => v.name)).toEqual(["Table", "Tracked"]);
+
+    const first = await caller.database.listRows({ id: database.id });
+    expect(first.rows.map((r) => r.id).sort()).toEqual([latency.id, coverage.id].sort());
+    const second = await caller.database.listRows({ id: database.id, viewId: added.view.id });
+    expect(second.rows.map((r) => r.id)).toEqual([latency.id]);
+    // A view that does not exist reads the first view.
+    const gone = await caller.database.listRows({ id: database.id, viewId: "nosuchview" });
+    expect(gone.rows).toHaveLength(2);
+
+    const { docVersion } = await db.knowledgePage.findUniqueOrThrow({ where: { id: page.id }, select: { docVersion: true } });
+    await caller.page.update({
+      id: page.id,
+      body: `# Data strategy\n\n${database.marker}\n\nOnly tracked:\n\n${added.marker}`,
+      baseVersion: docVersion,
+    });
+    const read = await caller.page.get({ id: page.id, format: "markdown" });
+    const [, afterFirst] = read.body!.split(database.marker + "\n");
+    const [firstTable, secondPart] = afterFirst!.split(added.marker);
+    expect(firstTable).toContain("Coverage");
+    expect(firstTable).toContain("Alert latency");
+    expect(secondPart).toContain("Alert latency");
+    expect(secondPart).not.toContain("Coverage");
+    // Both markers survive in the stored body; the database is attached once.
+    const holder = await db.knowledgePage.findUniqueOrThrow({ where: { id: page.id } });
+    expect(holder.body).toContain(added.marker);
+    const stored = await db.pageDatabase.findUniqueOrThrow({ where: { id: database.id } });
+    expect(stored.detachedAt).toBeNull();
+
+    // Rename and re-filter only the second view; the first is untouched.
+    const renamed = await caller.database.updateView({ id: database.id, viewId: added.view.id, patch: { name: "Measured", sort: { propertyId: status.id, direction: "asc" } } });
+    expect(renamed.database.views.map((v) => v.name)).toEqual(["Table", "Measured"]);
+    expect(renamed.database.views[0]!.sort).toBeUndefined();
+
+    // Removing the view a block shows: that block falls back to the first view; the marker stays.
+    await caller.database.removeView({ id: database.id, viewId: added.view.id });
+    const after = await caller.page.get({ id: page.id, format: "markdown" });
+    const fallback = after.body!.split(added.marker)[1]!;
+    expect(fallback).toContain("Coverage");
+    expect(fallback).toContain("Alert latency");
+    await expect(caller.database.removeView({ id: database.id, viewId: database.views[0]!.id })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+  });
+
+  it("the views migration backfills a legacy view as the first view, named Table", async () => {
+    const { owner, page } = await setup(db, "db-backfill");
+    const caller = createTestCaller(owner.id);
+    const database = await caller.database.create({ pageId: page.id, name: "Legacy" });
+    const legacy = { sort: { propertyId: database.titlePropertyId, direction: "desc" }, filters: [], hiddenPropertyIds: [], propertyOrder: [database.titlePropertyId] };
+    const sql = readFileSync(
+      join(process.cwd(), "prisma/migrations/20261129200000_page_database_views/migration.sql"),
+      "utf8",
+    );
+    const backfill = /UPDATE "PageDatabase"[\s\S]*?;/.exec(sql)![0];
+    // Recreate the pre-V5 shape for this one database, then run the migration's backfill on it.
+    await db.$executeRawUnsafe(`ALTER TABLE "PageDatabase" ADD COLUMN IF NOT EXISTS "view" JSONB`);
+    try {
+      await db.$executeRawUnsafe(`UPDATE "PageDatabase" SET "view" = $1::jsonb WHERE id = $2`, JSON.stringify(legacy), database.id);
+      await db.$executeRawUnsafe(backfill.replace(/;$/, ` WHERE id = '${database.id}';`));
+    } finally {
+      await db.$executeRawUnsafe(`ALTER TABLE "PageDatabase" DROP COLUMN IF EXISTS "view"`);
+    }
+    const read = await caller.database.get({ id: database.id });
+    expect(read.views).toHaveLength(1);
+    expect(read.views[0]).toMatchObject({ name: "Table", layout: "table", ...legacy });
+    expect(read.views[0]!.id).toMatch(/^[a-f0-9]{12}$/);
+    // The compatibility field is the first view.
+    expect(read.view).toEqual(read.views[0]);
   });
 
   it("rejects a value of the wrong type naming the property, and writes nothing", async () => {

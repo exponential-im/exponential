@@ -2,11 +2,12 @@ import { Node, mergeAttributes } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { MarkdownSerializerState } from "@tiptap/pm/markdown";
 
-import { databaseMarker, MORE_ROWS_LINE_RE } from "~/lib/databases/marker";
+import { DATABASE_MARKER_RE, databaseMarker, MORE_ROWS_LINE_RE } from "~/lib/databases/marker";
 
 /**
  * Block atom that stands for a Database inside a page body (ADR-0078 §2).
- * The node carries the `databaseId` and a **cached** `name`; the schema, view
+ * The node carries the `databaseId`, the `viewId` it shows (null: the
+ * database's first view — ADR-0089) and a **cached** `name`; the schema, view
  * and rows live in `PageDatabase` and its row pages, never in the doc. The
  * interactive editor swaps in a React node view (V2) that renders the table;
  * this base definition is what the headless codec and the public render use,
@@ -20,8 +21,6 @@ import { databaseMarker, MORE_ROWS_LINE_RE } from "~/lib/databases/marker";
  * keeps the block and writes nothing to any row — the requirement that
  * nothing round-trips the projected table.
  */
-
-const MARKER_RE = /^<!--\s*database:([A-Za-z0-9_-]+)\s*-->$/;
 
 /** The slice of markdown-it this plugin touches, typed locally so the lib stays an implicit dependency. */
 interface MarkdownItToken {
@@ -47,12 +46,13 @@ export function databaseMarkdownPlugin(md: MarkdownItLike): void {
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i]!;
       const match =
-        token.type === "html_block" ? MARKER_RE.exec(token.content.trim()) : null;
+        token.type === "html_block" ? DATABASE_MARKER_RE.exec(token.content.trim()) : null;
       if (!match) {
         kept.push(token);
         continue;
       }
-      token.content = `<div data-type="database" data-database-id="${match[1]}"></div>\n`;
+      const viewAttr = match[2] ? ` data-view-id="${match[2]}"` : "";
+      token.content = `<div data-type="database" data-database-id="${match[1]}"${viewAttr}></div>\n`;
       kept.push(token);
       // Swallow the projected table that follows the marker, if any.
       let next = i + 1;
@@ -92,6 +92,15 @@ export const DatabaseNode = Node.create({
           return databaseId ? { "data-database-id": databaseId } : {};
         },
       },
+      /** The named view this block shows; null (or a deleted view) shows the first view. */
+      viewId: {
+        default: null,
+        parseHTML: (element) => element.getAttribute("data-view-id"),
+        renderHTML: (attributes) => {
+          const viewId = attributes.viewId as string | null;
+          return viewId ? { "data-view-id": viewId } : {};
+        },
+      },
       /** Cached for the atom's fallback rendering; the node view shows the live name. */
       name: {
         default: null,
@@ -126,7 +135,7 @@ export const DatabaseNode = Node.create({
         serialize(state: MarkdownSerializerState, node: ProseMirrorNode) {
           const databaseId = node.attrs.databaseId as string | null;
           if (!databaseId) return;
-          state.write(databaseMarker(databaseId));
+          state.write(databaseMarker(databaseId, node.attrs.viewId as string | null));
           state.closeBlock(node);
         },
         parse: {

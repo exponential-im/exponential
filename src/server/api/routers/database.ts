@@ -7,21 +7,26 @@ import { TEXT_LIMITS, boundedText } from "~/lib/text-limits";
 import { databaseMarker } from "~/lib/databases/marker";
 import {
   ADDABLE_PROPERTY_TYPES,
-  databaseViewSchema,
+  databaseViewSettingsSchema,
   defaultTitleProperty,
-  emptyView,
   findProperty,
   hasOptions,
+  mapViews,
   newPropertyId,
+  newView,
   normaliseOptions,
   parseProperties,
-  parseView,
+  parseViews,
   pillColorSchema,
   propertyTypeSchema,
   relationTargetKindSchema,
+  resolveView,
+  SUPPORTED_VIEW_LAYOUTS,
   unknownPropertyInView,
+  viewLayoutSchema,
   visibleProperties,
   type DatabaseView,
+  type DatabaseViewSettings,
   type PillColor,
   type PropertyDef,
   type PropertyType,
@@ -54,7 +59,7 @@ import {
   reversePropertyFor,
   searchRelationTargets,
 } from "~/server/services/databases/relations";
-import { withoutProperty } from "~/server/services/databases/schema-edits";
+import { withAppendedColumns, withoutProperty } from "~/server/services/databases/schema-edits";
 import { inverseProperty } from "~/lib/databases/relations";
 import {
   CsvMappingError,
@@ -84,7 +89,7 @@ const DATABASE_SELECT = {
   workspaceId: true,
   name: true,
   properties: true,
-  view: true,
+  views: true,
   titlePropertyId: true,
   detachedAt: true,
   createdById: true,
@@ -124,13 +129,21 @@ async function loadDatabase(db: PrismaClient, id: string): Promise<DatabaseRow> 
   return database;
 }
 
-/** The database as callers see it: parsed definitions, the holding page named. */
+/**
+ * The database as callers see it: parsed definitions and views, the holding
+ * page named. `view` is the first view, kept for one release after V5 so SDK
+ * and MCP clients from before named views keep working (ADR-0089); it goes
+ * in the release after, with a CHANGELOG note.
+ */
 function presentDatabase(database: DatabaseRow) {
-  const { page, properties, view, workspace: _workspace, ...rest } = database;
+  const { page, properties, views: storedViews, workspace: _workspace, ...rest } = database;
+  const views = parseViews(storedViews);
   return {
     ...rest,
     properties: parseProperties(properties),
-    view: parseView(view),
+    views,
+    /** @deprecated The first of `views`; removed in the release after V5. */
+    view: views[0]!,
     page: { id: page.id, title: page.title },
   };
 }
@@ -150,7 +163,10 @@ function asTRPCError(error: unknown): never {
 }
 
 /** A view to save or query with: every property it names must exist. */
-function assertViewResolves(properties: readonly PropertyDef[], view: DatabaseView): void {
+function assertViewResolves(
+  properties: readonly PropertyDef[],
+  view: DatabaseViewSettings & Partial<DatabaseView>,
+): void {
   const unknown = unknownPropertyInView(properties, view);
   if (unknown !== null) {
     throw new TRPCError({
@@ -159,6 +175,32 @@ function assertViewResolves(properties: readonly PropertyDef[], view: DatabaseVi
     });
   }
 }
+
+/**
+ * Column widths for properties that are gone are cosmetic leftovers from
+ * before property removal scrubbed them: drop them rather than refuse the
+ * whole view a client read and sent back.
+ */
+function pruneStaleWidths<V extends DatabaseViewSettings>(properties: readonly PropertyDef[], view: V): V {
+  if (!view.columnWidths) return view;
+  const known = new Set(properties.map((p) => p.id));
+  const widths = Object.fromEntries(Object.entries(view.columnWidths).filter(([id]) => known.has(id)));
+  return { ...view, columnWidths: widths };
+}
+
+/** The view a caller named, or NOT_FOUND. */
+function requireView(views: readonly DatabaseView[], viewId: string): DatabaseView {
+  const view = views.find((v) => v.id === viewId);
+  if (!view) throw new TRPCError({ code: "NOT_FOUND", message: `No view "${viewId}" on this database` });
+  return view;
+}
+
+/** A layout a view may be saved with today; board and gallery arrive with V7 and V8 (ADR-0089). */
+const layoutInput = viewLayoutSchema.refine((layout) => SUPPORTED_VIEW_LAYOUTS.includes(layout), {
+  message: "Only table views are supported for now",
+});
+
+const viewNameInput = boundedText("View name", TEXT_LIMITS.LABEL, { min: 1 });
 
 const rowValuesInput = z.record(z.string().min(1), z.unknown());
 
@@ -207,21 +249,23 @@ const optionInput = z.object({
 });
 
 /**
- * Persist a changed definition and/or view. The only writer of those two
- * columns, so every change passes through the same JSON shapes.
+ * Persist a changed definition and/or views. The only writer of those two
+ * columns, so every change passes through the same JSON shapes — and a
+ * property change that every view must follow lands in the same row update.
  */
 async function writeDefinition(
   db: Db,
   id: string,
-  data: { properties?: PropertyDef[]; view?: DatabaseView },
+  data: { properties?: PropertyDef[]; views?: DatabaseView[]; name?: string },
 ): Promise<DatabaseRow> {
   return db.pageDatabase.update({
     where: { id },
     data: {
+      ...(data.name !== undefined ? { name: data.name } : {}),
       ...(data.properties
         ? { properties: data.properties as unknown as Prisma.InputJsonValue }
         : {}),
-      ...(data.view ? { view: data.view as unknown as Prisma.InputJsonValue } : {}),
+      ...(data.views ? { views: data.views as unknown as Prisma.InputJsonValue } : {}),
     },
     select: DATABASE_SELECT,
   });
@@ -392,7 +436,7 @@ export const databaseRouter = createTRPCRouter({
           workspaceId: page.workspaceId,
           name: input.name.trim(),
           properties: [title] as unknown as Prisma.InputJsonValue,
-          view: emptyView([title.id]) as unknown as Prisma.InputJsonValue,
+          views: [newView("Table", [title.id])] as unknown as Prisma.InputJsonValue,
           titlePropertyId: title.id,
           createdById: userId,
         },
@@ -634,8 +678,8 @@ export const databaseRouter = createTRPCRouter({
     }),
 
   /**
-   * The database's rows with their typed values through the saved view —
-   * its sort and filters — or through `view`, a whole view the caller passes
+   * The database's rows with their typed values through a saved view — the
+   * one `viewId` names, else the first — or through `view`, settings the caller passes
    * instead (the table block while a filter is being tried; the CLI's
    * `--sort`/`--filter`). One statement from `compileRowQuery`; `cursor`
    * continues a page. `columns` is the visible property ids in view order;
@@ -646,7 +690,10 @@ export const databaseRouter = createTRPCRouter({
     .input(
       z.object({
         id: z.string(),
-        view: databaseViewSchema.optional(),
+        /** A named view to read through; absent (or gone) reads the first view. */
+        viewId: z.string().optional(),
+        /** A whole set of view settings to use instead of any saved view. */
+        view: databaseViewSettingsSchema.optional(),
         limit: z.number().int().min(1).max(200).default(50),
         cursor: z.string().optional(),
       }),
@@ -655,7 +702,7 @@ export const databaseRouter = createTRPCRouter({
       const database = await loadDatabase(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "view");
       const properties = parseProperties(database.properties);
-      const view = input.view ?? parseView(database.view);
+      const view = input.view ?? resolveView(parseViews(database.views), input.viewId);
       if (input.view) assertViewResolves(properties, input.view);
 
       let rows: RowQueryRecord[];
@@ -740,7 +787,7 @@ export const databaseRouter = createTRPCRouter({
       const database = await loadDatabase(ctx.db, input.id);
       await ensurePageAccess(ctx.db, userId, database.page, "edit");
       const properties = parseProperties(database.properties);
-      const view = parseView(database.view);
+      const views = parseViews(database.views);
       const { columns, preview } = resolveCsv(properties, input.csv, input.mapping);
       await resolvePersonEmails(ctx.db, database.workspaceId, columns, preview);
 
@@ -772,9 +819,7 @@ export const databaseRouter = createTRPCRouter({
         if (changed) {
           await writeDefinition(tx, database.id, {
             properties: next,
-            view: view.propertyOrder.length
-              ? { ...view, propertyOrder: [...view.propertyOrder, ...added.map((p) => p.id)] }
-              : view,
+            views: withAppendedColumns(views, added.map((p) => p.id)),
           });
         }
         const ids: string[] = [];
@@ -848,31 +893,170 @@ export const databaseRouter = createTRPCRouter({
     }),
 
   /**
-   * Rename the database or replace its saved view — whole, never merged
-   * (ADR-0078 §6: one view per block). A view that names a property the
-   * database does not have is refused rather than trimmed.
+   * Rename the database. `view` replaces the **first** view's settings —
+   * whole, never merged — and is kept for one release after V5 for clients
+   * from before named views; use `updateView` instead. A view that names a
+   * property the database does not have is refused rather than trimmed.
    */
   update: protectedProcedure
     .input(
       z.object({
         id: z.string(),
         name: boundedText("Name", TEXT_LIMITS.LABEL, { min: 1 }).optional(),
-        view: databaseViewSchema.optional(),
+        /** @deprecated Writes the first view; use `updateView`. Removed in the release after V5. */
+        view: databaseViewSettingsSchema.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const database = await loadDatabase(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
+      const properties = parseProperties(database.properties);
+      let views: DatabaseView[] | undefined;
       if (input.view) {
-        assertViewResolves(parseProperties(database.properties), input.view);
+        const settings = pruneStaleWidths(properties, input.view);
+        assertViewResolves(properties, settings);
+        // Whole replacement, as before named views: the first view keeps its
+        // identity and layout options, but a setting the caller left out
+        // (an optional sort or widths) is cleared, not inherited.
+        const [first, ...rest] = parseViews(database.views);
+        const {
+          sort: _sort,
+          filters: _filters,
+          hiddenPropertyIds: _hidden,
+          propertyOrder: _order,
+          columnWidths: _widths,
+          ...identity
+        } = first!;
+        views = [{ ...identity, ...settings }, ...rest];
       }
-      const updated = await ctx.db.pageDatabase.update({
-        where: { id: database.id },
-        data: {
-          ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-          ...(input.view ? { view: input.view as unknown as Prisma.InputJsonValue } : {}),
-        },
-        select: DATABASE_SELECT,
+      const updated = await writeDefinition(ctx.db, database.id, {
+        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+        ...(views ? { views } : {}),
+      });
+      reindex(ctx.db, database.pageId);
+      return presentDatabase(updated);
+    }),
+
+  /**
+   * Add a named view (ADR-0089 §1): a copy of `copyFrom` (another view of
+   * this database), or an empty table view, with `view` settings laid over
+   * it. It goes last. The block that shows it names it in its marker.
+   */
+  addView: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        name: viewNameInput,
+        layout: layoutInput.optional(),
+        copyFrom: z.string().optional(),
+        view: databaseViewSettingsSchema.partial().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const database = await loadDatabase(ctx.db, input.id);
+      await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
+      const properties = parseProperties(database.properties);
+      const views = parseViews(database.views);
+      const base = input.copyFrom ? requireView(views, input.copyFrom) : null;
+      const fresh = newView(input.name.trim(), base ? [] : [...(views[0]?.propertyOrder ?? [])]);
+      const added: DatabaseView = {
+        ...(base ?? fresh),
+        ...Object.fromEntries(Object.entries(input.view ?? {}).filter(([, value]) => value !== undefined)),
+        id: fresh.id,
+        name: input.name.trim(),
+        layout: input.layout ?? base?.layout ?? "table",
+      };
+      assertViewResolves(properties, added);
+      const updated = await writeDefinition(ctx.db, database.id, { views: [...views, added] });
+      reindex(ctx.db, database.pageId);
+      return { view: added, marker: databaseMarker(database.id, added.id), database: presentDatabase(updated) };
+    }),
+
+  /**
+   * Change one view: rename it, change its layout, or replace any of its
+   * settings. Fields left out keep their value; `sort: null` clears the
+   * sort. Every other view is untouched.
+   */
+  updateView: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        viewId: z.string(),
+        patch: z.object({
+          name: viewNameInput.optional(),
+          layout: layoutInput.optional(),
+          sort: databaseViewSettingsSchema.shape.sort.unwrap().nullable().optional(),
+          filters: databaseViewSettingsSchema.shape.filters.removeDefault().optional(),
+          hiddenPropertyIds: z.string().array().optional(),
+          propertyOrder: z.string().array().optional(),
+          columnWidths: databaseViewSettingsSchema.shape.columnWidths,
+        }),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const database = await loadDatabase(ctx.db, input.id);
+      await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
+      const properties = parseProperties(database.properties);
+      const views = parseViews(database.views);
+      const current = requireView(views, input.viewId);
+      const { sort, name, ...rest } = input.patch;
+      const changes = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined));
+      const next: DatabaseView = pruneStaleWidths(properties, {
+        ...current,
+        ...changes,
+        ...(name !== undefined ? { name: name.trim() } : {}),
+        ...(sort !== undefined ? { sort: sort ?? undefined } : {}),
+      });
+      assertViewResolves(properties, next);
+      const updated = await writeDefinition(ctx.db, database.id, {
+        views: views.map((view) => (view.id === current.id ? next : view)),
+      });
+      reindex(ctx.db, database.pageId);
+      return { view: next, database: presentDatabase(updated) };
+    }),
+
+  /**
+   * Remove a view. A block whose marker names it shows the first view from
+   * then on (its marker is not rewritten). The last view cannot be removed.
+   */
+  removeView: protectedProcedure
+    .input(z.object({ id: z.string(), viewId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const database = await loadDatabase(ctx.db, input.id);
+      await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
+      const views = parseViews(database.views);
+      const current = requireView(views, input.viewId);
+      if (views.length === 1) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "A database keeps at least one view" });
+      }
+      const updated = await writeDefinition(ctx.db, database.id, {
+        views: views.filter((view) => view.id !== current.id),
+      });
+      reindex(ctx.db, database.pageId);
+      return presentDatabase(updated);
+    }),
+
+  /** Set the view order to `viewIds`, which must name every view once. The first is the default. */
+  reorderViews: protectedProcedure
+    .input(z.object({ id: z.string(), viewIds: z.string().array().min(1) }))
+    .mutation(async ({ ctx, input }) => {
+      const database = await loadDatabase(ctx.db, input.id);
+      await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
+      const views = parseViews(database.views);
+      const byId = new Map(views.map((view) => [view.id, view]));
+      const unique = new Set(input.viewIds);
+      const isPermutation =
+        unique.size === input.viewIds.length &&
+        unique.size === views.length &&
+        input.viewIds.every((id) => byId.has(id));
+      if (!isPermutation) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "viewIds must list every view of the database exactly once",
+        });
+      }
+      const updated = await writeDefinition(ctx.db, database.id, {
+        views: input.viewIds.map((id) => byId.get(id)!),
       });
       reindex(ctx.db, database.pageId);
       return presentDatabase(updated);
@@ -903,7 +1087,7 @@ export const databaseRouter = createTRPCRouter({
       const database = await loadDatabase(ctx.db, input.id);
       await ensurePageAccess(ctx.db, userId, database.page, "edit");
       const properties = parseProperties(database.properties);
-      const view = parseView(database.view);
+      const views = parseViews(database.views);
 
       assertUniquePropertyName(properties, input.name);
       if (input.options && !hasOptions(input.type)) {
@@ -967,24 +1151,19 @@ export const databaseRouter = createTRPCRouter({
           : {}),
         ...(relation ? { relation } : {}),
       };
-      // An explicit column order grows by the new column; an empty order
-      // keeps following definition order.
-      const grow = (current: DatabaseView, id: string): DatabaseView =>
-        current.propertyOrder.length
-          ? { ...current, propertyOrder: [...current.propertyOrder, id] }
-          : current;
-
+      // Every view grows by the new column (an empty order keeps following
+      // definition order, so it shows last there anyway).
       const { updated, reverse } = await ctx.db.$transaction(async (tx) => {
         const written = await writeDefinition(tx, database.id, {
           properties: [...properties, def],
-          view: grow(view, def.id),
+          views: withAppendedColumns(views, [def.id]),
         });
         if (!target || target.id === database.id) return { updated: written, reverse: null };
         const targetProperties = parseProperties(target.properties);
         const reverseDef = reversePropertyFor(database, def, targetProperties);
         await writeDefinition(tx, target.id, {
           properties: [...targetProperties, reverseDef],
-          view: grow(parseView(target.view), reverseDef.id),
+          views: withAppendedColumns(parseViews(target.views), [reverseDef.id]),
         });
         return { updated: written, reverse: { databaseId: target.id, property: reverseDef } };
       });
@@ -1074,7 +1253,7 @@ export const databaseRouter = createTRPCRouter({
       const database = await loadDatabase(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
       const properties = parseProperties(database.properties);
-      const view = parseView(database.view);
+      const views = parseViews(database.views);
       const def = requireProperty(properties, input.propertyId);
       if (def.type === "title" || def.id === database.titlePropertyId) {
         throw new TRPCError({
@@ -1083,7 +1262,7 @@ export const databaseRouter = createTRPCRouter({
         });
       }
       if (def.type !== "relation") {
-        const updated = await writeDefinition(ctx.db, database.id, withoutProperty(properties, view, def.id));
+        const updated = await writeDefinition(ctx.db, database.id, withoutProperty(properties, views, def.id));
         reindex(ctx.db, database.pageId);
         return presentDatabase(updated);
       }
@@ -1095,13 +1274,13 @@ export const databaseRouter = createTRPCRouter({
 
       const updated = await ctx.db.$transaction(async (tx) => {
         await tx.databaseRelation.deleteMany({ where: { databaseId: database.id, propertyId: def.id } });
-        const written = await writeDefinition(tx, database.id, withoutProperty(properties, view, def.id));
+        const written = await writeDefinition(tx, database.id, withoutProperty(properties, views, def.id));
         if (other && inverse) {
           await tx.databaseRelation.deleteMany({ where: { databaseId: other.id, propertyId: inverse.id } });
           await writeDefinition(
             tx,
             other.id,
-            withoutProperty(parseProperties(other.properties), parseView(other.view), inverse.id),
+            withoutProperty(parseProperties(other.properties), parseViews(other.views), inverse.id),
           );
         }
         return written;
@@ -1111,14 +1290,14 @@ export const databaseRouter = createTRPCRouter({
       return presentDatabase(updated);
     }),
 
-  /** Set the definition order — and the view's column order — to `propertyIds`, which must name every property once. */
+  /** Set the definition order — and every view's column order — to `propertyIds`, which must name every property once. */
   reorderProperties: protectedProcedure
     .input(z.object({ id: z.string(), propertyIds: z.string().array().min(1) }))
     .mutation(async ({ ctx, input }) => {
       const database = await loadDatabase(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "edit");
       const properties = parseProperties(database.properties);
-      const view = parseView(database.view);
+      const views = parseViews(database.views);
 
       const byId = new Map(properties.map((p) => [p.id, p]));
       const unique = new Set(input.propertyIds);
@@ -1134,7 +1313,7 @@ export const databaseRouter = createTRPCRouter({
       }
       const updated = await writeDefinition(ctx.db, database.id, {
         properties: input.propertyIds.map((id) => byId.get(id)!),
-        view: { ...view, propertyOrder: [...input.propertyIds] },
+        views: mapViews(views, (view) => ({ ...view, propertyOrder: [...input.propertyIds] })),
       });
       reindex(ctx.db, database.pageId);
       return presentDatabase(updated);

@@ -129,7 +129,7 @@ function databaseRow(overrides: Record<string, unknown> = {}) {
       { id: TITLE_ID, name: "Name", type: "title" },
       { id: STATUS_ID, name: "Status", type: "text" },
     ],
-    view: { filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID] },
+    views: [{ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID] }],
     titlePropertyId: TITLE_ID,
     detachedAt: null,
     createdById: OWNER,
@@ -198,7 +198,7 @@ describe("database.create", () => {
       workspaceId: string;
       properties: { id: string; type: string; name: string }[];
       titlePropertyId: string;
-      view: { propertyOrder: string[] };
+      views: { id: string; name: string; layout: string; propertyOrder: string[] }[];
     };
     expect(data.name).toBe("Metrics");
     expect(data.pageId).toBe(PAGE_ID);
@@ -206,7 +206,8 @@ describe("database.create", () => {
     expect(data.properties).toHaveLength(1);
     expect(data.properties[0]).toMatchObject({ type: "title", name: "Name" });
     expect(data.titlePropertyId).toBe(data.properties[0]!.id);
-    expect(data.view.propertyOrder).toEqual([data.properties[0]!.id]);
+    expect(data.views).toHaveLength(1);
+    expect(data.views[0]).toMatchObject({ name: "Table", layout: "table", propertyOrder: [data.properties[0]!.id] });
     expect(created.marker).toBe(databaseMarker(DB_ID));
     expect(created.page).toEqual({ id: PAGE_ID, title: "Data strategy" });
   });
@@ -361,12 +362,12 @@ describe("database.listRows, update and get", () => {
   it("the saved view's sort and filters compile into the statement", async () => {
     db.pageDatabase.findUnique.mockResolvedValue(
       databaseRow({
-        view: {
+        views: [{ id: "v1", name: "Table", layout: "table",
           sort: { propertyId: STATUS_ID, direction: "desc" },
           filters: [{ propertyId: STATUS_ID, op: "isNotEmpty" }],
           hiddenPropertyIds: [STATUS_ID],
           propertyOrder: [TITLE_ID, STATUS_ID],
-        },
+        }],
       }) as never,
     );
     const caller = createMockCaller({ userId: MEMBER, db });
@@ -409,12 +410,203 @@ describe("database.listRows, update and get", () => {
     const caller = createMockCaller({ userId: OWNER, db });
     const next = { sort: { propertyId: STATUS_ID, direction: "asc" as const }, filters: [], hiddenPropertyIds: [], propertyOrder: [STATUS_ID, TITLE_ID] };
     const result = await caller.database.update({ id: DB_ID, name: " Metrics 2 ", view: next });
-    expect(db.pageDatabase.update.mock.calls[0]![0].data).toEqual({ name: "Metrics 2", view: next });
-    expect(result.view).toEqual(next);
+    // The compatibility `view` writes the first view, keeping its id and name.
+    expect(db.pageDatabase.update.mock.calls[0]![0].data).toEqual({
+      name: "Metrics 2",
+      views: [{ id: "v1", name: "Table", layout: "table", ...next }],
+    });
+    expect(result.view).toEqual({ id: "v1", name: "Table", layout: "table", ...next });
 
     await expect(
       caller.database.update({ id: DB_ID, view: { ...next, hiddenPropertyIds: ["gone"] } }),
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("listRows reads through the view viewId names, and through the first view when it is gone", async () => {
+    db.pageDatabase.findUnique.mockResolvedValue(
+      databaseRow({
+        views: [
+          { id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [] },
+          { id: "v2", name: "Filled", layout: "table", filters: [{ propertyId: STATUS_ID, op: "isNotEmpty" }], hiddenPropertyIds: [STATUS_ID], propertyOrder: [] },
+        ],
+      }) as never,
+    );
+    const caller = createMockCaller({ userId: MEMBER, db });
+    const second = await caller.database.listRows({ id: DB_ID, viewId: "v2" });
+    expect(compiled().text).toContain("NOT (COALESCE");
+    expect(second.columns).toEqual([TITLE_ID]);
+    const gone = await caller.database.listRows({ id: DB_ID, viewId: "deleted" });
+    expect(compiled(1).text).not.toContain("NOT (COALESCE");
+    expect(gone.columns).toEqual([TITLE_ID, STATUS_ID]);
+  });
+
+  it("addView appends a named view (copied or fresh) and returns the marker naming it; refuses board for now and unknown properties", async () => {
+    db.pageDatabase.update.mockImplementation(((args: { data: Record<string, unknown> }) =>
+      Promise.resolve({ ...databaseRow(), ...args.data })) as never);
+    const caller = createMockCaller({ userId: OWNER, db });
+    const added = await caller.database.addView({
+      id: DB_ID,
+      name: " Filled ",
+      view: { filters: [{ propertyId: STATUS_ID, op: "isNotEmpty" }] },
+    });
+    expect(added.view).toMatchObject({ name: "Filled", layout: "table", filters: [{ propertyId: STATUS_ID, op: "isNotEmpty" }] });
+    expect(added.view.id).toMatch(/^[a-z0-9]{12}$/);
+    expect(added.marker).toBe(`<!-- database:${DB_ID} view:${added.view.id} -->`);
+    const written = db.pageDatabase.update.mock.calls[0]![0].data as { views: { id: string; propertyOrder: string[] }[] };
+    expect(written.views.map((v) => v.id)).toEqual(["v1", added.view.id]);
+    // A fresh view starts with the first view's column order.
+    expect(written.views[1]!.propertyOrder).toEqual([TITLE_ID, STATUS_ID]);
+
+    const copy = await caller.database.addView({ id: DB_ID, name: "Copy", copyFrom: "v1" });
+    expect(copy.view.id).not.toBe("v1");
+    expect(copy.view.propertyOrder).toEqual([TITLE_ID, STATUS_ID]);
+
+    await expect(caller.database.addView({ id: DB_ID, name: "Board", layout: "board" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller.database.addView({ id: DB_ID, name: "Bad", copyFrom: "nope" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      caller.database.addView({ id: DB_ID, name: "Bad", view: { hiddenPropertyIds: ["gone"] } }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    install(db, "viewer");
+    const viewer = createMockCaller({ userId: MEMBER, db });
+    await expect(viewer.database.addView({ id: DB_ID, name: "Mine" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  describe("updateView, removeView, reorderViews", () => {
+    const twoViews = () =>
+      databaseRow({
+        views: [
+          { id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID] },
+          {
+            id: "v2",
+            name: "Filled",
+            layout: "table",
+            sort: { propertyId: STATUS_ID, direction: "asc" },
+            filters: [{ propertyId: STATUS_ID, op: "isNotEmpty" }],
+            hiddenPropertyIds: [],
+            propertyOrder: [],
+            columnWidths: { gone: 200, [STATUS_ID]: 180 },
+          },
+        ],
+      });
+    type WrittenViews = { views: { id: string; name: string; sort?: unknown; filters: unknown[]; hiddenPropertyIds: string[]; columnWidths?: Record<string, number> }[] };
+    const writtenViews = (call = 0) => (db.pageDatabase.update.mock.calls[call]![0].data as WrittenViews).views;
+
+    beforeEach(() => {
+      db.pageDatabase.findUnique.mockResolvedValue(twoViews() as never);
+      db.pageDatabase.update.mockImplementation(((args: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...twoViews(), ...args.data })) as never);
+    });
+
+    it("updateView merges the patch into that view only; sort null clears; stale widths drop; unknown properties are refused", async () => {
+      const caller = createMockCaller({ userId: OWNER, db });
+      const result = await caller.database.updateView({
+        id: DB_ID,
+        viewId: "v2",
+        patch: { name: " Has status ", sort: null, hiddenPropertyIds: [STATUS_ID] },
+      });
+      const [first, second] = writtenViews();
+      expect(first).toEqual(twoViews().views[0]);
+      expect(second).toMatchObject({ id: "v2", name: "Has status", hiddenPropertyIds: [STATUS_ID], filters: [{ propertyId: STATUS_ID, op: "isNotEmpty" }] });
+      expect(second!.sort).toBeUndefined();
+      expect(second!.columnWidths).toEqual({ [STATUS_ID]: 180 });
+      expect(result.view.name).toBe("Has status");
+
+      await expect(
+        caller.database.updateView({ id: DB_ID, viewId: "v2", patch: { filters: [{ propertyId: "gone", op: "isEmpty" }] } }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await expect(caller.database.updateView({ id: DB_ID, viewId: "nope", patch: {} })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(caller.database.updateView({ id: DB_ID, viewId: "v1", patch: { layout: "gallery" } })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+      install(db, "viewer");
+      const viewer = createMockCaller({ userId: MEMBER, db });
+      await expect(viewer.database.updateView({ id: DB_ID, viewId: "v1", patch: { name: "x" } })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
+
+    it("removeView drops the view and refuses to remove the last one", async () => {
+      const caller = createMockCaller({ userId: OWNER, db });
+      const result = await caller.database.removeView({ id: DB_ID, viewId: "v1" });
+      expect(writtenViews().map((v) => v.id)).toEqual(["v2"]);
+      expect(result.views.map((v) => v.id)).toEqual(["v2"]);
+      // The compatibility field follows the new first view.
+      expect(result.view.id).toBe("v2");
+
+      db.pageDatabase.findUnique.mockResolvedValue(databaseRow() as never);
+      db.pageDatabase.update.mockClear();
+      await expect(caller.database.removeView({ id: DB_ID, viewId: "v1" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(db.pageDatabase.update).not.toHaveBeenCalled();
+      await expect(caller.database.removeView({ id: DB_ID, viewId: "nope" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    });
+
+    it("reorderViews takes a permutation of the view ids and nothing else", async () => {
+      const caller = createMockCaller({ userId: OWNER, db });
+      await expect(caller.database.reorderViews({ id: DB_ID, viewIds: ["v2"] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await expect(caller.database.reorderViews({ id: DB_ID, viewIds: ["v2", "v2"] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      const result = await caller.database.reorderViews({ id: DB_ID, viewIds: ["v2", "v1"] });
+      expect(result.views.map((v) => v.id)).toEqual(["v2", "v1"]);
+    });
+
+    it("compatibility (one release): update {view} writes the first view's settings, keeping its id and name and every other view; reads return view = views[0]", async () => {
+      const caller = createMockCaller({ userId: OWNER, db });
+      const legacy = { filters: [{ propertyId: STATUS_ID, op: "isEmpty" as const }], hiddenPropertyIds: [], propertyOrder: [STATUS_ID, TITLE_ID] };
+      const result = await caller.database.update({ id: DB_ID, view: legacy });
+      const [first, second] = writtenViews();
+      expect(first).toMatchObject({ id: "v1", name: "Table", layout: "table", ...legacy });
+      expect(second).toEqual(twoViews().views[1]);
+      expect(result.view).toEqual(result.views[0]);
+      expect(result.view).toMatchObject({ id: "v1", ...legacy });
+
+      const read = await caller.database.get({ id: DB_ID });
+      expect(read.view).toEqual(read.views[0]);
+    });
+
+    it("compatibility: update {view} replaces the first view's settings whole — a sort or widths the caller left out are cleared", async () => {
+      const sorted = databaseRow({
+        views: [
+          {
+            id: "v1",
+            name: "Table",
+            layout: "table",
+            sort: { propertyId: STATUS_ID, direction: "desc" },
+            filters: [],
+            hiddenPropertyIds: [],
+            propertyOrder: [],
+            columnWidths: { [STATUS_ID]: 220 },
+          },
+        ],
+      });
+      db.pageDatabase.findUnique.mockResolvedValue(sorted as never);
+      db.pageDatabase.update.mockImplementation(((args: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...sorted, ...args.data })) as never);
+      const caller = createMockCaller({ userId: OWNER, db });
+      await caller.database.update({ id: DB_ID, view: { filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID] } });
+      const [first] = writtenViews();
+      expect(first).toEqual({ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID] });
+    });
+
+    it("property changes reach every view: add grows each explicit order, remove scrubs each view, reorder rewrites each order", async () => {
+      const caller = createMockCaller({ userId: OWNER, db });
+      const { property } = await caller.database.addProperty({ id: DB_ID, name: "Score", type: "number" });
+      const [a, b] = writtenViews() as unknown as { propertyOrder: string[] }[];
+      expect(a!.propertyOrder).toEqual([TITLE_ID, STATUS_ID, property.id]);
+      // An empty order keeps following definition order.
+      expect(b!.propertyOrder).toEqual([]);
+
+      db.pageDatabase.update.mockClear();
+      await caller.database.removeProperty({ id: DB_ID, propertyId: STATUS_ID });
+      const [c, d] = writtenViews() as unknown as { propertyOrder: string[]; filters: unknown[]; sort?: unknown; columnWidths?: Record<string, number> }[];
+      expect(c!.propertyOrder).toEqual([TITLE_ID]);
+      expect(d!.filters).toEqual([]);
+      expect(d!.sort).toBeUndefined();
+      expect(d!.columnWidths).toEqual({ gone: 200 });
+
+      db.pageDatabase.update.mockClear();
+      await caller.database.reorderProperties({ id: DB_ID, propertyIds: [STATUS_ID, TITLE_ID] });
+      expect((writtenViews() as unknown as { propertyOrder: string[] }[]).map((v) => v.propertyOrder)).toEqual([
+        [STATUS_ID, TITLE_ID],
+        [STATUS_ID, TITLE_ID],
+      ]);
+    });
   });
 
   it("get returns the parsed definition, the row count and the holding page", async () => {
@@ -445,9 +637,9 @@ describe("database properties", () => {
           ],
         },
       ],
-      view: { filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID, SELECT_ID] },
+      views: [{ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID, SELECT_ID] }],
     });
-  type Written = { properties?: { id: string; name: string; type: string; options?: { id: string; name: string; color: string }[] }[]; view?: { propertyOrder: string[]; hiddenPropertyIds: string[]; filters: unknown[] } };
+  type Written = { properties?: { id: string; name: string; type: string; options?: { id: string; name: string; color: string }[] }[]; views?: { propertyOrder: string[]; hiddenPropertyIds: string[]; filters: unknown[] }[] };
   const written = () => db.pageDatabase.update.mock.calls[0]![0].data as Written;
 
   beforeEach(() => {
@@ -474,7 +666,7 @@ describe("database properties", () => {
     expect(added.options!.map((o) => o.name)).toEqual(["Coverage", "Latency"]);
     expect(added.options![0]!.id).toHaveLength(12);
     expect(added.options![1]!.color).toBe("red");
-    expect(data.view!.propertyOrder).toEqual([TITLE_ID, STATUS_ID, SELECT_ID, added.id]);
+    expect(data.views![0]!.propertyOrder).toEqual([TITLE_ID, STATUS_ID, SELECT_ID, added.id]);
     expect(result.property.id).toBe(added.id);
     expect(result.database.properties).toHaveLength(4);
     expect(triggerPageEmbedding).toHaveBeenCalledWith(PAGE_ID);
@@ -543,7 +735,7 @@ describe("database properties", () => {
     await caller.database.removeProperty({ id: DB_ID, propertyId: STATUS_ID });
     const data = written();
     expect(data.properties!.map((p) => p.id)).toEqual([TITLE_ID, SELECT_ID]);
-    expect(data.view!.propertyOrder).toEqual([TITLE_ID, SELECT_ID]);
+    expect(data.views![0]!.propertyOrder).toEqual([TITLE_ID, SELECT_ID]);
     // Row values under the removed id stay put.
     expect(db.knowledgePage.update).not.toHaveBeenCalled();
     expect(db.knowledgePage.updateMany).not.toHaveBeenCalled();
@@ -985,7 +1177,7 @@ describe("page.get expands a database marker", () => {
           { id: TITLE_ID, name: "Name", type: "title" },
           { id: OWNER_ID, name: "Owner", type: "person" },
         ],
-        view: { filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, OWNER_ID] },
+        views: [{ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, OWNER_ID] }],
       }),
     ] as never);
     db.$queryRaw.mockResolvedValue([
@@ -1000,7 +1192,7 @@ describe("page.get expands a database marker", () => {
 
   it("projects through the saved view and says how many rows it left out", async () => {
     db.pageDatabase.findMany.mockResolvedValue([
-      databaseRow({ view: { sort: { propertyId: TITLE_ID, direction: "asc" }, filters: [], hiddenPropertyIds: [], propertyOrder: [] } }),
+      databaseRow({ views: [{ id: "v1", name: "Table", layout: "table", sort: { propertyId: TITLE_ID, direction: "asc" }, filters: [], hiddenPropertyIds: [], propertyOrder: [] }] }),
     ] as never);
     const many = Array.from({ length: 201 }, (_, i) => rowPage(`row-${i}`, `Row ${i}`, null));
     db.$queryRaw.mockResolvedValue(many as never);
@@ -1064,7 +1256,7 @@ describe("relations (ADR-0078 §5): edges both ways, the reverse column, resolve
       pageId: TARGET_PAGE,
       name: "Problems",
       properties: [{ id: "ptitle000002", name: "Name", type: "title" }, reverseDef],
-      view: { filters: [], hiddenPropertyIds: [], propertyOrder: [] },
+      views: [{ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [] }],
       titlePropertyId: "ptitle000002",
       page: { ...databaseRow().page, id: TARGET_PAGE, title: "Problem register" },
       ...overrides,
@@ -1471,7 +1663,7 @@ describe("CSV import (ADR-0078, V4): previewCsv and commitCsv", () => {
         { id: STATUS_ID, name: "Status", type: "text" },
         { id: SCORE_ID, name: "Score", type: "number" },
       ],
-      view: { filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID, SCORE_ID] },
+      views: [{ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [TITLE_ID, STATUS_ID, SCORE_ID] }],
     });
   const csv = ["Name,Score,Owner", "Alert latency,7,Ana", "Coverage,lots,Ben", "Uptime,,"].join("\n");
 
@@ -1525,9 +1717,9 @@ describe("CSV import (ADR-0078, V4): previewCsv and commitCsv", () => {
     const owner = result.properties[0]!;
     expect(owner).toMatchObject({ name: "Owner", type: "text" });
     expect(owner.id).toHaveLength(12);
-    const definition = db.pageDatabase.update.mock.calls[0]![0].data as { properties: { id: string }[]; view: { propertyOrder: string[] } };
+    const definition = db.pageDatabase.update.mock.calls[0]![0].data as { properties: { id: string }[]; views: { propertyOrder: string[] }[] };
     expect(definition.properties.map((p) => p.id)).toEqual([TITLE_ID, STATUS_ID, SCORE_ID, owner.id]);
-    expect(definition.view.propertyOrder).toEqual([TITLE_ID, STATUS_ID, SCORE_ID, owner.id]);
+    expect(definition.views[0]!.propertyOrder).toEqual([TITLE_ID, STATUS_ID, SCORE_ID, owner.id]);
 
     expect(result.created).toEqual(["row-1", "row-2"]);
     expect(result.skipped).toEqual([{ index: 1, errors: [{ header: "Score", propertyName: "Score", reason: 'expects a number, got "lots"' }] }]);
