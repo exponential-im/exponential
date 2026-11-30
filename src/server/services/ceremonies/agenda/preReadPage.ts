@@ -18,6 +18,8 @@ import { isAiConfigured } from "~/server/services/ai/requireAi";
 import { markdownToDocServer } from "~/server/services/prd/markdown-doc";
 import { recordPageRevision } from "~/server/services/pages/revisions";
 import { syncPageLinks } from "~/server/services/pages/page-links";
+import { recordPageActivity } from "~/server/services/pages/pageActivity";
+import { getEmbeddingTriggerService } from "~/server/services/embedding/EmbeddingTriggerService";
 import { formatNotesPageTitle, resolveNotesPageProjectId } from "../notesPage";
 import { readAgendaSnapshot, type AgendaItem, type AgendaSnapshot } from "./types";
 
@@ -267,7 +269,16 @@ export async function createPreReadPage(
   const body = renderPreReadMarkdown(groups, prose);
   const bodyDoc = markdownToDocServer(body);
 
-  const page = await db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
+    // Serialise concurrent clicks on this occurrence: the second caller waits
+    // here, then sees the first one's link and returns that page.
+    await tx.$queryRaw`SELECT 1 FROM "CeremonyOccurrence" WHERE "id" = ${occurrenceId} FOR UPDATE`;
+    const fresh = await tx.ceremonyOccurrence.findUnique({ where: { id: occurrenceId }, select: { agenda: true } });
+    const current = readAgendaSnapshot(fresh?.agenda) ?? agenda;
+    if (current.preReadPageId && current.preReadPageId !== agenda.preReadPageId) {
+      const winner = await tx.knowledgePage.findUnique({ where: { id: current.preReadPageId }, select: { id: true } });
+      if (winner) return { pageId: winner.id, created: false };
+    }
     const created = await tx.knowledgePage.create({
       data: {
         workspaceId: occurrence.workspaceId,
@@ -287,15 +298,20 @@ export async function createPreReadPage(
       authorId: userId,
       note: "Pre-read page created from this meeting's agenda",
     });
-    // Re-read inside the transaction so a regeneration in between keeps its sections.
-    const fresh = await tx.ceremonyOccurrence.findUnique({ where: { id: occurrenceId }, select: { agenda: true } });
-    const current = readAgendaSnapshot(fresh?.agenda) ?? agenda;
+    // `current` was read under the lock, so a regeneration that finished
+    // before it keeps its sections.
     await tx.ceremonyOccurrence.update({
       where: { id: occurrenceId },
       data: { agenda: { ...current, preReadPageId: created.id } as unknown as Prisma.InputJsonValue },
     });
-    return created;
+    return { pageId: created.id, created: true };
   });
 
-  return { pageId: page.id, created: true, hasProse: prose !== null };
+  if (!result.created) return { pageId: result.pageId, created: false, hasProse: null };
+
+  // Same follow-ups as `page.create`: the activity feed and semantic search.
+  await recordPageActivity(db, { pageId: result.pageId, action: "created", authorId: userId });
+  getEmbeddingTriggerService(db).triggerPageEmbedding(result.pageId);
+
+  return { pageId: result.pageId, created: true, hasProse: prose !== null };
 }
