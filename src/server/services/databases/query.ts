@@ -13,10 +13,13 @@
  * retyped without rewriting rows (`updateProperty`) may still hold values
  * of the old type, which read as empty rather than failing the statement.
  * Relation values are edges, not JSON (ADR-0078 §5), so their filters are
- * `EXISTS` over `DatabaseRelation` on the row and property.
+ * `EXISTS` over `DatabaseRelation` on the row and property. Formula values
+ * are never stored (ADR-0089 §4): a formula sorts and filters through
+ * {@link formulaSql}, the same arithmetic in SQL.
  */
 import { Prisma } from "@prisma/client";
 
+import type { FormulaAst } from "~/lib/databases/formula";
 import { validateValue } from "~/lib/databases/properties";
 import {
   findProperty,
@@ -63,8 +66,46 @@ function isListType(def: PropertyDef): boolean {
   return def.type === "multiSelect" || def.type === "person";
 }
 
+/**
+ * A formula as numeric SQL (ADR-0089 §4): each number property through the
+ * same guarded cast as its column, each formula reference inlined, and
+ * division by `NULLIF(…, 0)` so dividing by zero is NULL (an empty cell)
+ * rather than an error. NULL in, NULL out — the same as `evaluateFormula`.
+ */
+export function formulaSql(ast: FormulaAst, properties: readonly PropertyDef[], depth = 0): Prisma.Sql {
+  if (depth > 32) return Prisma.sql`NULL::numeric`;
+  switch (ast.kind) {
+    case "num":
+      return Prisma.sql`${ast.value}::numeric`;
+    case "prop": {
+      const def = properties.find((p) => p.id === ast.id);
+      if (!def) return Prisma.sql`NULL::numeric`;
+      if (def.type === "formula") {
+        return def.formula ? formulaSql(def.formula.expression, properties, depth + 1) : Prisma.sql`NULL::numeric`;
+      }
+      return def.type === "number" ? columnExpr(def, properties) : Prisma.sql`NULL::numeric`;
+    }
+    case "neg":
+      return Prisma.sql`(-${formulaSql(ast.arg, properties, depth + 1)})`;
+    case "bin": {
+      const left = formulaSql(ast.left, properties, depth + 1);
+      const right = formulaSql(ast.right, properties, depth + 1);
+      switch (ast.op) {
+        case "+":
+          return Prisma.sql`(${left} + ${right})`;
+        case "-":
+          return Prisma.sql`(${left} - ${right})`;
+        case "*":
+          return Prisma.sql`(${left} * ${right})`;
+        case "/":
+          return Prisma.sql`(${left} / NULLIF(${right}, 0))`;
+      }
+    }
+  }
+}
+
 /** The expression a property reads as, for ordering and range comparison. */
-function columnExpr(def: PropertyDef): Prisma.Sql {
+function columnExpr(def: PropertyDef, properties: readonly PropertyDef[]): Prisma.Sql {
   switch (def.type) {
     case "title":
       return Prisma.sql`"title"`;
@@ -81,6 +122,8 @@ function columnExpr(def: PropertyDef): Prisma.Sql {
       return Prisma.sql`(CASE WHEN jsonb_typeof("properties"->${def.id}) = 'number' THEN ("properties"->>${def.id})::numeric END)`;
     case "checkbox":
       return Prisma.sql`(CASE WHEN jsonb_typeof("properties"->${def.id}) = 'boolean' THEN ("properties"->>${def.id})::boolean END)`;
+    case "formula":
+      return def.formula ? formulaSql(def.formula.expression, properties) : Prisma.sql`NULL::numeric`;
     default:
       return Prisma.sql`"properties"->>${def.id}`;
   }
@@ -165,8 +208,39 @@ function compileRelationFilter(def: PropertyDef, filter: Filter): Prisma.Sql {
   }
 }
 
-function compileFilter(def: PropertyDef, filter: Filter): Prisma.Sql {
+/** A formula filter's number. */
+function formulaValue(def: PropertyDef, filter: Filter): number {
+  const value = typeof filter.value === "string" ? Number(filter.value.trim()) : filter.value;
+  if (typeof value !== "number" || !Number.isFinite(value) || (typeof filter.value === "string" && filter.value.trim() === "")) {
+    fail(def, filter.op, "needs a number");
+  }
+  return value;
+}
+
+/** A formula is a computed number: the number comparisons over its SQL, nothing stored to contain. */
+function compileFormulaFilter(def: PropertyDef, filter: Filter, properties: readonly PropertyDef[]): Prisma.Sql {
+  const expr = columnExpr(def, properties);
+  switch (filter.op) {
+    case "isEmpty":
+      return Prisma.sql`(${expr}) IS NULL`;
+    case "isNotEmpty":
+      return Prisma.sql`(${expr}) IS NOT NULL`;
+    case "eq":
+      return Prisma.sql`(${expr}) = ${formulaValue(def, filter)}::numeric`;
+    case "neq":
+      return Prisma.sql`(${expr}) IS DISTINCT FROM ${formulaValue(def, filter)}::numeric`;
+    case "gt":
+      return Prisma.sql`(${expr}) > ${formulaValue(def, filter)}::numeric`;
+    case "lt":
+      return Prisma.sql`(${expr}) < ${formulaValue(def, filter)}::numeric`;
+    default:
+      fail(def, filter.op, "is not supported on a formula property");
+  }
+}
+
+function compileFilter(def: PropertyDef, filter: Filter, properties: readonly PropertyDef[]): Prisma.Sql {
   if (def.type === "relation") return compileRelationFilter(def, filter);
+  if (def.type === "formula") return compileFormulaFilter(def, filter, properties);
   const computed =
     def.type === "createdTime" || def.type === "lastEditedTime" || def.type === "createdBy";
   switch (filter.op) {
@@ -212,16 +286,16 @@ function compileFilter(def: PropertyDef, filter: Filter): Prisma.Sql {
         const at = new Date(String(filter.value));
         if (Number.isNaN(at.getTime())) fail(def, filter.op, "needs an ISO date");
         return greater
-          ? Prisma.sql`${columnExpr(def)} > ${at}`
-          : Prisma.sql`${columnExpr(def)} < ${at}`;
+          ? Prisma.sql`${columnExpr(def, properties)} > ${at}`
+          : Prisma.sql`${columnExpr(def, properties)} < ${at}`;
       }
       if (def.type !== "number" && def.type !== "date") {
         fail(def, filter.op, `is not supported on a ${def.type} property`);
       }
       const value = scalarValue(def, filter);
       return greater
-        ? Prisma.sql`${columnExpr(def)} > ${value}`
-        : Prisma.sql`${columnExpr(def)} < ${value}`;
+        ? Prisma.sql`${columnExpr(def, properties)} > ${value}`
+        : Prisma.sql`${columnExpr(def, properties)} < ${value}`;
     }
     case "anyOf": {
       const values = listValues(def, filter);
@@ -251,7 +325,7 @@ export function compileRowQuery(input: RowQueryInput): Prisma.Sql {
         filter.propertyId,
       );
     }
-    where.push(compileFilter(def, filter));
+    where.push(compileFilter(def, filter, input.properties));
   }
 
   const order: Prisma.Sql[] = [];
@@ -265,8 +339,8 @@ export function compileRowQuery(input: RowQueryInput): Prisma.Sql {
     }
     order.push(
       input.view.sort.direction === "desc"
-        ? Prisma.sql`${columnExpr(def)} DESC NULLS LAST`
-        : Prisma.sql`${columnExpr(def)} ASC NULLS LAST`,
+        ? Prisma.sql`${columnExpr(def, input.properties)} DESC NULLS LAST`
+        : Prisma.sql`${columnExpr(def, input.properties)} ASC NULLS LAST`,
     );
   }
   // Creation order is the default and the tie-break, so paging is stable.
