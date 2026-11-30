@@ -151,6 +151,12 @@ export interface AgendaSnapshot {
    * was recorded.
    */
   sentRecipientCount?: number | null;
+  /**
+   * The pre-read page made from this agenda (`createPreReadPage`). Carried
+   * across regeneration so a second click opens the same page; the page is
+   * a snapshot and does not follow later regenerations.
+   */
+  preReadPageId?: string | null;
 }
 
 /** One section of the ceremony's template, as stored in `Ceremony.agendaTemplate`. */

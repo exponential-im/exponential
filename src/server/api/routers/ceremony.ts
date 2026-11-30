@@ -17,6 +17,7 @@ import { CEREMONY_ICON_KEYS } from "~/lib/ceremonies/icons";
 import { backfillWorkspaceAttachments } from "~/server/services/ceremonies/autoAttach";
 import { recordOccurrenceCaptured, recordOccurrencesScheduled } from "~/server/services/ceremonies/activity";
 import { generateAgenda } from "~/server/services/ceremonies/agenda/generateAgenda";
+import { createPreReadPage } from "~/server/services/ceremonies/agenda/preReadPage";
 import { agendaChangedSinceSent, circulateAgenda } from "~/server/services/ceremonies/agenda/circulateAgenda";
 import { addAgendaItem, reorderAgendaItems, resolveAgendaItem } from "~/server/services/ceremonies/agenda/items";
 import { postAgendaToMatrix, removeAgendaFromMatrix } from "~/server/services/ceremonies/agenda/postAgendaToMatrix";
@@ -747,6 +748,31 @@ export const ceremonyRouter = createTRPCRouter({
         ({ circulated } = await circulateAgenda(ctx.db, occurrence.id, { actorUserId: userId, force: true }));
       }
       return { ...generated, circulated };
+    }),
+
+  /**
+   * Create the occurrence's pre-read page from its agenda: the items under
+   * five headings, with a short model-written lead-in for each. Returns the
+   * existing page on a second call. Ceremony owner (or workspace owner/admin)
+   * only, like generating the agenda.
+   */
+  createPreReadPage: protectedProcedure
+    .input(z.object({ workspaceId: z.string(), occurrenceId: z.string() }))
+    .use(requireWorkspaceMembership("edit"))
+    .mutation(async ({ ctx, input }) => {
+      const userId = ctx.session.user.id;
+      const occurrence = await ctx.db.ceremonyOccurrence.findFirst({
+        where: { id: input.occurrenceId, workspaceId: input.workspaceId },
+        select: { id: true, agenda: true, ceremony: { select: { ownerId: true } } },
+      });
+      if (!occurrence) throw new TRPCError({ code: "NOT_FOUND", message: "Occurrence not found" });
+      if (!(await canManageCeremony(ctx.db, userId, input.workspaceId, occurrence.ceremony.ownerId))) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Only the ceremony owner can create its pre-read page" });
+      }
+      if (!readAgendaSnapshot(occurrence.agenda)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Generate the agenda first" });
+      }
+      return createPreReadPage(ctx.db, occurrence.id, userId);
     }),
 
   /**
