@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 // Both pull in the database client; these tests exercise the pure parts only.
-vi.mock("~/server/services/embedding/EmbeddingTriggerService", () => ({ getEmbeddingTriggerService: vi.fn() }));
+vi.mock("~/server/services/embedding/EmbeddingTriggerService", () => ({ getEmbeddingTriggerService: () => ({ triggerPageEmbedding: vi.fn() }) }));
 vi.mock("~/server/services/pages/pageActivity", () => ({ recordPageActivity: vi.fn() }));
 import {
   buildPreReadInput,
@@ -106,5 +106,73 @@ describe("buildAgenda keeps the pre-read page link", () => {
   it("carries preReadPageId across regeneration", () => {
     const rebuilt = buildAgenda([], [], { ...agenda, preReadPageId: "page-1" }, new Date("2026-11-25T00:00:00Z"));
     expect(rebuilt.preReadPageId).toBe("page-1");
+  });
+});
+
+vi.mock("~/server/services/pages/revisions", () => ({ recordPageRevision: vi.fn() }));
+vi.mock("~/server/services/pages/page-links", () => ({ syncPageLinks: vi.fn() }));
+
+describe("createPreReadPage writes like every other agenda writer", () => {
+  /** A fake db whose stored agenda can be changed by "another writer" mid-flight. */
+  function fakeDb(opts: { conflictOnce?: boolean } = {}) {
+    let stored: AgendaSnapshot = { ...agenda };
+    const pages = new Set<string>(["page-winner"]);
+    const isolation: unknown[] = [];
+    let created = 0;
+    let conflicted = false;
+    const tx = {
+      $queryRaw: vi.fn(),
+      ceremonyOccurrence: {
+        findUnique: vi.fn(async () => ({ agenda: stored })),
+        update: vi.fn(async ({ data }: { data: { agenda: AgendaSnapshot } }) => {
+          if (opts.conflictOnce && !conflicted) {
+            conflicted = true;
+            // Another click committed first; this transaction fails to serialise.
+            stored = { ...stored, preReadPageId: "page-winner" };
+            throw Object.assign(new Error("serialization failure"), { code: "P2034" });
+          }
+          stored = data.agenda;
+        }),
+      },
+      knowledgePage: {
+        create: vi.fn(async () => ({ id: `page-${++created}` })),
+        findUnique: vi.fn(async ({ where }: { where: { id: string } }) => (pages.has(where.id) ? { id: where.id } : null)),
+      },
+    };
+    const db = {
+      ceremonyOccurrence: {
+        findUniqueOrThrow: vi.fn(async () => ({
+          id: "occ-1",
+          workspaceId: "ws-1",
+          scheduledStart: new Date("2026-12-01T09:00:00Z"),
+          agenda: stored,
+          ceremony: { name: "Product Prioritisation", timezone: "Europe/Berlin", projects: [] },
+        })),
+      },
+      knowledgePage: tx.knowledgePage,
+      $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>, o?: { isolationLevel?: unknown }) => {
+        isolation.push(o?.isolationLevel);
+        return fn(tx);
+      }),
+    };
+    return { db, isolation, stored: () => stored };
+  }
+
+  it("uses a serializable transaction and stores the link", async () => {
+    const { createPreReadPage } = await import("../preReadPage");
+    const f = fakeDb();
+    const res = await createPreReadPage(f.db as never, "occ-1", "user-1", { invoke: async () => "{}" });
+    expect(f.isolation).toEqual(["Serializable"]);
+    expect(res).toMatchObject({ pageId: "page-1", created: true });
+    expect(f.stored().preReadPageId).toBe("page-1");
+  });
+
+  it("on a serialization conflict, retries and returns the page the other writer linked", async () => {
+    const { createPreReadPage } = await import("../preReadPage");
+    const f = fakeDb({ conflictOnce: true });
+    const res = await createPreReadPage(f.db as never, "occ-1", "user-1", { invoke: async () => "{}" });
+    expect(f.isolation).toHaveLength(2);
+    expect(res).toEqual({ pageId: "page-winner", created: false, hasProse: null });
+    expect(f.stored().preReadPageId).toBe("page-winner");
   });
 });
