@@ -1153,23 +1153,24 @@ export const databaseRouter = createTRPCRouter({
       };
       // Every view grows by the new column (an empty order keeps following
       // definition order, so it shows last there anyway).
-      const { updated, reverse } = await ctx.db.$transaction(async (tx) => {
-        const written = await writeDefinition(tx, database.id, {
+      const reverse = await ctx.db.$transaction(async (tx) => {
+        await writeDefinition(tx, database.id, {
           properties: [...properties, def],
           views: withAppendedColumns(views, [def.id]),
         });
-        if (!target || target.id === database.id) return { updated: written, reverse: null };
+        if (!target || target.id === database.id) return null;
         const targetProperties = parseProperties(target.properties);
         const reverseDef = reversePropertyFor(database, def, targetProperties);
         await writeDefinition(tx, target.id, {
           properties: [...targetProperties, reverseDef],
           views: withAppendedColumns(parseViews(target.views), [reverseDef.id]),
         });
-        return { updated: written, reverse: { databaseId: target.id, property: reverseDef } };
+        return { databaseId: target.id, property: reverseDef };
       });
       reindex(ctx.db, database.pageId);
       if (reverse && target) reindex(ctx.db, target.pageId);
-      return { property: def, database: presentDatabase(updated), reverse };
+      // Only what changed (D-0104): callers re-read the database when they need it.
+      return { property: def, reverse };
     }),
 
   /**
@@ -1232,11 +1233,11 @@ export const databaseRouter = createTRPCRouter({
         delete next.options;
       }
 
-      const updated = await writeDefinition(ctx.db, database.id, {
+      await writeDefinition(ctx.db, database.id, {
         properties: properties.map((p) => (p.id === current.id ? next : p)),
       });
       reindex(ctx.db, database.pageId);
-      return { property: next, database: presentDatabase(updated) };
+      return { property: next };
     }),
 
   /**
@@ -1262,9 +1263,9 @@ export const databaseRouter = createTRPCRouter({
         });
       }
       if (def.type !== "relation") {
-        const updated = await writeDefinition(ctx.db, database.id, withoutProperty(properties, views, def.id));
+        await writeDefinition(ctx.db, database.id, withoutProperty(properties, views, def.id));
         reindex(ctx.db, database.pageId);
-        return presentDatabase(updated);
+        return { property: def, reverse: null };
       }
 
       // The other side of a two-way relation, if it still has its column.
@@ -1272,9 +1273,9 @@ export const databaseRouter = createTRPCRouter({
       const other = otherId && otherId !== database.id ? await loadDatabase(ctx.db, otherId).catch(() => null) : null;
       const inverse = other ? inverseProperty(def, database.id, parseProperties(other.properties)) : undefined;
 
-      const updated = await ctx.db.$transaction(async (tx) => {
+      await ctx.db.$transaction(async (tx) => {
         await tx.databaseRelation.deleteMany({ where: { databaseId: database.id, propertyId: def.id } });
-        const written = await writeDefinition(tx, database.id, withoutProperty(properties, views, def.id));
+        await writeDefinition(tx, database.id, withoutProperty(properties, views, def.id));
         if (other && inverse) {
           await tx.databaseRelation.deleteMany({ where: { databaseId: other.id, propertyId: inverse.id } });
           await writeDefinition(
@@ -1283,11 +1284,11 @@ export const databaseRouter = createTRPCRouter({
             withoutProperty(parseProperties(other.properties), parseViews(other.views), inverse.id),
           );
         }
-        return written;
       });
       reindex(ctx.db, database.pageId);
       if (other && inverse) reindex(ctx.db, other.pageId);
-      return presentDatabase(updated);
+      // The removed property, and the reverse column that went with it.
+      return { property: def, reverse: other && inverse ? { databaseId: other.id, property: inverse } : null };
     }),
 
   /** Set the definition order — and every view's column order — to `propertyIds`, which must name every property once. */

@@ -1,8 +1,41 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+const uploadBufferToBlob = vi.hoisted(() =>
+  vi.fn(async (_buffer: Buffer, filename: string, contentType: string) => ({
+    url: `https://blob.test/${filename}`,
+    contentType,
+  })),
+);
+vi.mock("~/lib/blob", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/lib/blob")>()),
+  uploadBufferToBlob,
+}));
+
+// Links on `images.test` are served by an in-memory transport (no network);
+// every other link goes through the real guard and fetcher.
+const servedImages = vi.hoisted(() => new Map<string, { status: number; body: Buffer; location?: string }>());
+vi.mock("~/server/services/pages/pageImage", async (importOriginal) => {
+  const real = await importOriginal<typeof import("~/server/services/pages/pageImage")>();
+  const { Readable } = await import("node:stream");
+  return {
+    ...real,
+    fetchPublicImage: (url: string) =>
+      new URL(url).hostname.endsWith("images.test")
+        ? real.fetchPublicImage(url, {
+            resolveHost: async () => ["93.184.216.34"],
+            request: async (target) => {
+              const served = servedImages.get(target.toString()) ?? { status: 404, body: Buffer.alloc(0) };
+              return { status: served.status, location: served.location, body: Readable.from([served.body]) };
+            },
+          })
+        : real.fetchPublicImage(url),
+  };
+});
 import { readFileSync } from "fs";
 import path from "path";
 import { TRPCError } from "@trpc/server";
 import { syncPageLinks } from "~/server/services/pages/page-links";
+import { resolveGoPageWorkspaceSlug } from "~/server/services/goLinks";
 import { getTestDb } from "~/test/test-db";
 import { createTestCaller } from "~/test/trpc-helpers";
 import {
@@ -415,6 +448,191 @@ describe("page router", () => {
       const stored = await db.knowledgePage.findUniqueOrThrow({ where: { id: page.id } });
       expect(stored.docVersion).toBe(1);
       expect(stored.body).toBe(winner === 0 ? "first" : "second");
+    });
+  });
+
+  describe("url — every page response carries its full web link (D-0104)", () => {
+    it("get, list, create and both update paths return an absolute url", async () => {
+      const owner = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug: "pg-url" });
+      const caller = createTestCaller(owner.id);
+      const expected = (id: string) => new RegExp(`^https?://[^/]+/w/pg-url/pages/${id}$`);
+
+      const created = await caller.page.create({ workspaceId: ws.id, title: "Linked", body: "hello" });
+      expect(created.url).toMatch(expected(created.id));
+
+      const got = await caller.page.get({ id: created.id });
+      expect(got.url).toMatch(expected(created.id));
+
+      const listed = await caller.page.list({ workspaceId: ws.id });
+      expect(listed.find((p) => p.id === created.id)?.url).toMatch(expected(created.id));
+
+      const mdUpdate = await caller.page.update({ id: created.id, body: "new body", baseVersion: got.docVersion });
+      expect(mdUpdate.url).toMatch(expected(created.id));
+
+      const { docVersion } = await db.knowledgePage.findUniqueOrThrow({ where: { id: created.id } });
+      const docUpdate = await caller.page.update({
+        id: created.id,
+        baseVersion: docVersion,
+        bodyDoc: { type: "doc", content: [] },
+        body: "",
+      });
+      expect(docUpdate.url).toMatch(expected(created.id));
+    });
+  });
+
+  describe("/go/pages/<id> resolves the page's own workspace", () => {
+    it("names the page's workspace for someone who can view it, not their default", async () => {
+      const owner = await createUser(db);
+      const reader = await createUser(db);
+      const home = await createWorkspace(db, { ownerId: reader.id, slug: "go-reader-home" });
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug: "go-page-home" });
+      await addWorkspaceMember(db, ws.id, reader.id, "member");
+      await db.user.update({ where: { id: reader.id }, data: { defaultWorkspaceId: home.id } });
+      const page = await createPage(db, { createdById: owner.id, workspaceId: ws.id });
+
+      await expect(resolveGoPageWorkspaceSlug(db, reader.id, `pages/${page.id}`)).resolves.toBe("go-page-home");
+    });
+
+    it("returns null for a page the user can't view, an unknown page, or another route", async () => {
+      const owner = await createUser(db);
+      const stranger = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug: "go-page-private" });
+      const page = await createPage(db, { createdById: owner.id, workspaceId: ws.id });
+
+      await expect(resolveGoPageWorkspaceSlug(db, stranger.id, `pages/${page.id}`)).resolves.toBeNull();
+      await expect(resolveGoPageWorkspaceSlug(db, owner.id, "pages/nope")).resolves.toBeNull();
+      await expect(resolveGoPageWorkspaceSlug(db, owner.id, "goals")).resolves.toBeNull();
+    });
+  });
+
+  describe("uploadImage — by file (D-0105)", () => {
+    const IMAGES: Record<string, { bytes: number[]; ext: string; mime: string }> = {
+      png: { bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], ext: "png", mime: "image/png" },
+      jpeg: { bytes: [0xff, 0xd8, 0xff, 0xe0], ext: "jpg", mime: "image/jpeg" },
+      gif: { bytes: [...Buffer.from("GIF89a")], ext: "gif", mime: "image/gif" },
+      webp: { bytes: [...Buffer.from("RIFF"), 0, 0, 0, 0, ...Buffer.from("WEBP")], ext: "webp", mime: "image/webp" },
+    };
+    const base64Of = (head: number[]) => Buffer.concat([Buffer.from(head), Buffer.alloc(64, 7)]).toString("base64");
+
+    async function editablePage(slug: string) {
+      const owner = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug });
+      const page = await createPage(db, { createdById: owner.id, workspaceId: ws.id });
+      return { owner, page, caller: createTestCaller(owner.id) };
+    }
+
+    it.each(Object.entries(IMAGES))("keeps the original format: %s", async (name, image) => {
+      const { page, caller } = await editablePage(`pg-img-${name}`);
+      uploadBufferToBlob.mockClear();
+      // A lying mimeType changes nothing: the bytes decide.
+      const res = await caller.page.uploadImage({ id: page.id, base64: base64Of(image.bytes), mimeType: "image/png" });
+      expect(res.url).toMatch(new RegExp(`^https://blob\\.test/screenshots/pages/${page.id}/.+\\.${image.ext}$`));
+      expect(uploadBufferToBlob.mock.calls[0]?.[2]).toBe(image.mime);
+    });
+
+    it("the editor's base64Data path still works", async () => {
+      const { page, caller } = await editablePage("pg-img-editor");
+      const res = await caller.page.uploadImage({ id: page.id, base64Data: base64Of(IMAGES.png!.bytes) });
+      expect(res.url).toMatch(/\.png$/);
+    });
+
+    it("refuses something that isn't a PNG, JPEG, GIF or WebP", async () => {
+      const { page, caller } = await editablePage("pg-img-svg");
+      const svg = Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>").toString("base64");
+      await expect(caller.page.uploadImage({ id: page.id, base64: svg, mimeType: "image/png" })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining("PNG, JPEG, GIF or WebP") as string,
+      });
+    });
+
+    it("refuses 21 MB and accepts just under 20 MB", async () => {
+      const { page, caller } = await editablePage("pg-img-size");
+      const big = Buffer.concat([Buffer.from(IMAGES.png!.bytes), Buffer.alloc(21 * 1024 * 1024)]).toString("base64");
+      await expect(caller.page.uploadImage({ id: page.id, base64: big })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining("20 MB") as string,
+      });
+      const fits = Buffer.concat([Buffer.from(IMAGES.png!.bytes), Buffer.alloc(20 * 1024 * 1024 - 64)]).toString("base64");
+      await expect(caller.page.uploadImage({ id: page.id, base64: fits })).resolves.toMatchObject({
+        url: expect.stringMatching(/\.png$/) as string,
+      });
+    });
+
+    it("needs edit access", async () => {
+      const { page } = await editablePage("pg-img-access");
+      const stranger = await createUser(db);
+      await expect(
+        createTestCaller(stranger.id).page.uploadImage({ id: page.id, base64: base64Of(IMAGES.png!.bytes) }),
+      ).rejects.toThrow(TRPCError);
+    });
+  });
+
+  describe("uploadImage — by public link (D-0105)", () => {
+    const GIF = Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(64, 3)]);
+
+    async function editablePage(slug: string) {
+      const owner = await createUser(db);
+      const ws = await createWorkspace(db, { ownerId: owner.id, slug });
+      const page = await createPage(db, { createdById: owner.id, workspaceId: ws.id });
+      return { page, caller: createTestCaller(owner.id) };
+    }
+
+    it("fetches the link and stores it in its original format", async () => {
+      const { page, caller } = await editablePage("pg-img-link");
+      servedImages.set("https://images.test/cat.gif", { status: 200, body: GIF });
+      uploadBufferToBlob.mockClear();
+      const res = await caller.page.uploadImage({ id: page.id, url: "https://images.test/cat.gif" });
+      expect(res.url).toMatch(/\.gif$/);
+      expect(uploadBufferToBlob.mock.calls[0]?.[2]).toBe("image/gif");
+    });
+
+    it("refuses an oversized image from a link", async () => {
+      const { page, caller } = await editablePage("pg-img-link-big");
+      servedImages.set("https://images.test/huge.gif", {
+        status: 200,
+        body: Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(21 * 1024 * 1024)]),
+      });
+      await expect(caller.page.uploadImage({ id: page.id, url: "https://images.test/huge.gif" })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining("20 MB") as string,
+      });
+    });
+
+    it.each(["http://127.0.0.1/a.png", "http://localhost/a.png", "http://169.254.169.254/latest/meta-data", "http://10.0.0.1/a.png"])(
+      "refuses a private or loopback address: %s",
+      async (url) => {
+        const { page, caller } = await editablePage(`pg-img-private-${url.length}`);
+        await expect(caller.page.uploadImage({ id: page.id, url })).rejects.toMatchObject({
+          code: "BAD_REQUEST",
+          message: expect.stringContaining("private or loopback") as string,
+        });
+      },
+    );
+
+    it("refuses a link that redirects to a private address", async () => {
+      const { page, caller } = await editablePage("pg-img-redirect");
+      servedImages.set("https://images.test/r.gif", { status: 302, body: Buffer.alloc(0), location: "http://127.0.0.1/x" });
+      await expect(caller.page.uploadImage({ id: page.id, url: "https://images.test/r.gif" })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: expect.stringContaining("private or loopback") as string,
+      });
+    });
+
+    it("refuses a link that isn't an image", async () => {
+      const { page, caller } = await editablePage("pg-img-html");
+      servedImages.set("https://images.test/page.png", { status: 200, body: Buffer.from("<html></html>") });
+      await expect(caller.page.uploadImage({ id: page.id, url: "https://images.test/page.png" })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+    });
+
+    it("takes exactly one of base64 or url", async () => {
+      const { page, caller } = await editablePage("pg-img-both");
+      await expect(
+        caller.page.uploadImage({ id: page.id, url: "https://images.test/cat.gif", base64: GIF.toString("base64") }),
+      ).rejects.toThrow(TRPCError);
+      await expect(caller.page.uploadImage({ id: page.id })).rejects.toThrow(TRPCError);
     });
   });
 

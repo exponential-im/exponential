@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
-import { resolveGoWorkspaceSlug, sanitizeGoRoute } from "~/server/services/goLinks";
+import {
+  resolveGoPageWorkspaceSlug,
+  resolveGoWorkspaceSlug,
+  sanitizeGoRoute,
+} from "~/server/services/goLinks";
 
 /**
  * `/go/<route>` — a workspace-agnostic link into a workspace-scoped page.
@@ -24,7 +28,11 @@ export async function GET(request: Request, context: { params: Promise<{ route: 
     return NextResponse.redirect(new URL(`/signin?callbackUrl=${encodeURIComponent(target)}`, url.origin));
   }
 
-  const slug = await resolveGoWorkspaceSlug(db, session.user.id);
+  // A page link opens in the page's own workspace; everything else in the
+  // reader's default.
+  const slug =
+    (await resolveGoPageWorkspaceSlug(db, session.user.id, path)) ??
+    (await resolveGoWorkspaceSlug(db, session.user.id));
   if (!slug) return NextResponse.redirect(new URL("/workspaces", url.origin));
 
   return NextResponse.redirect(new URL(`/w/${slug}/${path}${url.search}`, url.origin));

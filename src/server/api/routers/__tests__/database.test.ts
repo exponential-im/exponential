@@ -100,6 +100,7 @@ function pageRow(overrides: Record<string, unknown> = {}) {
     createdById: OWNER,
     projectId: null,
     workspaceId: WORKSPACE_ID,
+    workspace: { slug: "ws" },
     isInviteOnly: false,
     includeInSearch: true,
     isPublic: false,
@@ -668,7 +669,8 @@ describe("database properties", () => {
     expect(added.options![1]!.color).toBe("red");
     expect(data.views![0]!.propertyOrder).toEqual([TITLE_ID, STATUS_ID, SELECT_ID, added.id]);
     expect(result.property.id).toBe(added.id);
-    expect(result.database.properties).toHaveLength(4);
+    // Only the changed property comes back, not the whole database.
+    expect(result).toEqual({ property: added, reverse: null });
     expect(triggerPageEmbedding).toHaveBeenCalledWith(PAGE_ID);
     // A schema change never touches a row.
     expect(db.knowledgePage.update).not.toHaveBeenCalled();
@@ -706,6 +708,7 @@ describe("database properties", () => {
     });
     expect(result.property.id).toBe(SELECT_ID);
     expect(result.property.name).toBe("Status stage");
+    expect(Object.keys(result)).toEqual(["property"]);
     const options = result.property.options!;
     expect(options[0]).toMatchObject({ id: "o_tr", name: "Being tracked", color: "green" });
     expect(options[1]!.id).not.toBe("o_nm");
@@ -732,7 +735,8 @@ describe("database properties", () => {
     await expect(caller.database.removeProperty({ id: DB_ID, propertyId: TITLE_ID })).rejects.toMatchObject({
       code: "BAD_REQUEST",
     });
-    await caller.database.removeProperty({ id: DB_ID, propertyId: STATUS_ID });
+    const removed = await caller.database.removeProperty({ id: DB_ID, propertyId: STATUS_ID });
+    expect(removed).toEqual({ property: expect.objectContaining({ id: STATUS_ID }), reverse: null });
     const data = written();
     expect(data.properties!.map((p) => p.id)).toEqual([TITLE_ID, SELECT_ID]);
     expect(data.views![0]!.propertyOrder).toEqual([TITLE_ID, SELECT_ID]);
@@ -1596,7 +1600,11 @@ describe("relations (ADR-0078 §5): edges both ways, the reverse column, resolve
 
   it("removeProperty on a two-way relation removes its edges and the reverse column on the other database, from either side", async () => {
     const caller = createMockCaller({ userId: OWNER, db });
-    await caller.database.removeProperty({ id: DB_ID, propertyId: PROBLEMS_ID });
+    const removed = await caller.database.removeProperty({ id: DB_ID, propertyId: PROBLEMS_ID });
+    // Only the removed property and the reverse column that went with it.
+    expect(removed.property.id).toBe(PROBLEMS_ID);
+    expect(removed.reverse).toMatchObject({ databaseId: TARGET_DB, property: { id: REVERSE_ID } });
+    expect(removed).not.toHaveProperty("database");
     expect(db.databaseRelation.deleteMany.mock.calls.map((c) => c[0])).toEqual([
       { where: { databaseId: DB_ID, propertyId: PROBLEMS_ID } },
       { where: { databaseId: TARGET_DB, propertyId: REVERSE_ID } },

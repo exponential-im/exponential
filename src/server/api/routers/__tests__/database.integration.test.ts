@@ -343,6 +343,72 @@ describe("database router (integration)", () => {
     expect(await db.knowledgePage.count({ where: { databaseId: database.id } })).toBe(0);
   });
 
+  it("relations through the agent shape: a Ticket relation, searchTargets, and a row written with an id list", async () => {
+    const { owner, ws, page } = await setup(db, "db-relations-agent");
+    const caller = createTestCaller(owner.id);
+    const product = await createProduct(db, { workspaceId: ws.id, createdById: owner.id });
+    const ticket = await createTicket(db, { productId: product.id, createdById: owner.id, title: "Fix the hinge order" });
+    const database = await caller.database.create({ pageId: page.id, name: "Purchases" });
+
+    // add_property as the MCP sends it.
+    const { property } = await caller.database.addProperty({
+      id: database.id,
+      name: "Tickets",
+      type: "relation",
+      relation: { targetKind: "TICKET", many: true },
+    });
+    expect(property.relation).toMatchObject({ targetKind: "TICKET", many: true });
+
+    // search_targets finds the ticket by title.
+    const targets = await caller.database.searchTargets({ id: database.id, propertyId: "Tickets", query: "hinge" });
+    expect(targets.map((t) => [t.kind, t.id])).toEqual([["TICKET", ticket.id]]);
+
+    // add_row with the relation cell as an id list, keyed by name.
+    const row = await caller.database.createRow({
+      id: database.id,
+      values: { Name: "Hinges", Tickets: targets.map((t) => t.id) },
+    });
+    expect(row.relations[property.id]!.map((t) => [t.kind, t.id, t.title])).toEqual([
+      ["TICKET", ticket.id, "Fix the hinge order"],
+    ]);
+
+    // An empty list clears the cell.
+    const cleared = await caller.database.updateRow({ rowId: row.id, values: { Tickets: [] } });
+    expect(cleared.relations[property.id]).toEqual([]);
+  });
+
+  it("property writes return only the changed property (D-0104); a reread shows the new schema", async () => {
+    const { owner, page } = await setup(db, "db-slim-property");
+    const caller = createTestCaller(owner.id);
+    const purchases = await caller.database.create({ pageId: page.id, name: "Purchases" });
+    const suppliers = await caller.database.create({ pageId: page.id, name: "Suppliers" });
+
+    const added = await caller.database.addProperty({
+      id: purchases.id,
+      name: "Supplier",
+      type: "relation",
+      relation: { targetKind: "ROW", targetDatabaseId: suppliers.id },
+    });
+    expect(Object.keys(added).sort()).toEqual(["property", "reverse"]);
+    expect(added.reverse?.databaseId).toBe(suppliers.id);
+
+    const renamed = await caller.database.updateProperty({ id: purchases.id, propertyId: "Supplier", name: "Vendor" });
+    expect(renamed).toEqual({ property: expect.objectContaining({ id: added.property.id, name: "Vendor" }) });
+
+    const removed = await caller.database.removeProperty({ id: purchases.id, propertyId: added.property.id });
+    expect(removed.property.id).toBe(added.property.id);
+    expect(removed.reverse).toEqual({ databaseId: suppliers.id, property: expect.objectContaining({ id: added.reverse!.property.id }) });
+    expect(removed).not.toHaveProperty("database");
+
+    // The schema itself is read with database.get.
+    const [afterPurchases, afterSuppliers] = await Promise.all([
+      caller.database.get({ id: purchases.id }),
+      caller.database.get({ id: suppliers.id }),
+    ]);
+    expect(afterPurchases.properties.map((p) => p.name)).toEqual(["Name"]);
+    expect(afterSuppliers.properties.map((p) => p.name)).toEqual(["Name"]);
+  });
+
   it("relations (V3 tracer): a relation to another database writes edges both ways and the reverse column appears on its own", async () => {
     const { owner, page } = await setup(db, "db-relations");
     const { caller, database: metrics, latency, coverage } = await seedMetrics(db, owner.id, page.id);

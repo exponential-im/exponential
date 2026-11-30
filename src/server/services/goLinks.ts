@@ -1,5 +1,9 @@
 import type { PrismaClient } from "@prisma/client";
-import { buildWorkspaceAccessWhere } from "~/server/services/access";
+import {
+  buildWorkspaceAccessWhere,
+  canViewKnowledgePage,
+  getKnowledgePageAccess,
+} from "~/server/services/access";
 
 /**
  * Which workspace a `/go/<route>` link should land in for this user.
@@ -46,4 +50,30 @@ export function sanitizeGoRoute(segments: string[]): string | null {
   if (segments.length === 0) return null;
   if (!segments.every((s) => SEGMENT.test(s) && s !== "..")) return null;
   return segments.join("/");
+}
+
+/** `pages/<id>` (optionally followed by more segments): the page id. */
+const PAGE_ROUTE = /^pages\/([A-Za-z0-9_-]+)(?:\/|$)/;
+
+/**
+ * The workspace a `/go/pages/<id>` link should land in: the page's own, when
+ * the user can view it (D-0104), so a shared link opens wherever the page
+ * lives rather than in the reader's default workspace. Null for any other
+ * route, an unknown page, or one the user can't view — `/go` then falls back
+ * to `resolveGoWorkspaceSlug`, and the page view itself answers access.
+ */
+export async function resolveGoPageWorkspaceSlug(
+  db: PrismaClient,
+  userId: string,
+  path: string,
+): Promise<string | null> {
+  const match = PAGE_ROUTE.exec(path);
+  if (!match) return null;
+  const page = await db.knowledgePage.findUnique({
+    where: { id: match[1] },
+    include: { workspace: { select: { slug: true } } },
+  });
+  if (!page) return null;
+  const access = await getKnowledgePageAccess(db, userId, page);
+  return canViewKnowledgePage(access) ? page.workspace.slug : null;
 }

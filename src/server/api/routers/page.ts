@@ -26,7 +26,7 @@ import { docHasCommentMarks } from "~/lib/prd/comment-anchor";
 import { markdownToDocServer } from "~/server/services/prd/markdown-doc";
 import { withCarriedCommentMarks } from "~/server/services/prd/anchor-comment";
 import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServer";
-import { uploadToBlob } from "~/lib/blob";
+import { uploadBufferToBlob } from "~/lib/blob";
 import { getEmbeddingTriggerService } from "~/server/services/embedding/EmbeddingTriggerService";
 import {
   findLinkingPages,
@@ -41,6 +41,13 @@ import {
   pageAccessDeniedError,
   type PageForAccess,
 } from "~/server/services/pages/access";
+import { pageWebUrl, withPageUrl } from "~/server/services/pages/pageUrl";
+import {
+  checkImageBytes,
+  decodeBase64Image,
+  fetchPublicImage,
+  PageImageError,
+} from "~/server/services/pages/pageImage";
 import {
   expandDatabaseMarkers,
   projectRowPage,
@@ -762,22 +769,29 @@ export const pageRouter = createTRPCRouter({
         });
       }
 
-      return ctx.db.knowledgePage.findMany({
-        where: { AND: filters },
-        orderBy: { updatedAt: "desc" },
-        select: {
-          id: true,
-          title: true,
-          projectId: true,
-          includeInSearch: true,
-          source: true,
-          asOf: true,
-          docVersion: true,
-          updatedAt: true,
-          createdAt: true,
-          project: { select: { id: true, name: true } },
-        },
-      });
+      const [pages, workspace] = await Promise.all([
+        ctx.db.knowledgePage.findMany({
+          where: { AND: filters },
+          orderBy: { updatedAt: "desc" },
+          select: {
+            id: true,
+            title: true,
+            projectId: true,
+            includeInSearch: true,
+            source: true,
+            asOf: true,
+            docVersion: true,
+            updatedAt: true,
+            createdAt: true,
+            project: { select: { id: true, name: true } },
+          },
+        }),
+        ctx.db.workspace.findUnique({ where: { id: input.workspaceId }, select: { slug: true } }),
+      ]);
+      return pages.map((page) => ({
+        ...page,
+        url: workspace ? pageWebUrl(workspace.slug, page.id) : null,
+      }));
     }),
 
   /**
@@ -910,6 +924,7 @@ export const pageRouter = createTRPCRouter({
           project: { select: { id: true, name: true, slug: true } },
           createdBy: { select: { id: true, name: true, image: true } },
           ceremonyOccurrence: OCCURRENCE_CRUMB_SELECT,
+          workspace: { select: { slug: true } },
         },
       });
       if (!page) {
@@ -960,8 +975,11 @@ export const pageRouter = createTRPCRouter({
       const bodyDoc =
         input.format === "full" && !input.section ? page.bodyDoc : null;
 
+      const { workspace, ...pageFields } = page;
       return {
-        ...page,
+        ...pageFields,
+        /** The page's full web link (D-0104). */
+        url: pageWebUrl(workspace.slug, page.id),
         bodyDoc,
         body,
         bodyBytes: markdownBytes(fullBody),
@@ -1182,7 +1200,7 @@ export const pageRouter = createTRPCRouter({
       if (input.body?.trim()) {
         getEmbeddingTriggerService(ctx.db).triggerPageEmbedding(page.id);
       }
-      return page;
+      return withPageUrl(ctx.db, page.workspaceId, page);
     }),
 
   /**
@@ -1490,7 +1508,7 @@ export const pageRouter = createTRPCRouter({
         // Body changed → re-index after a settle delay (embeds, or clears when
         // includeInSearch is off / body emptied). Fire-and-forget.
         getEmbeddingTriggerService(ctx.db).triggerPageEmbedding(id);
-        return { id, docVersion: decision.nextVersion };
+        return withPageUrl(ctx.db, page.workspaceId, { id, docVersion: decision.nextVersion });
       }
 
       // A Markdown-source write replaces the doc (carried, or nulled for lazy
@@ -1570,9 +1588,10 @@ export const pageRouter = createTRPCRouter({
       if (markdownSourceWrite || input.includeInSearch !== undefined) {
         getEmbeddingTriggerService(ctx.db).triggerPageEmbedding(id);
       }
+      const withUrl = await withPageUrl(ctx.db, page.workspaceId, updated);
       return mergedOver !== undefined
-        ? { ...updated, merged: true as const, mergedOver }
-        : updated;
+        ? { ...withUrl, merged: true as const, mergedOver }
+        : withUrl;
     }),
 
   /**
@@ -1615,24 +1634,45 @@ export const pageRouter = createTRPCRouter({
    * Gated by the same edit check as saving.
    */
   uploadImage: protectedProcedure
-    .input(z.object({ id: z.string(), base64Data: z.string().min(1) }))
+    .input(
+      z
+        .object({
+          id: z.string(),
+          /** The image file, base64 (a `data:` URL prefix is fine). */
+          base64: z.string().min(1).optional(),
+          /** The editor's paste/drop path; same as `base64`. */
+          base64Data: z.string().min(1).optional(),
+          /** Informational: the type is decided by the bytes, never by this. */
+          mimeType: z.string().max(100).optional(),
+          /** A public http(s) link to fetch the image from. */
+          url: z.string().url().max(2048).optional(),
+        })
+        .refine(
+          (v) => [v.base64 ?? v.base64Data, v.url].filter((x) => x !== undefined).length === 1,
+          { message: "Send exactly one of base64 or url" },
+        ),
+    )
     .mutation(async ({ ctx, input }) => {
       const page = await loadPageForAccess(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, page, "edit");
 
-      // Same 5MB cap as feature.uploadImage (base64 is ~4/3 the byte size).
-      const approxBytes = Math.floor((input.base64Data.length * 3) / 4);
-      if (approxBytes > 5 * 1024 * 1024) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Image too large. Please use an image under 5MB.",
-        });
+      // PNG/JPEG/GIF/WebP by content sniffing, 20 MB decoded (D-0105). A
+      // link is fetched inside the request (no fire-and-forget on Vercel).
+      let stored: { url: string };
+      try {
+        const base64 = input.base64 ?? input.base64Data;
+        const bytes = base64 ? decodeBase64Image(base64) : await fetchPublicImage(input.url!);
+        const image = checkImageBytes(bytes);
+        const timestamp = new Date().toISOString().replace(/[/:]/g, "-");
+        const filename = `screenshots/pages/${input.id}/${timestamp}.${image.extension}`;
+        stored = await uploadBufferToBlob(bytes, filename, image.mimeType);
+      } catch (error) {
+        if (error instanceof PageImageError) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+        }
+        throw error;
       }
-
-      const timestamp = new Date().toISOString().replace(/[/:]/g, "-");
-      const filename = `screenshots/pages/${input.id}/${timestamp}.png`;
-      const blob = await uploadToBlob(input.base64Data, filename);
-      return { url: blob.url };
+      return { url: stored.url };
     }),
 
   /**

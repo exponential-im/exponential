@@ -4155,6 +4155,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
               }
             }
           }
