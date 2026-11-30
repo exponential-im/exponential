@@ -177,3 +177,54 @@ export function computeLabelBreakdown(
     pillars: breakdownFor(tickets, minutesByTicket, isPillar, "No Pillar"),
   };
 }
+
+export interface TrendCycle {
+  id: string;
+  name: string;
+  startDate: Date | null;
+  endDate: Date | null;
+}
+
+export interface LabelTrendPoint extends LabelBreakdownResult {
+  cycleId: string;
+  cycleName: string;
+  startDate: Date | null;
+  endDate: Date | null;
+}
+
+/**
+ * The same breakdown, once per cycle, for the line view of "Where the work
+ * goes". A ticket — and the time logged on it — lands in its own cycle.
+ * Tickets with no cycle, or in a cycle not listed, are left out.
+ */
+export function computeLabelTrend(
+  cycles: TrendCycle[],
+  tickets: (BreakdownTicket & { cycleId: string | null })[],
+  timeEntries: BreakdownTimeEntry[],
+): LabelTrendPoint[] {
+  const cycleByTicket = new Map<string, string>();
+  const ticketsByCycle = new Map<string, BreakdownTicket[]>();
+  for (const t of tickets) {
+    if (!t.cycleId) continue;
+    cycleByTicket.set(t.id, t.cycleId);
+    const list = ticketsByCycle.get(t.cycleId) ?? [];
+    list.push(t);
+    ticketsByCycle.set(t.cycleId, list);
+  }
+  const entriesByCycle = new Map<string, BreakdownTimeEntry[]>();
+  for (const e of timeEntries) {
+    const cycleId = cycleByTicket.get(e.ticketId);
+    if (!cycleId) continue;
+    const list = entriesByCycle.get(cycleId) ?? [];
+    list.push(e);
+    entriesByCycle.set(cycleId, list);
+  }
+
+  return cycles.map((c) => ({
+    cycleId: c.id,
+    cycleName: c.name,
+    startDate: c.startDate,
+    endDate: c.endDate,
+    ...computeLabelBreakdown(ticketsByCycle.get(c.id) ?? [], entriesByCycle.get(c.id) ?? []),
+  }));
+}

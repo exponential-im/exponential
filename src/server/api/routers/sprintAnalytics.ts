@@ -20,7 +20,7 @@ import {
 } from "~/server/services/SprintAnalyticsService";
 import { githubActivityService } from "~/server/services/GitHubActivityService";
 import type { DeliveryFlowResult } from "~/server/services/deliveryFlow";
-import type { LabelBreakdownResult } from "~/server/services/labelBreakdown";
+import type { LabelBreakdownResult, LabelTrendPoint } from "~/server/services/labelBreakdown";
 
 /**
  * Gate the agent-facing procedures that take a bare `listId`.
@@ -296,6 +296,21 @@ export const sprintAnalyticsRouter = createTRPCRouter({
 
       return sprintAnalyticsService.getLabelBreakdown(input.workspaceId, {
         cycleId: cycleId ?? undefined,
+        memberIds: input.memberIds,
+      });
+    }),
+
+  /** "Where the work goes" per cycle, oldest first, for the line view. */
+  getLabelTrend: protectedProcedure
+    .input(
+      z.object({
+        workspaceId: z.string().min(1),
+        memberIds: memberIdsInput,
+      }),
+    )
+    .query(async ({ ctx, input }): Promise<LabelTrendPoint[]> => {
+      await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
+      return sprintAnalyticsService.getLabelTrend(input.workspaceId, {
         memberIds: input.memberIds,
       });
     }),
