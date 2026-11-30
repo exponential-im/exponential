@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   evaluateFormula,
+  expandedFormulaSize,
   findFormulaCycle,
   FormulaError,
   formulaReferences,
@@ -129,5 +130,31 @@ describe("findFormulaCycle and formulaReferences", () => {
     expect(findFormulaCycle(defs, { id: "fb", name: "B", expression: { kind: "prop", id: QTY } })).toBeNull();
     expect(findFormulaCycle(defs, { id: "fa", name: "A", expression: { kind: "prop", id: "fa" } })).toBe("A");
     expect(formulaReferences(parseFormula('prop("Price") * prop("Price") + prop("Qty")', properties))).toEqual([PRICE, QTY]);
+  });
+});
+
+describe("long formulas and expansion", () => {
+  it("a long formula still computes: the guard counts hops into other formulas, not nodes", () => {
+    const text = Array.from({ length: 40 }, () => "1").join(" + ");
+    expect(evaluateFormula(parseFormula(text, properties), {}, properties)).toBe(40);
+    const deep = Array.from({ length: 40 }, () => 'prop("Price")').join(" + ");
+    expect(evaluateFormula(parseFormula(deep, properties), { [PRICE]: 2 }, properties)).toBe(80);
+  });
+
+  it("expandedFormulaSize counts inlined references, so a doubling chain grows fast", () => {
+    const chain: PropertyDef[] = [...properties];
+    let previous = PRICE;
+    for (let i = 0; i < 12; i++) {
+      const id = `f${i}`;
+      chain.push({
+        id,
+        name: `F${i}`,
+        type: "formula",
+        formula: { expression: { kind: "bin", op: "+", left: { kind: "prop", id: previous }, right: { kind: "prop", id: previous } } },
+      });
+      previous = id;
+    }
+    expect(expandedFormulaSize({ kind: "prop", id: "f0" }, chain)).toBe(3);
+    expect(expandedFormulaSize({ kind: "prop", id: "f11" }, chain)).toBe(2 ** 13 - 1);
   });
 });

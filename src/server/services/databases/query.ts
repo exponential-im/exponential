@@ -19,7 +19,7 @@
  */
 import { Prisma } from "@prisma/client";
 
-import type { FormulaAst } from "~/lib/databases/formula";
+import { MAX_FORMULA_HOPS, type FormulaAst } from "~/lib/databases/formula";
 import { validateValue } from "~/lib/databases/properties";
 import {
   findProperty,
@@ -73,8 +73,7 @@ function isListType(def: PropertyDef): boolean {
  * division by `NULLIF(…, 0)` so dividing by zero is NULL (an empty cell)
  * rather than an error. NULL in, NULL out — the same as `evaluateFormula`.
  */
-export function formulaSql(ast: FormulaAst, properties: readonly PropertyDef[], depth = 0): Prisma.Sql {
-  if (depth > 32) return Prisma.sql`NULL::numeric`;
+export function formulaSql(ast: FormulaAst, properties: readonly PropertyDef[], hops = 0): Prisma.Sql {
   switch (ast.kind) {
     case "num":
       return Prisma.sql`${ast.value}::numeric`;
@@ -82,15 +81,17 @@ export function formulaSql(ast: FormulaAst, properties: readonly PropertyDef[], 
       const def = properties.find((p) => p.id === ast.id);
       if (!def) return Prisma.sql`NULL::numeric`;
       if (def.type === "formula") {
-        return def.formula ? formulaSql(def.formula.expression, properties, depth + 1) : Prisma.sql`NULL::numeric`;
+        // Hops into other formulas only (as evaluateFormula); size is capped when a formula is saved.
+        if (!def.formula || hops >= MAX_FORMULA_HOPS) return Prisma.sql`NULL::numeric`;
+        return formulaSql(def.formula.expression, properties, hops + 1);
       }
       return def.type === "number" ? columnExpr(def, properties) : Prisma.sql`NULL::numeric`;
     }
     case "neg":
-      return Prisma.sql`(-${formulaSql(ast.arg, properties, depth + 1)})`;
+      return Prisma.sql`(-${formulaSql(ast.arg, properties, hops)})`;
     case "bin": {
-      const left = formulaSql(ast.left, properties, depth + 1);
-      const right = formulaSql(ast.right, properties, depth + 1);
+      const left = formulaSql(ast.left, properties, hops);
+      const right = formulaSql(ast.right, properties, hops);
       switch (ast.op) {
         case "+":
           return Prisma.sql`(${left} + ${right})`;

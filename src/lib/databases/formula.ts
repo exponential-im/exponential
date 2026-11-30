@@ -246,6 +246,44 @@ export function formulaText(ast: FormulaAst, properties: readonly PropertyDef[])
   return render(ast);
 }
 
+/** How many formulas deep one formula may read (formula → formula → …). */
+export const MAX_FORMULA_HOPS = 16;
+
+/**
+ * A formula's size with every referenced formula inlined — what the row
+ * query compiler emits for it. Capped at write time
+ * ({@link MAX_EXPANDED_FORMULA_SIZE}), so a chain of formulas that each read
+ * the previous one twice cannot grow a sort or total into a query Postgres
+ * refuses.
+ */
+export function expandedFormulaSize(ast: FormulaAst, properties: readonly PropertyDef[]): number {
+  const byId = new Map(properties.map((p) => [p.id, p]));
+  const memo = new Map<string, number>();
+  const size = (node: FormulaAst, hops: number): number => {
+    switch (node.kind) {
+      case "num":
+        return 1;
+      case "prop": {
+        const def = byId.get(node.id);
+        if (def?.type !== "formula" || !def.formula || hops >= MAX_FORMULA_HOPS) return 1;
+        const known = memo.get(def.id);
+        if (known !== undefined) return known;
+        const total = size(def.formula.expression, hops + 1);
+        memo.set(def.id, total);
+        return total;
+      }
+      case "neg":
+        return 1 + size(node.arg, hops);
+      case "bin":
+        return 1 + size(node.left, hops) + size(node.right, hops);
+    }
+  };
+  return size(ast, 0);
+}
+
+/** The largest a formula may get with its references inlined. */
+export const MAX_EXPANDED_FORMULA_SIZE = 2000;
+
 /** Round off binary floating-point noise (0.1 + 0.2), keeping ten decimals. */
 function tidy(value: number): number {
   return Math.round(value * 1e10) / 1e10;
@@ -263,8 +301,9 @@ export function evaluateFormula(
   properties: readonly PropertyDef[],
 ): number | null {
   const byId = new Map(properties.map((p) => [p.id, p]));
-  const evaluate = (node: FormulaAst, depth: number): number | null => {
-    if (depth > 32) return null;
+  // `hops` counts steps into other formulas only — a guard against a cycle
+  // that got past validation, not a limit on how long one formula may be.
+  const evaluate = (node: FormulaAst, hops: number): number | null => {
     switch (node.kind) {
       case "num":
         return node.value;
@@ -272,18 +311,19 @@ export function evaluateFormula(
         const def = byId.get(node.id);
         if (!def) return null;
         if (def.type === "formula") {
-          return def.formula ? evaluate(def.formula.expression, depth + 1) : null;
+          if (hops >= MAX_FORMULA_HOPS) return null;
+          return def.formula ? evaluate(def.formula.expression, hops + 1) : null;
         }
         const value = values[node.id];
         return typeof value === "number" && Number.isFinite(value) ? value : null;
       }
       case "neg": {
-        const arg = evaluate(node.arg, depth + 1);
+        const arg = evaluate(node.arg, hops);
         return arg === null ? null : -arg;
       }
       case "bin": {
-        const left = evaluate(node.left, depth + 1);
-        const right = evaluate(node.right, depth + 1);
+        const left = evaluate(node.left, hops);
+        const right = evaluate(node.right, hops);
         if (left === null || right === null) return null;
         switch (node.op) {
           case "+":
