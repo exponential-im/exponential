@@ -30,6 +30,7 @@ import {
   IconRobot,
   IconBook2,
   IconCalendarEvent,
+  IconCalendarRepeat,
   IconUsers,
   IconTicket,
   IconBolt,
@@ -112,6 +113,7 @@ const RESULT_SECTIONS: { type: SearchType; label: string; icon: React.ElementTyp
   { type: 'product', label: 'Products', icon: IconLayoutGrid },
   { type: 'page', label: 'Pages', icon: IconBook2 },
   { type: 'meeting', label: 'Meetings', icon: IconCalendarEvent },
+  { type: 'ceremony', label: 'Ceremonies', icon: IconCalendarRepeat },
   { type: 'contact', label: 'Contacts', icon: IconUser },
   { type: 'organization', label: 'Organizations', icon: IconBuilding },
 ];

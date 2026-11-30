@@ -121,6 +121,7 @@ function stubEmptyResults(dbMock: DeepMockProxy<PrismaClient>) {
   dbMock.list.findMany.mockResolvedValue([]);
   dbMock.knowledgePage.findMany.mockResolvedValue([]);
   dbMock.transcriptionSession.findMany.mockResolvedValue([]);
+  dbMock.ceremony.findMany.mockResolvedValue([]);
   dbMock.crmContact.findMany.mockResolvedValue([]);
   dbMock.crmOrganization.findMany.mockResolvedValue([]);
   dbMock.product.findMany.mockResolvedValue([]);
@@ -192,6 +193,27 @@ describe("search router — global (mocked)", () => {
     expect(where?.status).toEqual({ notIn: ["DELETED", "DRAFT"] });
     // Access scoping comes from buildActionAccessWhere, not a hand-rolled copy.
     expect(where?.OR).toEqual(buildActionAccessWhere(callerId).OR);
+  });
+
+  it("finds active recurring ceremonies by name or alias, gated like ceremony.list", async () => {
+    dbMock.ceremony.findMany.mockResolvedValue([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "cer-1", name: "Product Prioritisation", product: { name: "Clear" }, workspace: workspaceRef } as any,
+    ]);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    const res = await caller.search.global({ query: "prior", workspaceId });
+
+    const where = dbMock.ceremony.findMany.mock.calls[0]?.[0]?.where;
+    expect(where?.workspace).toEqual({ is: buildWorkspaceAccessWhere(callerId) });
+    expect(where).toMatchObject({ workspaceId, isOneOff: false, isActive: true });
+    expect(res.results).toContainEqual({
+      type: "ceremony",
+      id: "cer-1",
+      title: "Product Prioritisation",
+      subtitle: "Clear",
+      workspace: workspaceRef,
+      url: "/w/clear/ceremonies/cer-1",
+    });
   });
 
   it("scopes epics to direct-or-team workspace membership, like the epic router", async () => {

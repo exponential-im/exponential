@@ -40,6 +40,7 @@ export interface SearchResult {
     | "cycle"
     | "page"
     | "meeting"
+    | "ceremony"
     | "contact"
     | "organization"
     | "product";
@@ -474,6 +475,37 @@ async function searchMeetings({ db, userId, q, workspaceId, limit }: SearchArgs)
   }));
 }
 
+// Mirrors ceremony.list: workspace view access (direct or team-based, the
+// requireWorkspaceMembership("view") gate), active recurring ceremonies only.
+// One-offs are project meetings, never listed as ceremonies (ADR-0059).
+async function searchCeremonies({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const ceremonies = await db.ceremony.findMany({
+    where: {
+      ...(workspaceId ? { workspaceId } : {}),
+      workspace: { is: buildWorkspaceAccessWhere(userId) },
+      isOneOff: false,
+      isActive: true,
+      OR: [{ name: insensitive(q) }, { aliases: { has: q } }],
+    },
+    select: {
+      id: true,
+      name: true,
+      product: { select: { name: true } },
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { name: "asc" },
+    take: limit,
+  });
+  return ceremonies.map((c) => ({
+    type: "ceremony",
+    id: c.id,
+    title: c.name,
+    subtitle: c.product?.name ?? null,
+    workspace: c.workspace,
+    url: `/w/${c.workspace.slug}/ceremonies/${c.id}`,
+  }));
+}
+
 // Mirrors the CRM routers' gate: DIRECT workspace membership only.
 async function searchContacts({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
   const contacts = await db.crmContact.findMany({
@@ -624,6 +656,7 @@ export const searchRouter = createTRPCRouter({
       searchCycles(args),
       searchPages(args),
       searchMeetings(args),
+      searchCeremonies(args),
       searchContacts(args),
       searchOrganizations(args),
       searchProducts(args),
