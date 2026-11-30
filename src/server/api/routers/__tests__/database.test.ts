@@ -1890,6 +1890,7 @@ describe("formula properties (ADR-0089 §4, V9)", () => {
           },
         },
       ],
+      views: [{ id: "v1", name: "Table", layout: "table", filters: [], hiddenPropertyIds: [], propertyOrder: [] }],
     });
   const writtenProperties = () =>
     (db.pageDatabase.update.mock.calls[0]![0].data as { properties: { id: string; name: string; formula?: { expression: unknown } }[] }).properties;
@@ -1958,6 +1959,19 @@ describe("formula properties (ADR-0089 §4, V9)", () => {
     db.pageDatabase.findUnique.mockResolvedValue({ ...withFormula(), properties: stored } as never);
     const database = await caller.database.get({ id: DB_ID });
     expect(database.properties.find((p) => p.id === TOTAL)!.formula).toMatchObject({ text: 'prop("Unit price") * prop("Qty")' });
+  });
+
+  it("view totals: updateView saves them; a sum over a non-number is refused naming it; listRows returns them", async () => {
+    const caller = createMockCaller({ userId: OWNER, db });
+    const result = await caller.database.updateView({ id: DB_ID, viewId: "v1", patch: { totals: { [TOTAL]: "sum", [TITLE_ID]: "count" } } });
+    expect(result.view.totals).toEqual({ [TOTAL]: "sum", [TITLE_ID]: "count" });
+    const refused = await failure(caller.database.updateView({ id: DB_ID, viewId: "v1", patch: { totals: { [TITLE_ID]: "sum" } } }));
+    expect(refused).toMatchObject({ code: "BAD_REQUEST", message: 'A sum total needs a number or formula property; "Name" is title' });
+
+    db.pageDatabase.findUnique.mockResolvedValue({ ...withFormula(), views: [{ ...withFormula().views[0], totals: { [TOTAL]: "sum" } }] } as never);
+    db.$queryRaw.mockResolvedValueOnce([] as never).mockResolvedValueOnce([{ t0: "42.5" }] as never);
+    const page = await caller.database.listRows({ id: DB_ID });
+    expect(page.totals).toEqual({ [TOTAL]: 42.5 });
   });
 
   it("a formula's value cannot be written; rows read with it computed", async () => {

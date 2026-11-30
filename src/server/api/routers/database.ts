@@ -7,6 +7,7 @@ import { TEXT_LIMITS, boundedText } from "~/lib/text-limits";
 import { databaseMarker } from "~/lib/databases/marker";
 import {
   ADDABLE_PROPERTY_TYPES,
+  databaseViewSchema,
   databaseViewSettingsSchema,
   defaultTitleProperty,
   findProperty,
@@ -44,6 +45,9 @@ import { deleteDatabase } from "~/server/services/databases/lifecycle";
 import { rowValues } from "~/server/services/databases/projection";
 import {
   compileRowQuery,
+  compileTotalsQuery,
+  isTotalable,
+  readTotals,
   cursorFromOffset,
   offsetFromCursor,
   RowQueryError,
@@ -175,6 +179,33 @@ function asTRPCError(error: unknown): never {
   throw error;
 }
 
+/**
+ * A view's column totals over its filtered set. A total that no longer
+ * compiles (its property was retyped) reads as empty rather than failing the
+ * whole read.
+ */
+async function viewTotals(
+  db: PrismaClient,
+  databaseId: string,
+  properties: readonly PropertyDef[],
+  view: DatabaseViewSettings,
+  spec: { propertyId: string; fn: "count" | "sum" | "avg" | "min" | "max" }[],
+): Promise<Record<string, number | null>> {
+  const usable = spec.filter(({ propertyId, fn }) => {
+    const def = properties.find((p) => p.id === propertyId);
+    return def && (fn === "count" || isTotalable(def));
+  });
+  if (usable.length === 0) return readTotals(spec, undefined);
+  try {
+    const [row] = await db.$queryRaw<Record<string, unknown>[]>(
+      compileTotalsQuery({ databaseId, properties, view }, usable),
+    );
+    return { ...readTotals(spec, undefined), ...readTotals(usable, row) };
+  } catch (error) {
+    asTRPCError(error);
+  }
+}
+
 /** A view to save or query with: every property it names must exist. */
 function assertViewResolves(
   properties: readonly PropertyDef[],
@@ -186,6 +217,15 @@ function assertViewResolves(
       code: "BAD_REQUEST",
       message: `The view names a property this database does not have: "${unknown}"`,
     });
+  }
+  for (const [propertyId, fn] of Object.entries(view.totals ?? {})) {
+    const def = properties.find((p) => p.id === propertyId);
+    if (def && fn !== "count" && !isTotalable(def)) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `A ${fn} total needs a number or formula property; "${def.name}" is ${def.type}`,
+      });
+    }
   }
 }
 
@@ -763,8 +803,12 @@ export const databaseRouter = createTRPCRouter({
       const database = await loadDatabase(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "view");
       const properties = parseProperties(database.properties);
-      const view = input.view ?? resolveView(parseViews(database.views), input.viewId);
+      const saved = resolveView(parseViews(database.views), input.viewId);
+      const view = input.view ?? saved;
       if (input.view) assertViewResolves(properties, input.view);
+      // Column totals are a setting of the saved view, taken over whatever
+      // filters this read uses, across every matching row (ADR-0089 §4).
+      const totalsSpec = Object.entries(saved.totals ?? {}).map(([propertyId, fn]) => ({ propertyId, fn }));
 
       let rows: RowQueryRecord[];
       let offset: number;
@@ -794,6 +838,7 @@ export const databaseRouter = createTRPCRouter({
         rows: slice.map((row) => presentRow(row, properties, relations.get(row.id))),
         nextCursor: hasMore ? cursorFromOffset(offset + input.limit) : null,
         columns: visibleProperties(properties, view).map((p) => p.id),
+        ...(totalsSpec.length ? { totals: await viewTotals(ctx.db, database.id, properties, view, totalsSpec) } : {}),
       };
     }),
 
@@ -1051,6 +1096,8 @@ export const databaseRouter = createTRPCRouter({
           hiddenPropertyIds: z.string().array().optional(),
           propertyOrder: z.string().array().optional(),
           columnWidths: databaseViewSettingsSchema.shape.columnWidths,
+          /** Column totals by property id: count (any column) or sum, avg, min, max (number or formula). */
+          totals: databaseViewSchema.shape.totals,
         }),
       }),
     )

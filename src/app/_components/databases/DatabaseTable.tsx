@@ -20,7 +20,12 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { PropertyValue } from "~/lib/databases/properties";
-import { COMPUTED_PROPERTY_TYPES, type DatabaseViewSettings, type PropertyDef } from "~/lib/databases/schema";
+import {
+  COMPUTED_PROPERTY_TYPES,
+  type DatabaseView,
+  type DatabaseViewSettings,
+  type PropertyDef,
+} from "~/lib/databases/schema";
 import { computedValue, displayValue, type DisplayContext } from "~/lib/databases/display";
 import { IconFile, IconPlus } from "@tabler/icons-react";
 import { TextCell } from "./cells/TextCell";
@@ -81,8 +86,10 @@ interface DatabaseTableProps {
   onSearchRelation?: (def: PropertyDef, query: string) => Promise<RelationTarget[]>;
   /** Add a select option from a cell and resolve with its id. */
   onCreateOption?: (def: PropertyDef, name: string) => Promise<string | null>;
-  /** The saved view, for column widths. */
-  view?: DatabaseViewSettings;
+  /** The saved view, for column widths and which columns have totals. */
+  view?: DatabaseViewSettings & Partial<Pick<DatabaseView, "totals">>;
+  /** Column totals over every matching row, by property id (ADR-0089 §4). */
+  totals?: Record<string, number | null>;
   /** Drag a header to reorder; absent → headers are fixed. */
   onReorderColumns?: (propertyIds: string[]) => void;
   /** Drag a header's edge to resize; absent → no handles. */
@@ -93,6 +100,14 @@ interface DatabaseTableProps {
   onLoadMore?: () => void;
   /** Open this row's title for typing once it is in `rows` (the toolbar's "New"). */
   editTitleOf?: string | null;
+}
+
+/** How each total reads in the footer. */
+export const TOTAL_LABELS = { count: "Count", sum: "Sum", avg: "Average", min: "Min", max: "Max" } as const;
+
+/** A total as the footer shows it: grouped thousands, at most two decimals. */
+export function formatTotal(value: number): string {
+  return value.toLocaleString("en", { maximumFractionDigits: 2 });
 }
 
 /** A header cell that drags to reorder and whose right edge drags to resize. */
@@ -223,6 +238,7 @@ export function DatabaseTable({
   onReorderColumns,
   onResizeColumn,
   hasMore = false,
+  totals,
   isLoadingMore = false,
   onLoadMore,
   editTitleOf,
@@ -583,6 +599,27 @@ export function DatabaseTable({
             </tr>
           ) : null}
         </tbody>
+        {view?.totals && Object.keys(view.totals).length ? (
+          <tfoot>
+            <tr className={styles.totalsRow} data-testid="database-totals">
+              {visible.map((def) => {
+                const fn = view.totals?.[def.id];
+                const value = totals?.[def.id];
+                return (
+                  <td key={def.id} className={styles.totalCell} data-property-id={def.id}>
+                    {fn ? (
+                      <>
+                        <span className={styles.totalLabel}>{TOTAL_LABELS[fn]}</span>{" "}
+                        {value === null || value === undefined ? "—" : formatTotal(value)}
+                      </>
+                    ) : null}
+                  </td>
+                );
+              })}
+              {canEditSchema && onAddProperty ? <td className={styles.addColumn} /> : null}
+            </tr>
+          </tfoot>
+        ) : null}
       </table>
       </DndContext>
     </div>

@@ -33,7 +33,7 @@ import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { rowValues } from "~/lib/databases/display";
 import { withFormulaValues } from "~/lib/databases/formula";
 import type { RowRelations } from "~/lib/databases/relations";
-import { compileRowQuery, type RowQueryRecord } from "./query";
+import { compileRowQuery, compileTotalsQuery, isTotalable, readTotals, type RowQueryRecord, type TotalFunction } from "./query";
 import { loadRowRelations, relationMarkdown } from "./relations";
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -70,6 +70,8 @@ export interface ProjectedDatabase {
   rows: ProjectedRow[];
   /** Rows the view matches beyond `rows`, when the projection was capped. */
   moreRows?: number;
+  /** Column totals over every matching row, by property id (ADR-0089 §4). */
+  totals?: Record<string, { fn: TotalFunction; value: number | null }>;
 }
 
 // `rowValues` lives in the client-safe display module; re-exported for the
@@ -226,6 +228,19 @@ export function renderDatabaseTable(
   const lines = database.rows.map(
     (row) => `| ${columns.map((c) => cell(c, row, titlePropertyId, ctx)).join(" | ")} |`,
   );
+  const totals = database.totals;
+  if (totals && Object.keys(totals).length) {
+    // `| **Total** | … |`: the label in the first column, each total as "sum 900".
+    const totalCell = (c: PropertyDef) => {
+      const total = totals[c.id];
+      return total ? `${total.fn} ${total.value ?? "—"}` : "";
+    };
+    const cells = columns.map((c, index) => {
+      const text = totalCell(c);
+      return index === 0 ? (text ? `**Total** (${text})` : "**Total**") : text;
+    });
+    lines.push(`| ${cells.join(" | ")} |`);
+  }
   const table = [header, rule, ...lines].join("\n");
   return database.moreRows
     ? `${table}\n\n_${database.moreRows} more row${database.moreRows === 1 ? "" : "s"} not shown._`
@@ -318,6 +333,25 @@ export async function expandDatabaseMarkers(
         }),
       );
     }
+    const spec = Object.entries(view.totals ?? {})
+      .map(([propertyId, fn]) => ({ propertyId, fn }))
+      .filter(({ propertyId, fn }) => {
+        const def = properties.find((p) => p.id === propertyId);
+        return def && (fn === "count" || isTotalable(def));
+      });
+    let totals: ProjectedDatabase["totals"];
+    if (spec.length) {
+      try {
+        const [row] = await db.$queryRaw<Record<string, unknown>[]>(
+          compileTotalsQuery({ databaseId: database.id, properties, view }, spec),
+        );
+        const values = readTotals(spec, row);
+        totals = Object.fromEntries(spec.map(({ propertyId, fn }) => [propertyId, { fn, value: values[propertyId] ?? null }]));
+      } catch {
+        // A view whose filters no longer compile was read unfiltered above; leave its totals out.
+        totals = undefined;
+      }
+    }
     const capped = records.length > PROJECTION_ROW_LIMIT;
     const shown = capped ? records.slice(0, PROJECTION_ROW_LIMIT) : records;
     const moreRows = capped
@@ -350,6 +384,7 @@ export async function expandDatabaseMarkers(
         relations: relations.get(row.id),
       })),
       ...(moreRows ? { moreRows } : {}),
+      ...(totals ? { totals } : {}),
       titlePropertyId: database.titlePropertyId,
     });
   }

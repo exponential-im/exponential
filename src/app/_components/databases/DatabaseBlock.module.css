@@ -85,6 +85,23 @@
   color: var(--color-text-muted);
 }
 
+/* Column totals (ADR-0089 §4): one row under the body, quieter than the cells. */
+.totalsRow td {
+  border-top: 1px solid var(--color-border-primary);
+}
+
+.totalCell {
+  padding: 6px 8px;
+  font-size: 13px;
+  text-align: right;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.totalLabel {
+  color: var(--color-text-muted);
+}
+
 .meta {
   margin-left: 6px;
   font-size: 13px;

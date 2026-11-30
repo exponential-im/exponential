@@ -314,6 +314,45 @@ describe("database router (integration)", () => {
     expect(empty.rows.map((r) => r.id).sort()).toEqual([coverage.id, blank.id].sort());
   });
 
+  it("column totals cover every row the view matches, past the loaded page and the 200-row projection", async () => {
+    const { owner, page } = await setup(db, "db-totals");
+    const caller = createTestCaller(owner.id);
+    const database = await caller.database.create({ pageId: page.id, name: "Ledger" });
+    const { property: amount } = await caller.database.addProperty({ id: database.id, name: "Amount", type: "number" });
+    const { property: doubled } = await caller.database.addProperty({
+      id: database.id,
+      name: "Doubled",
+      type: "formula",
+      formula: 'prop("Amount") * 2',
+    });
+    // 250 rows, amounts 1..250.
+    const csv = ["Name,Amount", ...Array.from({ length: 250 }, (_, i) => `Row ${i + 1},${i + 1}`)].join("\n");
+    await caller.database.commitCsv({
+      id: database.id,
+      csv,
+      mapping: { Name: { kind: "property", propertyId: database.titlePropertyId }, Amount: { kind: "property", propertyId: amount.id } },
+    });
+    const viewId = database.views[0]!.id;
+    await caller.database.updateView({
+      id: database.id,
+      viewId,
+      patch: {
+        filters: [{ propertyId: amount.id, op: "gt", value: 50 }],
+        totals: { [database.titlePropertyId]: "count", [amount.id]: "sum", [doubled.id]: "max" },
+      },
+    });
+
+    // A page of 10 rows, totals over all 200 rows with amount > 50: sum 51..250 = 30100.
+    const rows = await caller.database.listRows({ id: database.id, limit: 10 });
+    expect(rows.rows).toHaveLength(10);
+    expect(rows.totals).toEqual({ [database.titlePropertyId]: 200, [amount.id]: 30100, [doubled.id]: 500 });
+
+    const { docVersion } = await db.knowledgePage.findUniqueOrThrow({ where: { id: page.id }, select: { docVersion: true } });
+    await caller.page.update({ id: page.id, body: `# Ledger\n\n${database.marker}`, baseVersion: docVersion });
+    const read = await caller.page.get({ id: page.id, format: "markdown" });
+    expect(read.body).toContain("| **Total** (count 200) | sum 30100 | max 500 |");
+  });
+
   it("rejects a value of the wrong type naming the property, and writes nothing", async () => {
     const { owner, page } = await setup(db, "db-typed");
     const { caller, database } = await seedMetrics(db, owner.id, page.id);

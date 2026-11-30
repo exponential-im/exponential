@@ -316,17 +316,7 @@ function compileFilter(def: PropertyDef, filter: Filter, properties: readonly Pr
  * the router turns that into BAD_REQUEST naming the property.
  */
 export function compileRowQuery(input: RowQueryInput): Prisma.Sql {
-  const where: Prisma.Sql[] = [Prisma.sql`"databaseId" = ${input.databaseId}`];
-  for (const filter of input.view.filters) {
-    const def = findProperty(input.properties, filter.propertyId);
-    if (!def) {
-      throw new RowQueryError(
-        `Filter names a property this database does not have: "${filter.propertyId}"`,
-        filter.propertyId,
-      );
-    }
-    where.push(compileFilter(def, filter, input.properties));
-  }
+  const where = compileWhere(input);
 
   const order: Prisma.Sql[] = [];
   if (input.view.sort) {
@@ -346,7 +336,73 @@ export function compileRowQuery(input: RowQueryInput): Prisma.Sql {
   // Creation order is the default and the tie-break, so paging is stable.
   order.push(Prisma.sql`"createdAt" ASC`, Prisma.sql`"id" ASC`);
 
-  return Prisma.sql`${SELECT} WHERE ${Prisma.join(where, " AND ")} ORDER BY ${Prisma.join(order, ", ")} LIMIT ${input.limit + 1} OFFSET ${input.offset}`;
+  return Prisma.sql`${SELECT} WHERE ${where} ORDER BY ${Prisma.join(order, ", ")} LIMIT ${input.limit + 1} OFFSET ${input.offset}`;
+}
+
+/** The WHERE clause a view's filters compile to — shared by the row page and the totals. */
+function compileWhere(input: Pick<RowQueryInput, "databaseId" | "properties" | "view">): Prisma.Sql {
+  const where: Prisma.Sql[] = [Prisma.sql`"databaseId" = ${input.databaseId}`];
+  for (const filter of input.view.filters) {
+    const def = findProperty(input.properties, filter.propertyId);
+    if (!def) {
+      throw new RowQueryError(
+        `Filter names a property this database does not have: "${filter.propertyId}"`,
+        filter.propertyId,
+      );
+    }
+    where.push(compileFilter(def, filter, input.properties));
+  }
+  return Prisma.join(where, " AND ");
+}
+
+export type TotalFunction = "count" | "sum" | "avg" | "min" | "max";
+
+/** The types sum, average, minimum and maximum apply to; count applies to any. */
+export function isTotalable(def: PropertyDef): boolean {
+  return def.type === "number" || def.type === "formula";
+}
+
+/**
+ * One aggregate statement for a view's column totals (ADR-0089 §4) over the
+ * **filtered set** — every row the view's filters match, not just a loaded
+ * page. `count` counts those rows; the others aggregate the column (a
+ * formula through {@link formulaSql}), ignoring empty cells. Columns come
+ * back as `t0`, `t1`, … in the order of `totals`.
+ */
+export function compileTotalsQuery(
+  input: Pick<RowQueryInput, "databaseId" | "properties" | "view">,
+  totals: readonly { propertyId: string; fn: TotalFunction }[],
+): Prisma.Sql {
+  const columns = totals.map(({ propertyId, fn }, index) => {
+    const alias = Prisma.raw(`"t${index}"`);
+    if (fn === "count") return Prisma.sql`count(*)::numeric AS ${alias}`;
+    const def = findProperty(input.properties, propertyId);
+    if (!def) {
+      throw new RowQueryError(`Total names a property this database does not have: "${propertyId}"`, propertyId);
+    }
+    if (!isTotalable(def)) {
+      throw new RowQueryError(`Total "${fn}" on "${def.name}" needs a number or formula property`, def.id);
+    }
+    const expr = columnExpr(def, input.properties);
+    const aggregate = { sum: Prisma.raw("sum"), avg: Prisma.raw("avg"), min: Prisma.raw("min"), max: Prisma.raw("max") }[fn];
+    return Prisma.sql`${aggregate}(${expr})::numeric AS ${alias}`;
+  });
+  if (columns.length === 0) return Prisma.sql`SELECT 1 AS "t0" WHERE FALSE`;
+  return Prisma.sql`SELECT ${Prisma.join(columns, ", ")} FROM "KnowledgePage" WHERE ${compileWhere(input)}`;
+}
+
+/** The totals statement's single row, read into numbers by property id (null: nothing to total). */
+export function readTotals(
+  totals: readonly { propertyId: string }[],
+  row: Record<string, unknown> | undefined,
+): Record<string, number | null> {
+  const out: Record<string, number | null> = {};
+  totals.forEach(({ propertyId }, index) => {
+    const raw = row?.[`t${index}`];
+    const value = raw === null || raw === undefined ? null : Number(String(raw));
+    out[propertyId] = value === null || !Number.isFinite(value) ? null : Math.round(value * 1e10) / 1e10;
+  });
+  return out;
 }
 
 /**
