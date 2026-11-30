@@ -53,6 +53,26 @@ describe("groupForPreRead", () => {
   });
 });
 
+describe("groupForPreRead — key results at risk", () => {
+  it("puts the OKR review section under Risks, not Status", () => {
+    const withOkr: AgendaSnapshot = {
+      ...agenda,
+      sections: [
+        ...agenda.sections,
+        { key: "okr", type: "okr_review", title: "Key results at risk", items: [
+          { id: "k1", sectionKey: "okr", title: "Reach 100 customers", refType: "key_result", refId: "kr1", order: 0, detail: "never checked in" },
+        ] },
+      ],
+    };
+    const groups = groupForPreRead(withOkr);
+    expect(groups.find((g) => g.part === "status")!.sections.map((s) => s.title)).not.toContain("Key results at risk");
+    expect(groups.find((g) => g.part === "risks")!.sections.map((s) => s.title)).toEqual([
+      "Key results at risk",
+      "Carried over again and again",
+    ]);
+  });
+});
+
 describe("renderPreReadMarkdown", () => {
   it("renders headings, linked items, empty sections and the Actions footer", () => {
     const md = renderPreReadMarkdown(groupForPreRead(agenda), {
