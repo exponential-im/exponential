@@ -38,6 +38,8 @@ const PART_BY_SECTION_TYPE: Record<string, PreReadPart> = {
   decisions_made: "decisionsMade",
   decisions_pending: "decisionsNeeded",
   blockers: "blockers",
+  // okr_review lists only key results at risk (off track or not checked in).
+  okr_review: "risks",
 };
 
 /** An item carried across this many occurrences in a row is listed as a risk. */
@@ -51,9 +53,10 @@ export interface PreReadGroup {
 }
 
 /**
- * Sort the agenda's sections under the five headings. Decision and blocker
- * sections map by type; every other section is status. Risks are derived:
- * unresolved items carried over `STALE_CARRY_COUNT`+ times, wherever they sit.
+ * Sort the agenda's sections under the five headings. Decision, blocker and
+ * OKR review (key results at risk) sections map by type; every other section
+ * is status. Risks also gets unresolved items carried over
+ * `STALE_CARRY_COUNT`+ times, wherever they sit.
  */
 export function groupForPreRead(agenda: AgendaSnapshot): PreReadGroup[] {
   const groups = new Map<PreReadPart, PreReadGroup>(
