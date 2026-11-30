@@ -273,13 +273,20 @@ function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
     async (def: PropertyDef) => {
       if (!databaseId) return;
       try {
-        await removeProperty.mutateAsync({ id: databaseId, propertyId: def.id });
+        const result = await removeProperty.mutateAsync({ id: databaseId, propertyId: def.id });
         await refetchSchema();
+        // A two-way relation took its reverse column with it.
+        if (result.reverse) {
+          await Promise.all([
+            utils.database.get.invalidate({ id: result.reverse.databaseId }),
+            utils.database.listRows.invalidate({ id: result.reverse.databaseId }),
+          ]);
+        }
       } catch (error) {
         failed("Could not remove the property", error);
       }
     },
-    [databaseId, refetchSchema, removeProperty],
+    [databaseId, refetchSchema, removeProperty, utils],
   );
 
   /** Add one option to a select property from a cell; existing options keep their ids. */

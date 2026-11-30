@@ -377,6 +377,38 @@ describe("database router (integration)", () => {
     expect(cleared.relations[property.id]).toEqual([]);
   });
 
+  it("property writes return only the changed property (D-0104); a reread shows the new schema", async () => {
+    const { owner, page } = await setup(db, "db-slim-property");
+    const caller = createTestCaller(owner.id);
+    const purchases = await caller.database.create({ pageId: page.id, name: "Purchases" });
+    const suppliers = await caller.database.create({ pageId: page.id, name: "Suppliers" });
+
+    const added = await caller.database.addProperty({
+      id: purchases.id,
+      name: "Supplier",
+      type: "relation",
+      relation: { targetKind: "ROW", targetDatabaseId: suppliers.id },
+    });
+    expect(Object.keys(added).sort()).toEqual(["property", "reverse"]);
+    expect(added.reverse?.databaseId).toBe(suppliers.id);
+
+    const renamed = await caller.database.updateProperty({ id: purchases.id, propertyId: "Supplier", name: "Vendor" });
+    expect(renamed).toEqual({ property: expect.objectContaining({ id: added.property.id, name: "Vendor" }) });
+
+    const removed = await caller.database.removeProperty({ id: purchases.id, propertyId: added.property.id });
+    expect(removed.property.id).toBe(added.property.id);
+    expect(removed.reverse).toEqual({ databaseId: suppliers.id, property: expect.objectContaining({ id: added.reverse!.property.id }) });
+    expect(removed).not.toHaveProperty("database");
+
+    // The schema itself is read with database.get.
+    const [afterPurchases, afterSuppliers] = await Promise.all([
+      caller.database.get({ id: purchases.id }),
+      caller.database.get({ id: suppliers.id }),
+    ]);
+    expect(afterPurchases.properties.map((p) => p.name)).toEqual(["Name"]);
+    expect(afterSuppliers.properties.map((p) => p.name)).toEqual(["Name"]);
+  });
+
   it("relations (V3 tracer): a relation to another database writes edges both ways and the reverse column appears on its own", async () => {
     const { owner, page } = await setup(db, "db-relations");
     const { caller, database: metrics, latency, coverage } = await seedMetrics(db, owner.id, page.id);
