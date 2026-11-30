@@ -557,7 +557,7 @@ function PrTurnaroundCard({
           <Text className="text-4xl font-bold" c="var(--color-link)">
             {avg.value}
           </Text>
-          <Text size="lg" fw={600} className="text-link">
+          <Text size="lg" fw={600} c="var(--color-link)">
             {avg.unit}
           </Text>
           <Text size="sm" className="text-text-muted">

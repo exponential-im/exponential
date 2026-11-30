@@ -253,17 +253,18 @@ const KANBAN_STATUSES: ActionStatus[] = [
   "CANCELLED",
 ];
 
+/** Cycles shown in the line view of "Where the work goes". */
+const LABEL_TREND_CYCLES = 12;
+
 /**
  * Most-recent-first cycle order: dated cycles by `startDate` (undated ones
  * last — Postgres puts NULLs first on DESC otherwise), then `createdAt`, then
  * `id` so ties can't come back in query-plan order. Shared by
  * {@link SprintAnalyticsService.getActiveSprint} and
  * {@link SprintAnalyticsService.getWorkspaceCycles} so the Metrics page's
- * default cycle and the server's no-`cycleId` fallback are the same cycle.
+ * default cycle and the server's no-`cycleId` fallback are the same cycle, and
+ * by {@link SprintAnalyticsService.getLabelTrend} to pick the recent cycles.
  */
-/** Cycles shown in the line view of "Where the work goes". */
-const LABEL_TREND_CYCLES = 12;
-
 const RECENT_CYCLE_ORDER = [
   { startDate: { sort: "desc", nulls: "last" } },
   { createdAt: "desc" },
