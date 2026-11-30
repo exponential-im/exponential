@@ -53,6 +53,34 @@ describe("RowPropertiesHeaderView", () => {
     expect(onWrite).toHaveBeenCalledWith("pd", false);
   });
 
+  it("shows a formula computed from the row's values, read-only (formulas are never stored)", () => {
+    const withFormula: PropertyDef[] = [
+      { id: "pt", name: "Name", type: "title" },
+      { id: "pp", name: "Price", type: "number" },
+      { id: "pq", name: "Qty", type: "number" },
+      {
+        id: "pf",
+        name: "Total",
+        type: "formula",
+        formula: { expression: { kind: "bin", op: "*", left: { kind: "prop", id: "pp" }, right: { kind: "prop", id: "pq" } } },
+      },
+    ];
+    render(
+      <RowPropertiesHeaderView
+        properties={withFormula}
+        row={{ ...row, values: { pp: 450, pq: 2 } }}
+        workspaceId="ws1"
+        people={people}
+        editable
+        onWrite={vi.fn()}
+      />,
+    );
+    const header = screen.getByTestId("row-properties");
+    expect(header.textContent).toContain("Total");
+    expect(header.textContent).toContain("900");
+    expect(screen.queryByRole("button", { name: "Edit Total" })).toBeNull();
+  });
+
   it("renders nothing when the database has only a title", () => {
     const { container } = render(
       <RowPropertiesHeaderView properties={[properties[0]!]} row={row} workspaceId="ws1" people={people} editable onWrite={vi.fn()} />,

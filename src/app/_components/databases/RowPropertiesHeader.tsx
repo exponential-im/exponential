@@ -5,6 +5,7 @@ import { notifications } from "@mantine/notifications";
 import { api } from "~/trpc/react";
 import type { PropertyValue } from "~/lib/databases/properties";
 import { COMPUTED_PROPERTY_TYPES, type PropertyDef } from "~/lib/databases/schema";
+import { withFormulaValues } from "~/lib/databases/formula";
 import { computedValue, displayValue } from "~/lib/databases/display";
 import type { PickerUser } from "~/app/_components/shared/PersonPicker";
 import { TextCell } from "./cells/TextCell";
@@ -140,13 +141,15 @@ function PropertyField({
  * label/value line above the prose, edited with the same cells the table
  * uses. The title is the page title, edited where every page's title is.
  */
-export function RowPropertiesHeaderView({ properties, ...rest }: RowPropertiesHeaderViewProps) {
+export function RowPropertiesHeaderView({ properties, row, ...rest }: RowPropertiesHeaderViewProps) {
   const fields = properties.filter((p) => p.type !== "title");
+  // Formulas are never stored (ADR-0089 §4): compute them from the row's values.
+  const computed = { ...row, values: withFormulaValues(properties, row.values) };
   if (fields.length === 0) return null;
   return (
     <section className={styles.fields} aria-label="Properties" data-testid="row-properties">
       {fields.map((def) => (
-        <PropertyField key={def.id} def={def} {...rest} />
+        <PropertyField key={def.id} def={def} row={computed} {...rest} />
       ))}
     </section>
   );
