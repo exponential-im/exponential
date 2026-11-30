@@ -43,7 +43,7 @@ type Row = RowsPage["rows"][number];
  * property) if refused. While the doc is editable the live name is synced
  * back into the attr so the atom's fallback rendering stays current.
  */
-function DatabaseBlock({ node, editor, getPos, selected }: NodeViewProps) {
+function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: NodeViewProps) {
   const databaseId = node.attrs.databaseId as string | null;
   const cachedName = (node.attrs.name as string | null) ?? "Database";
   const pageCtx = usePageEditorContext();
