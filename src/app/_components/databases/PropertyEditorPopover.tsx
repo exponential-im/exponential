@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ActionIcon, Button, Popover, Select, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Button, Popover, Select, Text, Textarea, TextInput, UnstyledButton } from "@mantine/core";
 import { IconPlus, IconTrash, IconX } from "@tabler/icons-react";
 import {
   ADDABLE_PROPERTY_TYPES,
@@ -13,6 +13,7 @@ import {
   type RelationTargetKind,
 } from "~/lib/databases/schema";
 import { RELATION_TARGET_LABELS } from "~/lib/databases/relations";
+import { findFormulaCycle, FormulaError, formulaText, parseFormula } from "~/lib/databases/formula";
 import styles from "./DatabaseBlock.module.css";
 
 const TYPE_LABELS: Record<PropertyType, string> = {
@@ -46,6 +47,8 @@ export interface PropertyDraft {
   options?: OptionDraft[];
   /** For a new relation: what it points at — a database (`ROW`, named) or a native entity kind (ADR-0078 §5). */
   relation?: { targetKind: RelationTargetKind; targetDatabaseId?: string };
+  /** For a formula: its text, e.g. `prop("Price") * prop("Qty")` (ADR-0089 §4). Sent when new or changed. */
+  formula?: string;
 }
 
 /** A database a relation may point at, named with its holding page. */
@@ -64,6 +67,24 @@ interface PropertyEditorPopoverProps {
   onRemove?: () => Promise<void> | void;
   /** Offered as targets when adding a relation; absent → the relation type is not offered. */
   relatableDatabases?: RelatableDatabase[];
+  /** The database's properties: what a formula may read, and how it is checked as it is typed. */
+  properties?: readonly PropertyDef[];
+}
+
+/**
+ * Why `text` is not a usable formula for `self` (a new property when
+ * absent), or null when it is. The same parser and cycle check the server
+ * runs, so the error shows inline before anything is sent.
+ */
+export function formulaProblem(text: string, properties: readonly PropertyDef[], self?: PropertyDef): string | null {
+  if (!text.trim()) return null;
+  try {
+    const expression = parseFormula(text, properties.filter((p) => p.id !== self?.id));
+    const cycle = findFormulaCycle(properties, { id: self?.id ?? "__new__", name: self?.name ?? "this formula", expression });
+    return cycle ? `The formula would refer to itself through "${cycle}"` : null;
+  } catch (error) {
+    return error instanceof FormulaError ? error.message : "This is not a formula";
+  }
 }
 
 /**
@@ -81,6 +102,7 @@ export function PropertyEditorPopover({
   onSubmit,
   onRemove,
   relatableDatabases,
+  properties = [],
 }: PropertyEditorPopoverProps) {
   const [opened, setOpened] = useState(false);
   const [name, setName] = useState(property?.name ?? "");
@@ -89,10 +111,14 @@ export function PropertyEditorPopover({
   const [targetKind, setTargetKind] = useState<RelationTargetKind>("ROW");
   const [targetDatabaseId, setTargetDatabaseId] = useState<string | null>(null);
   const [newOption, setNewOption] = useState("");
+  const initialFormula = property?.formula ? formulaText(property.formula.expression, properties) : "";
+  const [formula, setFormula] = useState(initialFormula);
   const [saving, setSaving] = useState(false);
   const isTitle = property?.type === "title";
   const isRelation = property?.type === "relation";
   const isNewRelation = !property && type === "relation";
+  const isFormula = type === "formula";
+  const formulaError = isFormula ? formulaProblem(formula, properties, property) : null;
 
   useEffect(() => {
     if (!opened) return;
@@ -102,15 +128,19 @@ export function PropertyEditorPopover({
     setTargetKind("ROW");
     setTargetDatabaseId(null);
     setNewOption("");
+    setFormula(initialFormula);
+    // initialFormula follows property and properties; reset only on open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, property]);
 
   // Title and relation keep their type; a new property may be a relation
   // when there is something to relate it to.
-  const fixedType = property && (isTitle || isRelation) ? property.type : null;
+  // A formula keeps its type too; a new property may be one.
+  const fixedType = property && (isTitle || isRelation || property.type === "formula") ? property.type : null;
   const typeChoices = (
     fixedType
       ? [fixedType]
-      : [...ADDABLE_PROPERTY_TYPES, ...(!property ? (["relation"] as const) : [])]
+      : [...ADDABLE_PROPERTY_TYPES, ...(!property ? (["formula", "relation"] as const) : [])]
   ).map((t) => ({ value: t, label: TYPE_LABELS[t] }));
   const kindChoices = RELATION_TARGET_KINDS.map((k) => ({ value: k, label: RELATION_TARGET_LABELS[k] }));
   const relationChoices = (relatableDatabases ?? []).map((d) => ({
@@ -125,7 +155,10 @@ export function PropertyEditorPopover({
     setNewOption("");
   };
 
-  const canSubmit = name.trim().length > 0 && (!isNewRelation || targetKind !== "ROW" || !!targetDatabaseId);
+  const canSubmit =
+    name.trim().length > 0 &&
+    (!isNewRelation || targetKind !== "ROW" || !!targetDatabaseId) &&
+    (!isFormula || (formula.trim().length > 0 && !formulaError));
 
   const submit = async () => {
     const trimmed = name.trim();
@@ -136,6 +169,7 @@ export function PropertyEditorPopover({
         name: trimmed,
         type,
         ...(hasOptions(type) ? { options } : {}),
+        ...(isFormula && (!property || formula.trim() !== initialFormula) ? { formula: formula.trim() } : {}),
         ...(isNewRelation
           ? {
               relation:
@@ -209,7 +243,7 @@ export function PropertyEditorPopover({
             label="Type"
             data={typeChoices}
             value={type}
-            disabled={isTitle || isRelation}
+            disabled={!!fixedType}
             allowDeselect={false}
             comboboxProps={{ withinPortal: true }}
             onChange={(next) => {
@@ -240,6 +274,26 @@ export function PropertyEditorPopover({
               nothingFoundMessage="No database to relate to"
               comboboxProps={{ withinPortal: true }}
               onChange={setTargetDatabaseId}
+            />
+          ) : null}
+          {isFormula ? (
+            <Textarea
+              size="xs"
+              label="Formula"
+              description='Numbers, prop("Name"), + - * / and parentheses'
+              placeholder='prop("Price") * prop("Qty")'
+              value={formula}
+              autosize
+              minRows={2}
+              error={formulaError}
+              styles={{ input: { fontFamily: "var(--font-mono)" } }}
+              onChange={(e) => setFormula(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void submit();
+                }
+              }}
             />
           ) : null}
           {hasOptions(type) ? (

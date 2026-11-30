@@ -23,6 +23,7 @@ import type { FormulaAst } from "~/lib/databases/formula";
 import { validateValue } from "~/lib/databases/properties";
 import {
   findProperty,
+  type TotalFunction,
   type DatabaseViewSettings,
   type Filter,
   type PropertyDef,
@@ -355,7 +356,7 @@ function compileWhere(input: Pick<RowQueryInput, "databaseId" | "properties" | "
   return Prisma.join(where, " AND ");
 }
 
-export type TotalFunction = "count" | "sum" | "avg" | "min" | "max";
+export type { TotalFunction } from "~/lib/databases/schema";
 
 /** The types sum, average, minimum and maximum apply to; count applies to any. */
 export function isTotalable(def: PropertyDef): boolean {

@@ -176,6 +176,8 @@ export const viewLayoutSchema = z.enum(VIEW_LAYOUTS);
 export const SUPPORTED_VIEW_LAYOUTS: readonly ViewLayout[] = ["table"];
 
 export const TOTAL_FUNCTIONS = ["count", "sum", "avg", "min", "max"] as const;
+/** A column total: count (any column) or sum, avg, min, max (a number or formula). */
+export type TotalFunction = (typeof TOTAL_FUNCTIONS)[number];
 
 /**
  * One named view of a database (ADR-0089 §1): its own layout plus the

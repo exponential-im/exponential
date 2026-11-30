@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { Menu, UnstyledButton } from "@mantine/core";
 import {
   DndContext,
   KeyboardSensor,
@@ -25,6 +26,7 @@ import {
   type DatabaseView,
   type DatabaseViewSettings,
   type PropertyDef,
+  type TotalFunction,
 } from "~/lib/databases/schema";
 import { computedValue, displayValue, type DisplayContext } from "~/lib/databases/display";
 import { IconFile, IconPlus } from "@tabler/icons-react";
@@ -90,6 +92,8 @@ interface DatabaseTableProps {
   view?: DatabaseViewSettings & Partial<Pick<DatabaseView, "totals">>;
   /** Column totals over every matching row, by property id (ADR-0089 §4). */
   totals?: Record<string, number | null>;
+  /** Set or clear a column's total; absent → the footer is read-only. */
+  onChangeTotal?: (propertyId: string, fn: TotalFunction | null) => void;
   /** Drag a header to reorder; absent → headers are fixed. */
   onReorderColumns?: (propertyIds: string[]) => void;
   /** Drag a header's edge to resize; absent → no handles. */
@@ -108,6 +112,41 @@ export const TOTAL_LABELS = { count: "Count", sum: "Sum", avg: "Average", min: "
 /** A total as the footer shows it: grouped thousands, at most two decimals. */
 export function formatTotal(value: number): string {
   return value.toLocaleString("en", { maximumFractionDigits: 2 });
+}
+
+/** A footer cell's menu: no total, a count, or — on a number or formula — sum, average, min or max. */
+function TotalPicker({
+  def,
+  current,
+  onChange,
+  children,
+}: {
+  def: PropertyDef;
+  current: TotalFunction | null;
+  onChange: (fn: TotalFunction | null) => void;
+  children: React.ReactNode;
+}) {
+  const numeric = def.type === "number" || def.type === "formula";
+  const choices: TotalFunction[] = numeric ? ["count", "sum", "avg", "min", "max"] : ["count"];
+  return (
+    <Menu position="top-end" withinPortal shadow="md">
+      <Menu.Target>
+        <UnstyledButton className={styles.totalButton} aria-label={`Total for ${def.name}`}>
+          {children}
+        </UnstyledButton>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Item onClick={() => onChange(null)} rightSection={current === null ? "✓" : null}>
+          None
+        </Menu.Item>
+        {choices.map((fn) => (
+          <Menu.Item key={fn} onClick={() => onChange(fn)} rightSection={current === fn ? "✓" : null}>
+            {TOTAL_LABELS[fn]}
+          </Menu.Item>
+        ))}
+      </Menu.Dropdown>
+    </Menu>
+  );
 }
 
 /** A header cell that drags to reorder and whose right edge drags to resize. */
@@ -239,6 +278,7 @@ export function DatabaseTable({
   onResizeColumn,
   hasMore = false,
   totals,
+  onChangeTotal,
   isLoadingMore = false,
   onLoadMore,
   editTitleOf,
@@ -521,6 +561,7 @@ export function DatabaseTable({
                     target={headerLabel(def)}
                     onSubmit={(draft) => onUpdateProperty?.(def, draft)}
                     onRemove={onRemoveProperty && def.type !== "title" ? () => onRemoveProperty(def) : undefined}
+                    properties={database.properties}
                   />
                 ) : (
                   headerLabel(def)
@@ -534,6 +575,7 @@ export function DatabaseTable({
                   target={<IconPlus size={16} stroke={1.5} aria-hidden />}
                   onSubmit={(draft) => onAddProperty(draft)}
                   relatableDatabases={relatableDatabases}
+                  properties={database.properties}
                 />
               </th>
             ) : null}
@@ -599,20 +641,27 @@ export function DatabaseTable({
             </tr>
           ) : null}
         </tbody>
-        {view?.totals && Object.keys(view.totals).length ? (
+        {(view?.totals && Object.keys(view.totals).length) || (canEditSchema && onChangeTotal) ? (
           <tfoot>
             <tr className={styles.totalsRow} data-testid="database-totals">
               {visible.map((def) => {
-                const fn = view.totals?.[def.id];
+                const fn = view?.totals?.[def.id];
                 const value = totals?.[def.id];
+                const shown = fn ? (
+                  <>
+                    <span className={styles.totalLabel}>{TOTAL_LABELS[fn]}</span>{" "}
+                    {value === null || value === undefined ? "—" : formatTotal(value)}
+                  </>
+                ) : null;
                 return (
                   <td key={def.id} className={styles.totalCell} data-property-id={def.id}>
-                    {fn ? (
-                      <>
-                        <span className={styles.totalLabel}>{TOTAL_LABELS[fn]}</span>{" "}
-                        {value === null || value === undefined ? "—" : formatTotal(value)}
-                      </>
-                    ) : null}
+                    {canEditSchema && onChangeTotal ? (
+                      <TotalPicker def={def} current={fn ?? null} onChange={(next) => onChangeTotal(def.id, next)}>
+                        {shown ?? <span className={styles.totalPlaceholder}>Calculate</span>}
+                      </TotalPicker>
+                    ) : (
+                      shown
+                    )}
                   </td>
                 );
               })}

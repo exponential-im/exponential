@@ -15,7 +15,13 @@ import { DatabaseNode } from "~/lib/prd/database-node";
 import { refreshCachedAttrs } from "~/lib/prd/cache-refresh";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { usePageEditorContext } from "~/app/_components/pages/PageEditorContext";
-import { resolveView, type DatabaseViewSettings, type PropertyDef, type ViewLayout } from "~/lib/databases/schema";
+import {
+  resolveView,
+  type DatabaseView,
+  type DatabaseViewSettings,
+  type PropertyDef,
+  type ViewLayout,
+} from "~/lib/databases/schema";
 import type { PickerUser } from "~/app/_components/shared/PersonPicker";
 import { DatabaseTable } from "./DatabaseTable";
 import type { PropertyDraft } from "./PropertyEditorPopover";
@@ -264,8 +270,11 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
           id: databaseId,
           propertyId: def.id,
           name: draft.name,
-          ...(draft.type !== def.type && draft.type !== "title" && draft.type !== "relation" ? { type: draft.type } : {}),
+          ...(draft.type !== def.type && draft.type !== "title" && draft.type !== "relation" && draft.type !== "formula"
+            ? { type: draft.type }
+            : {}),
           ...(draft.options ? { options: draft.options } : {}),
+          ...(draft.formula !== undefined ? { formula: draft.formula } : {}),
         });
         await refetchSchema();
       } catch (error) {
@@ -320,7 +329,7 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
 
   /** Save this block's view (only it — other views are untouched), then re-read rows through it. */
   const saveView = useCallback(
-    async (next: DatabaseViewSettings) => {
+    async (next: DatabaseViewSettings & Partial<Pick<DatabaseView, "totals">>) => {
       if (!databaseId || !activeView) return;
       const viewId = activeView.id;
       // Show the new view at once; the server's copy replaces it on refetch.
@@ -425,6 +434,14 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
         columns={columns}
         view={activeView}
         totals={totals}
+        onChangeTotal={
+          activeView
+            ? (propertyId, fn) => {
+                const { [propertyId]: _previous, ...rest } = activeView.totals ?? {};
+                void saveView({ ...activeView, totals: fn ? { ...rest, [propertyId]: fn } : rest });
+              }
+            : undefined
+        }
         onReorderColumns={(propertyIds) => activeView && void saveView({ ...activeView, propertyOrder: propertyIds })}
         onResizeColumn={(propertyId, width) =>
           activeView &&
