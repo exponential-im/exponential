@@ -31,6 +31,7 @@ import {
 } from "~/lib/databases/marker";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { rowValues } from "~/lib/databases/display";
+import { withFormulaValues } from "~/lib/databases/formula";
 import type { RowRelations } from "~/lib/databases/relations";
 import { compileRowQuery, type RowQueryRecord } from "./query";
 import { loadRowRelations, relationMarkdown } from "./relations";
@@ -185,7 +186,7 @@ export async function projectRowPage(
   const row: ProjectedRow = {
     id: page.id,
     title: page.title,
-    properties: rowValues(page.properties),
+    properties: withFormulaValues(properties, rowValues(page.properties)),
     createdAt: page.createdAt,
     updatedAt: page.updatedAt,
     createdById: page.createdById,
@@ -341,7 +342,7 @@ export async function expandDatabaseMarkers(
       rows: shown.map((row) => ({
         id: row.id,
         title: row.title,
-        properties: rowValues(row.properties),
+        properties: withFormulaValues(properties, rowValues(row.properties)),
         href: buildPageEditorPath(database.workspace.slug, row.id),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,

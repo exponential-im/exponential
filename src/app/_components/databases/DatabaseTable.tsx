@@ -20,7 +20,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { PropertyValue } from "~/lib/databases/properties";
-import type { DatabaseViewSettings, PropertyDef } from "~/lib/databases/schema";
+import { COMPUTED_PROPERTY_TYPES, type DatabaseViewSettings, type PropertyDef } from "~/lib/databases/schema";
 import { computedValue, displayValue, type DisplayContext } from "~/lib/databases/display";
 import { IconFile, IconPlus } from "@tabler/icons-react";
 import { TextCell } from "./cells/TextCell";
@@ -188,7 +188,8 @@ interface EditingCell {
 
 /** Cell types that open an inline text editor. Others edit in their own way or not at all. */
 const TEXT_EDITED = new Set(["title", "text", "number", "url"]);
-const READ_ONLY = new Set(["createdTime", "lastEditedTime", "createdBy"]);
+/** Never written by a cell: derived from the row page, or a formula. */
+const READ_ONLY: ReadonlySet<string> = COMPUTED_PROPERTY_TYPES;
 
 function isEditableType(def: PropertyDef): boolean {
   return !READ_ONLY.has(def.type);

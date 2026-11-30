@@ -7,6 +7,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { computedValue, displayValue, rowValues } from "~/lib/databases/display";
+import { withFormulaValues } from "~/lib/databases/formula";
 import { columnWidth, isStatusColumn } from "~/lib/databases/presentation";
 import type { JSONContent } from "@tiptap/core";
 
@@ -163,7 +164,7 @@ export async function publicDatabaseTables(
       })),
       ...(titleIndex >= 0 ? { titleIndex } : {}),
       rows: rows.map((row) => {
-        const values = rowValues(row.properties);
+        const values = withFormulaValues(properties, rowValues(row.properties));
         return {
           cells: columns.map((def): PublicDatabaseCell => {
             if (isTitle(def)) return { text: row.title || "Untitled" };
@@ -204,7 +205,7 @@ export async function publicRowHeader(
   });
   if (!database) return null;
   const properties = parseProperties(database.properties).filter((p) => p.type !== "title");
-  const values = rowValues(page.properties);
+  const values = withFormulaValues(properties, rowValues(page.properties));
   const ids = new Set<string>();
   for (const def of properties) {
     if (def.type === "createdBy") ids.add(page.createdById);

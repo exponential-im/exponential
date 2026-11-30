@@ -29,6 +29,7 @@ const TYPE_LABELS: Record<PropertyType, string> = {
   createdTime: "Created time",
   lastEditedTime: "Last edited time",
   createdBy: "Created by",
+  formula: "Formula",
 };
 
 /** An option as the editor holds it: existing ones keep their id. */

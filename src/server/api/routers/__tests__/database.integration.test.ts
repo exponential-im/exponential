@@ -240,6 +240,38 @@ describe("database router (integration)", () => {
     expect(read.view).toEqual(read.views[0]);
   });
 
+  it("formulas (V9): a formula column computes from the row's numbers, shows in the page's table and refuses writes", async () => {
+    const { owner, page } = await setup(db, "db-formula");
+    const { caller, database, latency, coverage } = await seedMetrics(db, owner.id, page.id);
+    const { property: weight } = await caller.database.addProperty({ id: database.id, name: "Weight", type: "number" });
+    await caller.database.updateRow({ rowId: latency.id, values: { Weight: 2 } });
+    const { property: weighted } = await caller.database.addProperty({
+      id: database.id,
+      name: "Weighted",
+      type: "formula",
+      formula: 'prop("Score") * prop("weight")',
+    });
+    expect(weighted.formula).toMatchObject({ text: 'prop("Score") * prop("Weight")' });
+
+    const rows = await caller.database.listRows({ id: database.id });
+    const byId = new Map(rows.rows.map((r) => [r.id, r.values]));
+    expect(byId.get(latency.id)![weighted.id]).toBe(14);
+    // Coverage has no weight: the formula is empty, not an error.
+    expect(byId.get(coverage.id)![weighted.id]).toBeNull();
+    // Nothing is stored under the formula's id.
+    const stored = await db.knowledgePage.findUniqueOrThrow({ where: { id: latency.id } });
+    expect(stored.properties).not.toHaveProperty(weighted.id);
+    expect(stored.properties).toHaveProperty(weight.id, 2);
+
+    const read = await caller.page.get({ id: page.id, format: "markdown" });
+    expect(read.body).toContain("| Name | Status | Score | Weight | Weighted |");
+    expect(read.body).toContain(`| [Alert latency](/w/db-formula/pages/${latency.id}) | Tracked | 7 | 2 | 14 |`);
+
+    await expect(caller.database.updateRow({ rowId: latency.id, values: { Weighted: 3 } })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+  });
+
   it("rejects a value of the wrong type naming the property, and writes nothing", async () => {
     const { owner, page } = await setup(db, "db-typed");
     const { caller, database } = await seedMetrics(db, owner.id, page.id);

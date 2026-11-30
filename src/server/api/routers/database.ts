@@ -72,6 +72,7 @@ import {
 } from "~/lib/databases/csv";
 import { resolveOptionNames, resolvePersonEmails } from "~/server/services/databases/csv";
 import type { PropertyValue } from "~/lib/databases/properties";
+import { FormulaError, findFormulaCycle, formulaText, parseFormula, withFormulaValues } from "~/lib/databases/formula";
 
 /**
  * Databases (ADR-0078): the typed write path for a Database and its Rows.
@@ -138,9 +139,10 @@ async function loadDatabase(db: PrismaClient, id: string): Promise<DatabaseRow> 
 function presentDatabase(database: DatabaseRow) {
   const { page, properties, views: storedViews, workspace: _workspace, ...rest } = database;
   const views = parseViews(storedViews);
+  const definition = parseProperties(properties);
   return {
     ...rest,
-    properties: parseProperties(properties),
+    properties: definition.map((def) => presentProperty(def, definition)),
     views,
     /** @deprecated The first of `views`; removed in the release after V5. */
     view: views[0]!,
@@ -148,10 +150,14 @@ function presentDatabase(database: DatabaseRow) {
   };
 }
 
-/** A row as callers see it: typed values, and its relation targets resolved (empty lists when none). */
-function presentRow(row: RowRecord, relations: RowRelations = {}) {
+/**
+ * A row as callers see it: typed values — formula values computed from the
+ * others, never stored (ADR-0089 §4) — and its relation targets resolved
+ * (empty lists when none).
+ */
+function presentRow(row: RowRecord, definition: readonly PropertyDef[], relations: RowRelations = {}) {
   const { properties, ...rest } = row;
-  return { ...rest, values: rowValues(properties), relations };
+  return { ...rest, values: withFormulaValues(definition, rowValues(properties)), relations };
 }
 
 /** A typed rejection → BAD_REQUEST naming the property; anything else passes through. */
@@ -215,6 +221,37 @@ const creatableTypeInput = propertyTypeSchema.refine(
   (type): type is PropertyType => type !== "title",
   { message: "A property cannot be given this type here" },
 );
+
+/** Formula text as people and agents write it. */
+const formulaInput = z.string().trim().min(1).max(2000);
+
+/**
+ * `text` parsed against the schema — every `prop("…")` resolved to an id and
+ * a number or formula property — and checked for a cycle through `def`.
+ * BAD_REQUEST naming the property at fault (ADR-0089 §4).
+ */
+function parseFormulaOrThrow(text: string, properties: readonly PropertyDef[], def: Pick<PropertyDef, "id" | "name">) {
+  try {
+    const expression = parseFormula(text, properties.filter((p) => p.id !== def.id));
+    const cycle = findFormulaCycle(properties, { id: def.id, name: def.name, expression });
+    if (cycle) {
+      throw new FormulaError(`The formula would refer to itself through "${cycle}"`, cycle);
+    }
+    return expression;
+  } catch (error) {
+    if (error instanceof FormulaError) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: `Formula "${def.name}": ${error.message}`, cause: error });
+    }
+    throw error;
+  }
+}
+
+/** A property as callers see it: a formula also carries its text, with the current names. */
+function presentProperty(def: PropertyDef, properties: readonly PropertyDef[]) {
+  return def.formula
+    ? { ...def, formula: { ...def.formula, text: formulaText(def.formula.expression, properties) } }
+    : def;
+}
 
 /** A CSV file as text. Two megabytes and two thousand rows is well past what a page's table is for. */
 const CSV_MAX_BYTES = 2_000_000;
@@ -568,7 +605,7 @@ export const databaseRouter = createTRPCRouter({
         await publishOnePage(ctx.db, row.id);
       }
       reindex(ctx.db, database.pageId, row.id);
-      return presentRow(row, await rowRelations(ctx.db, row.id, properties, database.workspace.slug));
+      return presentRow(row, properties, await rowRelations(ctx.db, row.id, properties, database.workspace.slug));
     }),
 
   /**
@@ -646,6 +683,7 @@ export const databaseRouter = createTRPCRouter({
       reindex(ctx.db, row.database.pageId, row.id);
       return presentRow(
         updated,
+        properties,
         await rowRelations(ctx.db, row.id, properties, row.database.workspace.slug),
       );
     }),
@@ -730,7 +768,7 @@ export const databaseRouter = createTRPCRouter({
         database.workspace.slug,
       );
       return {
-        rows: slice.map((row) => presentRow(row, relations.get(row.id))),
+        rows: slice.map((row) => presentRow(row, properties, relations.get(row.id))),
         nextCursor: hasMore ? cursorFromOffset(offset + input.limit) : null,
         columns: visibleProperties(properties, view).map((p) => p.id),
       };
@@ -1080,6 +1118,8 @@ export const databaseRouter = createTRPCRouter({
         description: boundedText("Description", TEXT_LIMITS.SHORT).optional(),
         options: optionInput.array().optional(),
         relation: relationInput.optional(),
+        /** `formula` only: e.g. `prop("Price") * prop("Qty")`, resolved to property ids. */
+        formula: formulaInput.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -1090,6 +1130,12 @@ export const databaseRouter = createTRPCRouter({
       const views = parseViews(database.views);
 
       assertUniquePropertyName(properties, input.name);
+      if (input.formula !== undefined && input.type !== "formula") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "A formula applies to formula properties only" });
+      }
+      if (input.type === "formula" && input.formula === undefined) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: 'A formula property needs its formula, e.g. prop("Price") * prop("Qty")' });
+      }
       if (input.options && !hasOptions(input.type)) {
         throw new TRPCError({
           code: "BAD_REQUEST",
@@ -1151,6 +1197,9 @@ export const databaseRouter = createTRPCRouter({
           : {}),
         ...(relation ? { relation } : {}),
       };
+      if (input.type === "formula") {
+        def.formula = { expression: parseFormulaOrThrow(input.formula!, properties, def) };
+      }
       // Every view grows by the new column (an empty order keeps following
       // definition order, so it shows last there anyway).
       const reverse = await ctx.db.$transaction(async (tx) => {
@@ -1170,7 +1219,7 @@ export const databaseRouter = createTRPCRouter({
       reindex(ctx.db, database.pageId);
       if (reverse && target) reindex(ctx.db, target.pageId);
       // Only what changed (D-0104): callers re-read the database when they need it.
-      return { property: def, reverse };
+      return { property: presentProperty(def, [...properties, def]), reverse };
     }),
 
   /**
