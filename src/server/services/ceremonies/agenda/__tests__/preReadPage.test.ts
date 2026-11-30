@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Both pull in the database client; these tests exercise the pure parts only.
+vi.mock("~/server/services/embedding/EmbeddingTriggerService", () => ({ getEmbeddingTriggerService: vi.fn() }));
+vi.mock("~/server/services/pages/pageActivity", () => ({ recordPageActivity: vi.fn() }));
 import {
   buildPreReadInput,
   groupForPreRead,
