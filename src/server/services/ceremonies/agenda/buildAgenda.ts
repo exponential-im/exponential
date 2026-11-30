@@ -91,5 +91,7 @@ export function buildAgenda(
     // generation, so it survives the rebuild. `editedAt` does not: a fresh
     // generation is itself newer than any earlier hand edit.
     ...(typeof previous?.sentRecipientCount === "number" ? { sentRecipientCount: previous.sentRecipientCount } : {}),
+    // The pre-read page is a person's document, not a query result: keep the link.
+    ...(previous?.preReadPageId ? { preReadPageId: previous.preReadPageId } : {}),
   };
 }

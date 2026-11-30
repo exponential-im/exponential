@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { Badge, Button, Container, Group, Paper, Skeleton, Stack, Text, Title } from "@mantine/core";
-import { IconArrowLeft, IconBrandMatrix, IconCalendarClock, IconCalendarX, IconSend, IconSparkles, IconTrash } from "@tabler/icons-react";
+import { IconArrowLeft, IconBrandMatrix, IconCalendarClock, IconCalendarX, IconFileText, IconSend, IconSparkles, IconTrash } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
 import { modals } from "@mantine/modals";
 import { useSession } from "next-auth/react";
@@ -63,6 +63,22 @@ export default function OccurrencePage() {
       await utils.ceremony.getOccurrence.invalidate({ workspaceId: workspaceId ?? "", occurrenceId: params.occurrenceId });
     },
     onError: (e) => notifications.show({ title: "Couldn't generate agenda", message: e.message, color: "red" }),
+  });
+
+  const router = useRouter();
+  const createPreRead = api.ceremony.createPreReadPage.useMutation({
+    onSuccess: async (res) => {
+      if (res.created) {
+        notifications.show({
+          title: "Pre-read page created",
+          message: res.hasProse ? "Check it before you share it." : "Created without the written summary: the AI step was unavailable.",
+          color: res.hasProse ? "green" : "yellow",
+        });
+      }
+      await utils.ceremony.getOccurrence.invalidate({ workspaceId: workspaceId ?? "", occurrenceId: params.occurrenceId });
+      router.push(`/w/${params.workspaceSlug}/pages/${res.pageId}`);
+    },
+    onError: (e) => notifications.show({ title: "Couldn't create pre-read page", message: e.message, color: "red" }),
   });
 
   const invalidate = () =>
@@ -305,6 +321,17 @@ export default function OccurrencePage() {
                   data-testid="post-agenda-matrix"
                 >
                   Post to Matrix
+                </Button>
+              )}
+              {occurrence.agenda && (
+                <Button
+                  variant="default"
+                  leftSection={<IconFileText size={14} />}
+                  loading={createPreRead.isPending}
+                  onClick={() => createPreRead.mutate({ workspaceId, occurrenceId: occurrence.id })}
+                  data-testid="create-pre-read-page"
+                >
+                  {occurrence.agenda.preReadPageId ? "Open pre-read page" : "Create pre-read page"}
                 </Button>
               )}
               <Button
