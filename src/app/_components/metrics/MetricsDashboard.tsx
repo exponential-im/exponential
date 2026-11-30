@@ -324,7 +324,7 @@ function CurrentCycleSection({
             value={completionRate}
             size="sm"
             radius="xl"
-            color={completionRate >= 100 ? 'green' : behind ? 'orange' : 'indigo'}
+            color={completionRate >= 100 ? 'green' : behind ? 'orange' : 'var(--ev-indigo)'}
           />
         </StatCard>
 
@@ -540,7 +540,7 @@ function PrTurnaroundCard({
     // PRs merged, but no captured opened event to measure against.
     body = (
       <Stack gap="xs">
-        <Text className="text-4xl font-bold text-accent-indigo">
+        <Text className="text-4xl font-bold" c="var(--color-link)">
           {data.mergedPrCount}
         </Text>
         <Text size="xs" className="text-text-muted">
@@ -554,10 +554,10 @@ function PrTurnaroundCard({
     body = (
       <Stack gap="xs">
         <Group align="baseline" gap={4}>
-          <Text className="text-4xl font-bold text-accent-indigo">
+          <Text className="text-4xl font-bold" c="var(--color-link)">
             {avg.value}
           </Text>
-          <Text size="lg" fw={600} className="text-accent-indigo">
+          <Text size="lg" fw={600} className="text-link">
             {avg.unit}
           </Text>
           <Text size="sm" className="text-text-muted">

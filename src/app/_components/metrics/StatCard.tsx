@@ -32,7 +32,7 @@ export function StatCard({
           </Text>
         </Group>
         <Group align="baseline" gap="xs">
-          <Text className="text-4xl font-bold text-accent-indigo">{value}</Text>
+          <Text className="text-4xl font-bold" c="var(--color-link)">{value}</Text>
           {valueSuffix && (
             <Text size="sm" className="text-text-muted">
               {valueSuffix}

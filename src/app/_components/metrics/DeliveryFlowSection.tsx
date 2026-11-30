@@ -172,7 +172,7 @@ export function DeliveryFlowSection({
                 <Bar
                   dataKey="completed"
                   name="Completed"
-                  fill="var(--color-brand-primary)"
+                  fill="var(--ev-indigo)"
                   radius={[3, 3, 0, 0]}
                   isAnimationActive={false}
                 />

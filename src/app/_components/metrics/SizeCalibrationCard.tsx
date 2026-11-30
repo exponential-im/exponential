@@ -78,7 +78,7 @@ export function SizeCalibrationCard({
                   {b.p50Hours != null && (
                     <Tooltip label={`Half within ${fmt(b.p50Hours)}`} withArrow>
                       <div
-                        className="absolute inset-y-0 left-0 rounded bg-brand-primary"
+                        className="absolute inset-y-0 left-0 rounded bg-event-indigo"
                         style={{ width: `${(b.p50Hours / maxHours) * 100}%` }}
                       />
                     </Tooltip>

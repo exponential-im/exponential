@@ -38,7 +38,7 @@ const SERIES: Series[] = [
   {
     key: 'completedTickets',
     label: 'Tickets completed',
-    color: 'var(--color-brand-primary)',
+    color: 'var(--ev-indigo)',
     axis: 'left',
   },
   {
