@@ -98,6 +98,17 @@ export default function ProjectInviteAcceptPage() {
     );
   }
 
+  if (invitation.status === "declined") {
+    return (
+      <Notice
+        icon={<IconX size={48} className="text-text-muted" />}
+        title="Invitation declined"
+        body="You declined this invitation. Ask the person who invited you if you change your mind."
+        action={<Button variant="light" onClick={() => router.push("/")}>Go to Home</Button>}
+      />
+    );
+  }
+
   const roleBadge = (
     <Badge color={invitation.role === "viewer" ? "gray" : "green"} component="span">
       {invitation.role}
@@ -150,17 +161,6 @@ export default function ProjectInviteAcceptPage() {
             Sign in with a different account
           </Button>
         }
-      />
-    );
-  }
-
-  if (invitation.status === "declined") {
-    return (
-      <Notice
-        icon={<IconX size={48} className="text-text-muted" />}
-        title="Invitation declined"
-        body="You declined this invitation. Ask the person who invited you if you change your mind."
-        action={<Button variant="light" onClick={() => router.push("/")}>Go to Home</Button>}
       />
     );
   }
