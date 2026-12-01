@@ -234,7 +234,7 @@ export async function applyInsightUpdates(
   });
   const ids = removable.map((insight) => insight.id);
   if (ids.length === 0) return { updated, withdrawn: 0 };
-  await db.$transaction([
+  const results = await db.$transaction([
     // Submissions from before forms stopped keeping a copy still hold the text.
     ...ids.map((insightId) =>
       db.formSubmission.updateMany({
@@ -245,9 +245,12 @@ export async function applyInsightUpdates(
         data: { data: {} },
       }),
     ),
-    db.insight.deleteMany({ where: { id: { in: ids } } }),
+    // Re-check publication in the delete itself: an insight published since the
+    // read above stays.
+    db.insight.deleteMany({ where: { id: { in: ids }, publishedAt: null } }),
   ]);
-  return { updated, withdrawn: ids.length };
+  const deleted = results[results.length - 1] as { count: number };
+  return { updated, withdrawn: deleted.count };
 }
 
 /** The active, opted-in form a status read or update goes through, or null. */

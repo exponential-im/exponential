@@ -291,7 +291,7 @@ describe("applyInsightUpdates", () => {
 
   it("withdraws only unpublished insights of this form, and clears their old submission copies", async () => {
     db.insight.findMany.mockResolvedValue([{ id: "ins1" }] as never);
-    db.$transaction.mockResolvedValue([] as never);
+    db.$transaction.mockResolvedValue([{ count: 1 }, { count: 1 }] as never);
 
     const result = await applyInsightUpdates(db, formWithId, {
       votes: [],
@@ -306,9 +306,23 @@ describe("applyInsightUpdates", () => {
       where: { formId: "form-1", result: { array_contains: [{ detail: { insightId: "ins1" } }] } },
       data: { data: {} },
     });
-    expect(db.insight.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ["ins1"] } } });
+    expect(db.insight.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ["ins1"] }, publishedAt: null },
+    });
     expect(db.$transaction).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ updated: 0, withdrawn: 1 });
+  });
+
+  it("counts only what was deleted when the insight was published in between", async () => {
+    db.insight.findMany.mockResolvedValue([{ id: "ins1" }] as never);
+    db.$transaction.mockResolvedValue([{ count: 1 }, { count: 0 }] as never);
+
+    const result = await applyInsightUpdates(db, formWithId, {
+      votes: [],
+      withdraw: [insightStatusRefFor("board", "ins1")],
+    });
+
+    expect(result).toEqual({ updated: 0, withdrawn: 0 });
   });
 
   it("withdraws nothing when the insight is published or not this form's", async () => {
