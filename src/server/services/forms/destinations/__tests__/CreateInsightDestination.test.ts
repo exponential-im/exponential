@@ -150,6 +150,26 @@ describe("CreateInsightDestination", () => {
     });
   });
 
+  it("writes a mapped category field to the insight's category", async () => {
+    const { dest } = makeDestination();
+
+    await dest.run(
+      { ...data, kind: "bug" },
+      { ...config, fieldMap: { ...config.fieldMap, category: "kind" } },
+      context,
+    );
+
+    expect(db.insight.create.mock.calls[0]?.[0]?.data).toMatchObject({ category: "bug" });
+  });
+
+  it("leaves the category empty when none is mapped", async () => {
+    const { dest } = makeDestination();
+
+    await dest.run(data, config, context);
+
+    expect(db.insight.create.mock.calls[0]?.[0]?.data).toMatchObject({ category: null });
+  });
+
   it("throws when productId is missing", async () => {
     const { dest } = makeDestination();
     await expect(

@@ -4,7 +4,7 @@ import { db } from "~/server/db";
 import {
   MAX_STATUS_REFS,
   MAX_STATUS_REF_LENGTH,
-  exposesInsightStatus,
+  findStatusForm,
   readInsightStatuses,
 } from "~/server/services/forms/insightStatus";
 import {
@@ -16,8 +16,8 @@ import {
 /**
  * Public **insight status read**: POST /api/forms/[slug]/insights/status with
  * `{ refs: string[] }`, the `insightRef`s the intake returned. Answers with the
- * triage state of those insights and nothing else (see
- * ~/server/services/forms/insightStatus). Unauthenticated: the signed ref is
+ * triage state of those insights, plus title and body once a person published
+ * the insight itself (see ~/server/services/forms/insightStatus). Unauthenticated: the signed ref is
  * the capability, and the form must have opted in with `exposeStatus`.
  *
  * POST rather than GET so refs never land in URLs, and so in access logs.
@@ -72,12 +72,8 @@ export async function POST(
     );
   }
 
-  const form = await db.form.findFirst({
-    where: { slug, isActive: true },
-    select: { slug: true, workspaceId: true, destinations: true },
-  });
-  // A form that has not opted in looks exactly like one that does not exist.
-  if (!form || !exposesInsightStatus(form.destinations)) {
+  const form = await findStatusForm(db, slug);
+  if (!form) {
     return NextResponse.json(
       { ok: false, error: "Form not found" },
       { status: 404 },

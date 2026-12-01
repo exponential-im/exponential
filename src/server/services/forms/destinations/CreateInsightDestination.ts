@@ -16,6 +16,7 @@ export function formInsightSource(slug: string): string {
 interface InsightFieldMap {
   title?: string;
   body?: string;
+  category?: string;
 }
 
 /**
@@ -24,9 +25,9 @@ interface InsightFieldMap {
  * Product's insights surface. The form stays product-ignorant: no CRM entity is
  * created and no automation fires.
  *
- * Config: `{ productId, insightType?, fieldMap: { title, body? }, status? }`
- * where field-map values are form field keys. `title` is required; `body` is
- * optional; `insightType` defaults to `FEEDBACK`; `status` defaults to `INBOX`.
+ * Config: `{ productId, insightType?, fieldMap: { title, body?, category? }, status? }`
+ * where field-map values are form field keys. `title` is required; `body` and
+ * `category` (e.g. a feedback board's "feature" / "bug") are optional; `insightType` defaults to `FEEDBACK`; `status` defaults to `INBOX`.
  * The insight is stamped `source = "form:<slug>"` for provenance.
  *
  * Guards (ADR-0037):
@@ -82,6 +83,7 @@ export class CreateInsightDestination implements IFormDestination {
       throw new Error("create_insight: submission has no mapped title");
     }
     const body = pick(fieldMap.body);
+    const category = pick(fieldMap.category);
 
     // Guard the target before any write: the product must live in the form's
     // own workspace. Stops a misconfigured form landing an insight on another
@@ -113,6 +115,7 @@ export class CreateInsightDestination implements IFormDestination {
         type,
         title,
         body,
+        category,
         source,
         status: "INBOX",
         // Keep `description` in sync with `title` (same convention as

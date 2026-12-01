@@ -145,9 +145,15 @@ export const insightRouter = createTRPCRouter({
             include: { feature: { select: { id: true, name: true } } },
           },
           _count: { select: { features: true, duplicates: true } },
+          duplicates: { select: { votes: true } },
         },
       });
-      return rows.map(coalesceStatus);
+      // A canonical insight carries its duplicates' votes too, summed here so
+      // nothing moves when a duplicate is marked or unmarked.
+      return rows.map(({ duplicates, ...row }) => ({
+        ...coalesceStatus(row),
+        totalVotes: duplicates.reduce((sum, d) => sum + d.votes, row.votes),
+      }));
     }),
 
   getById: protectedProcedure
