@@ -33,6 +33,7 @@ import type { DecisionApprovalSubject } from "~/server/services/notifications/em
 
 type EmitNotification = typeof emitNotificationFn;
 import { formatDecisionLabel } from "~/lib/decision-label";
+import { addWorkingDays } from "~/lib/working-days";
 import { filterWorkspaceMembers } from "~/server/services/access/resolvers/workspaceResolver";
 import {
   activityTitle,
@@ -295,6 +296,122 @@ export async function notifyApprovalsCleared(
       eventKey: clearedAt,
     });
   }
+}
+
+/**
+ * Who answers for a Decision when one of its approvals needs attention (a
+ * decline, an approver who has not answered): its owner. Many Decisions have
+ * no owner, so the fallback is the person who logged it, and when an agent
+ * logged it, whoever named this approver.
+ */
+function approvalOwnerRecipient(
+  decision: { ownerId: string | null; createdById: string; createdBy?: { isAgent: boolean } | null },
+  row: { addedById: string },
+): string {
+  return decision.ownerId ?? (decision.createdBy?.isAgent === false ? decision.createdById : row.addedById);
+}
+
+/**
+ * OD-3 (provisional): the response window is two working days for every
+ * workspace. The requirement speaks of "the workspace's response window";
+ * V1 ships this default only, with no per-workspace setting.
+ */
+export const APPROVAL_RESPONSE_WINDOW_WORKING_DAYS = 2;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Rows handled per cron tick. The cron runs every two minutes. */
+const REMINDER_BATCH_SIZE = 200;
+
+/**
+ * The reminder, run from the `process-notifications` cron beside the
+ * due-date reminders. For each approver row that is still pending once its
+ * response window has passed, on a confirmed and proposed Decision: remind
+ * the people who can answer it, tell the Decision's owner it is overdue, and
+ * mark the row so the window is reminded once. A cleared approval starts a
+ * new window (`requestedAt` moves, `remindedAt` is cleared), so it can be
+ * reminded again. A blocked row has nobody to remind; its owner is still
+ * told, because nothing else will move it.
+ */
+export async function generateApprovalReminders(
+  db: PrismaClient,
+  now: Date = new Date(),
+): Promise<{ reminded: number }> {
+  const rows = await db.decisionApprover.findMany({
+    where: {
+      state: "PENDING",
+      remindedAt: null,
+      // Working days are at least as long as calendar days, so this bound
+      // never drops a row that is due; the exact check is below.
+      requestedAt: { lte: new Date(now.getTime() - APPROVAL_RESPONSE_WINDOW_WORKING_DAYS * DAY_MS) },
+      decision: { reviewState: "CONFIRMED", status: "PROPOSED" },
+    },
+    select: {
+      ...approverRowSelect,
+      decision: {
+        select: {
+          id: true,
+          workspaceId: true,
+          ownerId: true,
+          createdById: true,
+          createdBy: { select: { isAgent: true } },
+        },
+      },
+    },
+    orderBy: [{ requestedAt: "asc" }, { id: "asc" }],
+    take: REMINDER_BATCH_SIZE,
+  });
+  const due = rows.filter(
+    (row) =>
+      row.requestedAt !== null &&
+      addWorkingDays(row.requestedAt, APPROVAL_RESPONSE_WINDOW_WORKING_DAYS).getTime() <= now.getTime(),
+  );
+  if (due.length === 0) return { reminded: 0 };
+
+  const emit = await loadEmitNotification();
+  const decisionOf = new Map(due.map((row) => [row.id, row.decision]));
+  const byWorkspace = new Map<string, typeof due>();
+  for (const row of due) {
+    byWorkspace.set(row.decision.workspaceId, [...(byWorkspace.get(row.decision.workspaceId) ?? []), row]);
+  }
+
+  let reminded = 0;
+  for (const [workspaceId, workspaceRows] of byWorkspace) {
+    for (const row of await resolveApprovers(db, workspaceId, workspaceRows)) {
+      const decision = decisionOf.get(row.id);
+      if (!decision || !row.requestedAt) continue;
+      const subject = {
+        decisionId: decision.id,
+        approverId: row.id,
+        approverLabel: row.label,
+        eventKey: String(row.requestedAt.getTime()),
+      };
+      // Awaited, not deferred: a cron has no response to run after. The
+      // dedupe key carries the window, so a tick that dies between the emit
+      // and the stamp below cannot remind twice.
+      if (row.eligibleUserIds.length > 0) {
+        await emit({
+          db,
+          actorUserId: null,
+          category: NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
+          subject: { ...subject, kind: "reminder", recipientUserIds: row.eligibleUserIds },
+        });
+      }
+      await emit({
+        db,
+        actorUserId: null,
+        category: NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
+        subject: { ...subject, kind: "overdue", recipientUserIds: [approvalOwnerRecipient(decision, row)] },
+      });
+      // Only this window: a row cleared and asked again meanwhile keeps its
+      // new window un-reminded.
+      await db.decisionApprover.updateMany({
+        where: { id: row.id, remindedAt: null, requestedAt: row.requestedAt },
+        data: { remindedAt: now },
+      });
+      reminded += 1;
+    }
+  }
+  return { reminded };
 }
 
 /**
@@ -980,8 +1097,7 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
     // owner: whoever logged it when that was a person, else whoever named
     // this approver.
     for (const row of changing) {
-      const recipient =
-        decision.ownerId ?? (decision.createdBy?.isAgent === false ? decision.createdById : row.addedById);
+      const recipient = approvalOwnerRecipient(decision, row);
       notifyApproval(db, input.userId, {
         decisionId: decision.id,
         kind: "declined",

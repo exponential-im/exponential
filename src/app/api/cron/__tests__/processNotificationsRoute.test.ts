@@ -14,7 +14,9 @@ const {
   generateDueDateRemindersMock,
   generateScheduledSummariesMock,
   deliverPendingOutboundPostsMock,
+  generateApprovalRemindersMock,
 } = vi.hoisted(() => ({
+  generateApprovalRemindersMock: vi.fn(),
   headersMock: vi.fn(),
   retryPendingDeliveriesMock: vi.fn(),
   generateDueDateRemindersMock: vi.fn(),
@@ -36,6 +38,9 @@ vi.mock("~/server/services/notifications/emit/summaries", () => ({
 vi.mock("~/server/services/outboundPosts/deliver", () => ({
   deliverPendingOutboundPosts: deliverPendingOutboundPostsMock,
 }));
+vi.mock("~/server/services/decisions/decisionApprovals", () => ({
+  generateApprovalReminders: generateApprovalRemindersMock,
+}));
 
 import { GET } from "../process-notifications/route";
 
@@ -54,6 +59,7 @@ describe("/api/cron/process-notifications", () => {
     process.env.CRON_SECRET = "test-secret";
     generateDueDateRemindersMock.mockResolvedValue({ created: 0 });
     generateScheduledSummariesMock.mockResolvedValue({ created: 0 });
+    generateApprovalRemindersMock.mockResolvedValue({ reminded: 2 });
     retryPendingDeliveriesMock.mockResolvedValue({ retried: 0 });
     deliverPendingOutboundPostsMock.mockResolvedValue({ scanned: 1, sent: 1, failed: 0, cancelled: 0 });
     authHeader("Bearer test-secret");
@@ -91,6 +97,27 @@ describe("/api/cron/process-notifications", () => {
     expect(body.ok).toBe(true);
     expect(deliverPendingOutboundPostsMock).toHaveBeenCalledWith({ __stub: "db" });
     expect(body.outbound).toEqual({ scanned: 1, sent: 1, failed: 0, cancelled: 0 });
+  });
+
+  it("reminds required approvers in the same run (ADR-0090) and reports the count", async () => {
+    const response = await GET(request);
+    const body = (await response.json()) as { ok: boolean; approvals: unknown };
+
+    expect(generateApprovalRemindersMock).toHaveBeenCalledWith({ __stub: "db" });
+    expect(body.approvals).toEqual({ reminded: 2 });
+  });
+
+  it("keeps the summaries and the retries running when the approval reminders throw", async () => {
+    generateApprovalRemindersMock.mockRejectedValue(new Error("reminders exploded"));
+
+    const response = await GET(request);
+    const body = (await response.json()) as { ok: boolean; approvals: { error: string }; retry: unknown };
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.approvals).toEqual({ error: "reminders exploded" });
+    expect(generateScheduledSummariesMock).toHaveBeenCalled();
+    expect(body.retry).toEqual({ retried: 0 });
   });
 
   it("keeps the run green when the outbound sweep throws", async () => {
