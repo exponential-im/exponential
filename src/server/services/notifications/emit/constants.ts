@@ -27,6 +27,8 @@ export const NOTIFICATION_CATEGORIES = {
   POSITION_ASSIGNED: "position_assigned",
   /** Something about a workspace's plan or Assistant use its owners and admins must act on. */
   BILLING: "billing",
+  /** Your approval is needed on a Decision, or an approval you asked for changed (ADR-0090). */
+  DECISION_APPROVAL: "decision_approval",
 } as const;
 
 export type NotificationCategory =
@@ -89,6 +91,7 @@ export const CATEGORY_LIST = [
   NOTIFICATION_CATEGORIES.AGENT_RUN,
   NOTIFICATION_CATEGORIES.POSITION_ASSIGNED,
   NOTIFICATION_CATEGORIES.BILLING,
+  NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
 ] as const;
 
 /** All channels, in stable delivery / matrix-column order. */
@@ -134,4 +137,7 @@ export const DEFAULT_MATRIX: Record<
   // Billing: owners and admins have to act (a key stopped working), so it
   // reaches them where they read mail as well as in the app.
   [NOTIFICATION_CATEGORIES.BILLING]: { push: true, email: true, matrix: false, whatsapp: false, zulip: false },
+  // Decision approval: a decision cannot be accepted until the approver
+  // answers, so the request reaches them in the app and where they read mail.
+  [NOTIFICATION_CATEGORIES.DECISION_APPROVAL]: { push: true, email: true, matrix: false, whatsapp: false, zulip: false },
 };

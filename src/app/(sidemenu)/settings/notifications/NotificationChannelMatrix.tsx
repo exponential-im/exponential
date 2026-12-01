@@ -26,6 +26,7 @@ const CATEGORY_ORDER = [
   'agent_run',
   'position_assigned',
   'billing',
+  'decision_approval',
 ] as const;
 type Category = (typeof CATEGORY_ORDER)[number];
 
@@ -45,6 +46,7 @@ const CATEGORY_LABELS: Record<Category, string> = {
   agent_run: 'Assistant runs',
   position_assigned: 'Your Assistant given a Position',
   billing: 'Billing and Assistant usage',
+  decision_approval: 'Decision approvals',
 };
 
 const CHANNEL_LABELS: Record<Channel, string> = {

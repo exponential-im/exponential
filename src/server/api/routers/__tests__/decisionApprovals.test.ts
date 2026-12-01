@@ -77,6 +77,10 @@ const emitOutboundPost = vi.hoisted(() => vi.fn().mockResolvedValue([]));
 vi.mock("~/server/services/outboundPosts/emit", () => ({ emitOutboundPost }));
 const kickOutboundPostsForSubject = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("~/server/services/outboundPosts/deliver", () => ({ kickOutboundPostsForSubject }));
+// The emit pipeline has its own tests (decisionApprovalNotification.test.ts);
+// here it is a spy, so a test reads what was emitted and nothing is delivered.
+const emitNotification = vi.hoisted(() => vi.fn().mockResolvedValue([]));
+vi.mock("~/server/services/notifications/emit/emitNotification", () => ({ emitNotification }));
 
 import { createMockCaller } from "~/test/trpc-helpers";
 import {
@@ -106,7 +110,8 @@ function approver(overrides: Partial<Record<string, unknown>> = {}) {
     state: "PENDING" as ApproverState,
     respondedAt: null,
     comment: null,
-    requestedAt: new Date("2026-12-01T09:00:00.000Z"),
+    requestedAt: new Date("2026-12-01T09:00:00.000Z") as Date | null,
+    addedById: OTHER_ID,
     respondedBy: null,
     position: null as { id: string; holders: Array<{ workspaceUser: { userId: string; user: { isAgent: boolean } } }> } | null,
     ...overrides,
@@ -156,6 +161,21 @@ function withMembers(db: DeepMockProxy<PrismaClient>, userIds: string[]) {
   db.teamUser.findMany.mockResolvedValue([] as never);
 }
 
+/**
+ * The approval notifications emitted so far, as their subjects plus the actor.
+ * Emits run after the response and load the pipeline on first use, so wait
+ * for both before reading.
+ */
+async function emittedApprovals() {
+  await vi.dynamicImportSettled();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return emitNotification.mock.calls.map((call) => {
+    const input = call[0] as { category: string; actorUserId: string | null; subject: Record<string, unknown> };
+    expect(input.category).toBe("decision_approval");
+    return { actorUserId: input.actorUserId, ...input.subject };
+  });
+}
+
 /** Run the `$transaction` callback against the same mock. */
 function withTransaction(db: DeepMockProxy<PrismaClient>) {
   db.$transaction.mockImplementation((async (fn: (tx: PrismaClient) => Promise<unknown>) =>
@@ -181,8 +201,9 @@ function withDecision(
     status: "PROPOSED",
     reviewState: "CONFIRMED",
     decidedAt: null,
-    ownerId: null,
+    ownerId: null as string | null,
     createdById: OTHER_ID,
+    createdBy: { isAgent: false },
     supersededById: null,
     source: "MANUAL",
     transcriptionSessionId: null,
@@ -192,15 +213,20 @@ function withDecision(
     approvers,
     ...overrides,
   };
+  // A read hands back a snapshot, as the database would: a later write to
+  // `row` must not change what the service already read.
   db.decision.findFirst.mockImplementation(((args: { where: { id?: string } }) =>
-    Promise.resolve(args.where.id === row.id ? row : null)) as never);
+    Promise.resolve(args.where.id === row.id ? { ...row } : null)) as never);
   db.decision.findUniqueOrThrow.mockResolvedValue({ ...row, supersededBy: null, supersedes: [] } as never);
   // Reads of the approver table: the detail view takes every row, the gate
   // only the rows not yet approved, with the decision's state alongside.
-  db.decisionApprover.findMany.mockImplementation(((args: { where: { state?: { not?: string } } }) =>
+  db.decisionApprover.findMany.mockImplementation(((args: { where: { state?: string | { not?: string } } }) =>
     Promise.resolve(
       approvers
-        .filter((a) => a.state !== args.where.state?.not)
+        .filter((a) => {
+          const { state } = args.where;
+          return typeof state === "string" ? a.state === state : a.state !== state?.not;
+        })
         .map((a) => ({
           ...a,
           decision: { workspaceId: row.workspaceId, status: row.status, reviewState: row.reviewState },
@@ -218,6 +244,7 @@ describe("decision approvals (ADR-0090)", () => {
     mockReset(db);
     emitOutboundPost.mockClear();
     kickOutboundPostsForSubject.mockClear();
+    emitNotification.mockClear();
     db.workspaceActivityEvent.create.mockResolvedValue({} as never);
     withTransaction(db);
     withMembers(db, [USER_ID, OTHER_ID]);
@@ -1416,6 +1443,276 @@ describe("decision approvals (ADR-0090)", () => {
         expect.objectContaining({ data: expect.objectContaining({ action: "accepted" }) as unknown }),
       );
       expect(emitOutboundPost).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("notifications", () => {
+    const PAT = { id: OTHER_ID, name: "Pat Reviewer", email: "pat@example.test", isAgent: false };
+    const WINDOW = new Date("2026-12-01T09:00:00.000Z");
+    const PAT_ROW = approver({ userId: OTHER_ID, label: "Pat Reviewer", requestedAt: WINDOW });
+
+    it("naming an approver on a proposed decision asks them at once", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, []);
+      db.user.findMany.mockResolvedValue([PAT] as never);
+      // The row as it reads back once it has been created.
+      db.decisionApprover.findMany.mockResolvedValue([PAT_ROW] as never);
+
+      await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, add: [{ userId: OTHER_ID }] });
+
+      expect(await emittedApprovals()).toEqual([
+        {
+          actorUserId: USER_ID,
+          decisionId: DECISION_ID,
+          kind: "requested",
+          approverId: "appr-1",
+          approverLabel: "Pat Reviewer",
+          recipientUserIds: [OTHER_ID],
+          eventKey: String(WINDOW.getTime()),
+        },
+      ]);
+      // Only the rows just added are asked, and only rows with a window.
+      const { where } = db.decisionApprover.findMany.mock.calls.at(-1)![0] as { where: Record<string, unknown> };
+      expect(where).toMatchObject({
+        decisionId: DECISION_ID,
+        state: "PENDING",
+        requestedAt: { not: null },
+        OR: [{ userId: { in: [OTHER_ID] } }, { positionId: { in: [] } }],
+      });
+    });
+
+    it("naming an approver on an open question asks nobody yet", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [], { status: "OPEN" });
+      db.user.findMany.mockResolvedValue([PAT] as never);
+
+      await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, add: [{ userId: OTHER_ID }] });
+
+      expect(await emittedApprovals()).toEqual([]);
+    });
+
+    it("a Position row asks every person who holds it, and never an agent holder", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, []);
+      db.position.findMany.mockResolvedValue([{ id: POSITION_ID, title: "Project Lead" }] as never);
+      db.decisionApprover.findMany.mockResolvedValue([
+        positionApprover([{ userId: OTHER_ID }, { userId: "agent-user", isAgent: true }, { userId: "user-3" }]),
+      ] as never);
+
+      await caller(db).decision.setApprovers({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        add: [{ positionId: POSITION_ID }],
+      });
+
+      expect(await emittedApprovals()).toEqual([
+        expect.objectContaining({ kind: "requested", approverLabel: "Project Lead", recipientUserIds: [OTHER_ID, "user-3"] }),
+      ]);
+    });
+
+    it("a person logging a proposed decision with approvers asks them", async () => {
+      withWorkspaceRole(db, "member");
+      db.workspace.update.mockResolvedValue({ decisionCounter: 8 } as never);
+      db.user.findMany.mockResolvedValue([PAT] as never);
+      db.decision.create.mockImplementation(((args: { data: Record<string, unknown> }) =>
+        Promise.resolve({ id: "dec-new", ...args.data })) as never);
+      db.decisionApprover.findMany.mockResolvedValue([{ ...PAT_ROW, decisionId: "dec-new" }] as never);
+
+      await caller(db).decision.create({
+        workspaceId: WORKSPACE_ID,
+        statement: "The classifier may raise an Alert",
+        status: "PROPOSED",
+        approvers: [{ userId: OTHER_ID }],
+      });
+
+      expect(await emittedApprovals()).toEqual([
+        expect.objectContaining({ decisionId: "dec-new", kind: "requested", recipientUserIds: [OTHER_ID] }),
+      ]);
+    });
+
+    it("a draft with approvers stays silent until a person confirms it as proposed", async () => {
+      withWorkspaceRole(db, "member");
+      // Naming an approver on an agent's draft: nobody is asked, nothing is logged.
+      withDecision(db, [], { reviewState: "DRAFT", source: "AGENT", body: null, evidence: [] });
+      db.user.findMany.mockResolvedValue([PAT] as never);
+      await caller(db, "agent-context").decision.setApprovers({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        add: [{ userId: OTHER_ID }],
+      });
+      expect(await emittedApprovals()).toEqual([]);
+      expect(db.workspaceActivityEvent.create).not.toHaveBeenCalled();
+
+      // A person confirms it. It is proposed, so approvals open: the window
+      // starts on every pending row and the approver is asked.
+      const draftRow = approver({ userId: OTHER_ID, label: "Pat Reviewer", requestedAt: null });
+      const row = withDecision(db, [draftRow], { reviewState: "DRAFT", source: "AGENT", body: null, evidence: [] });
+      db.decision.updateMany.mockImplementation((() => {
+        row.reviewState = "CONFIRMED";
+        return Promise.resolve({ count: 1 });
+      }) as never);
+      db.decisionApprover.updateMany.mockImplementation(((args: { data: { requestedAt?: Date } }) => {
+        if (args.data.requestedAt) draftRow.requestedAt = args.data.requestedAt;
+        return Promise.resolve({ count: 1 });
+      }) as never);
+
+      await caller(db).decision.confirmDraft({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID });
+
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
+        where: { decisionId: DECISION_ID, state: "PENDING" },
+        data: { requestedAt: expect.any(Date) as Date, remindedAt: null },
+      });
+      expect(await emittedApprovals()).toEqual([
+        expect.objectContaining({
+          actorUserId: USER_ID,
+          kind: "requested",
+          recipientUserIds: [OTHER_ID],
+          eventKey: String(draftRow.requestedAt?.getTime()),
+        }),
+      ]);
+    });
+
+    it("marking an open question proposed opens its approvals: the window starts and the approver is asked", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, [approver({ userId: OTHER_ID, label: "Pat Reviewer", requestedAt: null })], {
+        status: "OPEN",
+      });
+      db.decision.update.mockImplementation(((args: { data: Record<string, unknown> }) => {
+        Object.assign(row, args.data);
+        return Promise.resolve({ ...row, supersededBy: null });
+      }) as never);
+      db.decisionApprover.updateMany.mockImplementation(((args: { data: { requestedAt?: Date } }) => {
+        for (const a of row.approvers) a.requestedAt = args.data.requestedAt ?? a.requestedAt;
+        return Promise.resolve({ count: 1 });
+      }) as never);
+
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "PROPOSED" });
+
+      expect(await emittedApprovals()).toEqual([
+        expect.objectContaining({ kind: "requested", approverLabel: "Pat Reviewer", recipientUserIds: [OTHER_ID] }),
+      ]);
+    });
+
+    it("a status move on a decision with no approvers asks nobody and writes no approver row", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, [], { status: "OPEN" });
+      db.decision.update.mockResolvedValue({ ...row, status: "PROPOSED", supersededBy: null } as never);
+
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "PROPOSED" });
+
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+      expect(await emittedApprovals()).toEqual([]);
+    });
+
+    it.each([
+      ["the owner", { ownerId: "owner-1" }, "owner-1"],
+      ["with no owner, the person who logged it", { ownerId: null, createdById: "creator-1" }, "creator-1"],
+      [
+        "with no owner and an agent as author, whoever named the approver",
+        { ownerId: null, createdById: "agent-user", createdBy: { isAgent: true } },
+        "adder-1",
+      ],
+    ])("a decline tells %s, with the reason", async (_who, overrides, recipient) => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver({ addedById: "adder-1" })], overrides);
+
+      await caller(db).decision.respondToApproval({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        response: "DECLINE",
+        comment: "No human review step",
+      });
+
+      expect(await emittedApprovals()).toEqual([
+        expect.objectContaining({
+          actorUserId: USER_ID,
+          kind: "declined",
+          approverId: "appr-1",
+          recipientUserIds: [recipient],
+          comment: "No human review step",
+        }),
+      ]);
+    });
+
+    it("an approval tells nobody: the status change has its own activity entry and post", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver()]);
+
+      await caller(db).decision.respondToApproval({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, response: "APPROVE" });
+
+      expect(await emittedApprovals()).toEqual([]);
+    });
+
+    it("a statement change tells each approver whose answer it cleared, and not one who had not answered", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, [
+        approver({ state: "APPROVED" }),
+        approver({ id: "appr-2", userId: OTHER_ID, label: "Pat Reviewer", state: "DECLINED", comment: "No" }),
+        approver({ id: "appr-3", userId: "user-3", label: "Cy" }),
+      ]);
+      withMembers(db, [USER_ID, OTHER_ID, "user-3"]);
+      db.decisionApprover.findFirst.mockResolvedValue({ decision: { statement: row.statement } } as never);
+      db.decision.update.mockImplementation(((args: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...row, ...args.data, supersededBy: null })) as never);
+
+      await caller(db).decision.update({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, statement: "Reworded" });
+
+      const emitted = await emittedApprovals();
+      expect(emitted.map((e) => [e.kind, e.approverId, e.recipientUserIds])).toEqual([
+        ["cleared", "appr-1", [USER_ID]],
+        ["cleared", "appr-2", [OTHER_ID]],
+      ]);
+    });
+
+    it("a removed approver is told who removed them", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [PAT_ROW]);
+
+      await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, remove: ["appr-1"] });
+
+      expect(await emittedApprovals()).toEqual([
+        expect.objectContaining({
+          actorUserId: USER_ID,
+          kind: "removed",
+          approverId: "appr-1",
+          approverLabel: "Pat Reviewer",
+          recipientUserIds: [OTHER_ID],
+        }),
+      ]);
+    });
+
+    it("removing an approver from a draft tells nobody", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [PAT_ROW], { reviewState: "DRAFT", source: "AGENT" });
+
+      await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, remove: ["appr-1"] });
+
+      expect(await emittedApprovals()).toEqual([]);
+    });
+
+    it("re-opening an accepted decision as proposed asks its approvers again", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, [approver({ userId: OTHER_ID, label: "Pat Reviewer", state: "APPROVED" })], {
+        status: "ACCEPTED",
+      });
+      db.decisionApprover.count.mockResolvedValue(1 as never);
+      db.decision.update.mockImplementation(((args: { data: Record<string, unknown> }) => {
+        Object.assign(row, args.data);
+        return Promise.resolve({ ...row, supersededBy: null });
+      }) as never);
+      db.decisionApprover.updateMany.mockImplementation(((args: { data: { state?: ApproverState; requestedAt?: Date } }) => {
+        for (const a of row.approvers) {
+          a.state = args.data.state ?? a.state;
+          a.requestedAt = args.data.requestedAt ?? a.requestedAt;
+        }
+        return Promise.resolve({ count: 1 });
+      }) as never);
+
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "PROPOSED" });
+
+      expect(await emittedApprovals()).toEqual([
+        expect.objectContaining({ kind: "requested", recipientUserIds: [OTHER_ID] }),
+      ]);
     });
   });
 

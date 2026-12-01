@@ -25,6 +25,13 @@ import {
 } from "~/server/services/access/resolvers/decisionResolver";
 import type { WorkspaceRole } from "~/server/services/access/types";
 import { recordActivity } from "~/server/services/activity/recordActivity";
+import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
+import { emitAfterResponse } from "~/server/services/notifications/emit/emitAfterResponse";
+// Type only: the module itself is loaded on first use (`loadEmitNotification`).
+import type { emitNotification as emitNotificationFn } from "~/server/services/notifications/emit/emitNotification";
+import type { DecisionApprovalSubject } from "~/server/services/notifications/emit/types";
+
+type EmitNotification = typeof emitNotificationFn;
 import { formatDecisionLabel } from "~/lib/decision-label";
 import { filterWorkspaceMembers } from "~/server/services/access/resolvers/workspaceResolver";
 import {
@@ -49,6 +56,7 @@ export const approverRowSelect = {
   respondedAt: true,
   comment: true,
   requestedAt: true,
+  addedById: true,
   respondedBy: { select: { id: true, name: true } },
   // A Position is resolved to its holders when the row is read, never when
   // it is named: a new holder inherits the approval and the old one loses it.
@@ -163,6 +171,130 @@ export function approvalSummary(rows: ResolvedApprover[], viewerUserId: string |
     blocked,
     canRespond: viewerUserId !== null && rows.some((row) => row.eligibleUserIds.includes(viewerUserId)),
   };
+}
+
+/**
+ * Send one approval notification (ADR-0090) once the response is on its way.
+ * Recipients are re-checked against the Decision's visibility by the emit
+ * pipeline, and a Decision that is not confirmed notifies nobody, so a caller
+ * cannot leak a draft by emitting early.
+ */
+function notifyApproval(db: PrismaClient, actorUserId: string | null, subject: DecisionApprovalSubject): void {
+  if (subject.recipientUserIds.length === 0) return;
+  emitAfterResponse(
+    "decision.approvalNotification",
+    async () => (await loadEmitNotification())({
+      db,
+      actorUserId,
+      category: NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
+      subject,
+    }),
+    { decisionId: subject.decisionId, kind: subject.kind },
+  );
+}
+
+/**
+ * The emit pipeline, loaded on first use. Its channels import the Prisma
+ * singleton at module load, and this module is imported by code whose unit
+ * tests run without one (the same reason the resolvers above are imported
+ * directly rather than through the access barrel).
+ */
+let emitModule: Promise<{ emitNotification: EmitNotification }> | undefined;
+async function loadEmitNotification() {
+  // One shared load, so several notifications sent together wait on the
+  // same import rather than racing their own.
+  emitModule ??= import("~/server/services/notifications/emit/emitNotification");
+  return (await emitModule).emitNotification;
+}
+
+/**
+ * Tell the people behind each pending approver row that their approval is
+ * needed: the named member, or every person holding the named Position.
+ * `where` narrows it to the rows just added. Rows with no response window
+ * are left out, since nobody has been asked on those yet.
+ */
+async function notifyRequested(
+  db: PrismaClient,
+  decision: { id: string; workspaceId: string },
+  actorUserId: string,
+  where: Prisma.DecisionApproverWhereInput = {},
+): Promise<void> {
+  const rows =
+    (await db.decisionApprover.findMany({
+      where: { ...where, decisionId: decision.id, state: "PENDING", requestedAt: { not: null } },
+      select: approverRowSelect,
+    })) ?? [];
+  for (const row of await resolveApprovers(db, decision.workspaceId, rows)) {
+    notifyApproval(db, actorUserId, {
+      decisionId: decision.id,
+      kind: "requested",
+      approverId: row.id,
+      approverLabel: row.label,
+      recipientUserIds: row.eligibleUserIds,
+      eventKey: String(row.requestedAt?.getTime() ?? 0),
+    });
+  }
+}
+
+/**
+ * A Decision has just become confirmed and proposed: approvals are open.
+ * Start the response window on every pending row and ask its approvers.
+ * Called by every path that gets a Decision there (`setStatus`,
+ * `confirmDraft`, a resolution draft, a person logging one). A Decision with
+ * no pending approver costs one read and nothing else.
+ */
+export async function requestApprovals(
+  db: PrismaClient,
+  decision: { id: string; workspaceId: string },
+  actorUserId: string,
+): Promise<void> {
+  const pending =
+    (await db.decisionApprover.findMany({
+      where: { decisionId: decision.id, state: "PENDING" },
+      select: { id: true },
+    })) ?? [];
+  if (pending.length === 0) return;
+  await db.decisionApprover.updateMany({
+    where: { decisionId: decision.id, state: "PENDING" },
+    data: { requestedAt: new Date(), remindedAt: null },
+  });
+  await notifyRequested(db, decision, actorUserId);
+}
+
+/**
+ * Approvers named when a person logged a proposed Decision were given their
+ * response window in the create itself. This only tells them.
+ */
+export async function announceNewApprovers(
+  db: PrismaClient,
+  decision: { id: string; workspaceId: string },
+  actorUserId: string,
+): Promise<void> {
+  await notifyRequested(db, decision, actorUserId);
+}
+
+/**
+ * Tell each approver whose answer a statement change cleared. `cleared` is
+ * what {@link resetApprovals} returned. Skipped for a draft.
+ */
+export async function notifyApprovalsCleared(
+  db: PrismaClient,
+  decision: { id: string; workspaceId: string; reviewState: string },
+  actorUserId: string,
+  cleared: ApproverRow[],
+): Promise<void> {
+  if (decision.reviewState !== "CONFIRMED" || cleared.length === 0) return;
+  const clearedAt = String(Date.now());
+  for (const row of await resolveApprovers(db, decision.workspaceId, cleared)) {
+    notifyApproval(db, actorUserId, {
+      decisionId: decision.id,
+      kind: "cleared",
+      approverId: row.id,
+      approverLabel: row.label,
+      recipientUserIds: row.eligibleUserIds,
+      eventKey: clearedAt,
+    });
+  }
 }
 
 /**
@@ -454,7 +586,7 @@ const approverEditSelect = {
   // The resolver's subject columns, to check a named member can see it.
   projectId: true,
   transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true } },
-  approvers: { select: { id: true, userId: true, positionId: true, label: true } },
+  approvers: { select: approverRowSelect },
 } satisfies Prisma.DecisionSelect;
 
 export interface ApproverToCreate {
@@ -613,6 +745,9 @@ export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
   const toAdd = await prepareApprovers(db, decision, input.add ?? []);
   if (toAdd.length === 0 && toRemove.length === 0) return { added: 0, removed: 0 };
 
+  const confirmed = decision.reviewState === "CONFIRMED";
+  // Who to tell about a removal has to be worked out while the rows exist.
+  const removed = confirmed && toRemove.length > 0 ? await resolveApprovers(db, decision.workspaceId, toRemove) : [];
   const requestedAt = approvalsAreLive(decision) ? new Date() : null;
   await db.$transaction(async (tx) => {
     if (toRemove.length > 0) {
@@ -637,7 +772,29 @@ export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
     }
   });
 
-  if (decision.reviewState === "CONFIRMED") {
+  // A new approver on a decision whose approvals are open is asked at once.
+  if (requestedAt && toAdd.length > 0) {
+    await notifyRequested(db, decision, input.userId, {
+      OR: [
+        { userId: { in: toAdd.map((a) => a.userId).filter((id): id is string => id !== null) } },
+        { positionId: { in: toAdd.map((a) => a.positionId).filter((id): id is string => id !== null) } },
+      ],
+    });
+  }
+  // A removed approver is told (OD-1): removal is the only way past them.
+  const removedAt = String(Date.now());
+  for (const row of removed) {
+    notifyApproval(db, input.userId, {
+      decisionId: decision.id,
+      kind: "removed",
+      approverId: row.id,
+      approverLabel: row.label,
+      recipientUserIds: row.eligibleUserIds,
+      eventKey: removedAt,
+    });
+  }
+
+  if (confirmed) {
     const base = {
       workspaceId: decision.workspaceId,
       userId: input.userId,
@@ -734,6 +891,10 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
       status: true,
       reviewState: true,
       decidedAt: true,
+      // Who hears about a decline: the owner, else the person who logged it.
+      ownerId: true,
+      createdById: true,
+      createdBy: { select: { isAgent: true } },
       approvers: { select: approverRowSelect, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
     },
   });
@@ -814,6 +975,24 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
       approvers: changing.map((row) => row.label),
     },
   });
+  if (!approving) {
+    // The owner has to change something, so the owner is told. With no
+    // owner: whoever logged it when that was a person, else whoever named
+    // this approver.
+    for (const row of changing) {
+      const recipient =
+        decision.ownerId ?? (decision.createdBy?.isAgent === false ? decision.createdById : row.addedById);
+      notifyApproval(db, input.userId, {
+        decisionId: decision.id,
+        kind: "declined",
+        approverId: row.id,
+        approverLabel: row.label,
+        recipientUserIds: [recipient],
+        eventKey: String(now.getTime()),
+        comment: comment ?? undefined,
+      });
+    }
+  }
   if (accepted) {
     await recordDecisionStatusChange(db, {
       decision: { ...decision, status: "ACCEPTED" },

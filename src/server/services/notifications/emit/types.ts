@@ -192,6 +192,34 @@ export interface BillingSubject {
 }
 
 /**
+ * Decision approval (ADR-0090): something happened on one required-approver
+ * row of a Decision. `requested`, `reminder`, `cleared` and `removed` go to
+ * the people who answer the row (the named member, or every person holding
+ * the named Position); `declined` and `overdue` go to the Decision's owner.
+ * The emitter works out the recipients; the access gate re-checks that each
+ * can still view the Decision, and a Decision that is not confirmed notifies
+ * nobody.
+ */
+export interface DecisionApprovalSubject {
+  decisionId: string;
+  kind: "requested" | "reminder" | "declined" | "cleared" | "removed" | "overdue";
+  /** The `DecisionApprover` row this is about. */
+  approverId: string;
+  /** Its label: the person's name or the Position's title. */
+  approverLabel: string;
+  recipientUserIds: string[];
+  /**
+   * What makes this event distinct in the row's life, for the dedupe key: the
+   * start of the response window (`requestedAt`) for a request, reminder or
+   * overdue notice, and the time of the act otherwise. A cleared approval
+   * starts a new window, so it can be requested and reminded again.
+   */
+  eventKey: string;
+  /** `declined` only: the approver's reason, Markdown. */
+  comment?: string;
+}
+
+/**
  * Discriminated union pairing each category with its subject. `emitNotification`
  * narrows on `category`, so recipient resolvers and content builders get a
  * fully-typed subject with no casts.
@@ -250,6 +278,10 @@ export type EmitNotificationInput = {
   | {
       category: typeof NOTIFICATION_CATEGORIES.BILLING;
       subject: BillingSubject;
+    }
+  | {
+      category: typeof NOTIFICATION_CATEGORIES.DECISION_APPROVAL;
+      subject: DecisionApprovalSubject;
     }
 );
 

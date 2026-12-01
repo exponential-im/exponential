@@ -36,11 +36,14 @@ import type { Principal } from "~/server/services/access/principal";
 import { isCompareAndSetMiss } from "~/server/services/revisions/revisionConflict";
 import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGroupLinks";
 import {
+  announceNewApprovers,
   approverRowSelect,
   assertApprovalsComplete,
   awaitingMyApprovalWhere,
   hasApprovers,
+  notifyApprovalsCleared,
   prepareApprovers,
+  requestApprovals,
   resetApprovals,
   statementChangeClearsApprovals,
   summariseWaitingOn,
@@ -505,6 +508,10 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
     userId: input.createdById,
     actorIsAgent: agentActing,
   });
+  // A person logged it as proposed with approvers: they are asked now.
+  if (approvers.length > 0 && approvalsRequestedAt) {
+    await announceNewApprovers(db, decision, input.createdById);
+  }
 
   return decision;
 }
@@ -978,11 +985,12 @@ export async function updateDecision(
     },
     include: decisionDetailInclude,
     });
+  let cleared: Awaited<ReturnType<typeof resetApprovals>>["cleared"] = [];
   const decision = await (
     clearsApprovals
       ? db.$transaction(async (tx) => {
           const updated = await write(tx);
-          await resetApprovals(tx, updated.id, "statement_changed");
+          ({ cleared } = await resetApprovals(tx, updated.id, "statement_changed"));
           return updated;
         })
       : write(db)
@@ -992,6 +1000,8 @@ export async function updateDecision(
     }
     throw error;
   });
+  // Each approver whose answer the new statement cleared is told.
+  await notifyApprovalsCleared(db, decision, input.userId, cleared);
   // Only confirmed decisions reach the feed. `createDraftDecision` writes no
   // event for exactly this reason — the feed is filtered on workspaceId with
   // no per-entity resolver, so an event here would show an unreviewed (and
@@ -1121,6 +1131,10 @@ export async function setStatus(db: PrismaClient, input: SetStatusInput) {
       })
     : await write(db);
 
+  // Entering PROPOSED opens approvals: pending approvers are asked now.
+  if (input.status === "PROPOSED" && current.status !== "PROPOSED") {
+    await requestApprovals(db, decision, input.userId);
+  }
   await recordDecisionStatusChange(db, {
     decision: { ...decision, status: input.status },
     from: current.status,
@@ -1278,6 +1292,10 @@ async function applyDraftResolution(
     resolvedFromDraft: formatDecisionLabel(draft.number),
     transcriptionSessionId: draft.transcriptionSessionId,
   };
+  // A reviewer who resolves an open question as proposed opens its approvals.
+  if (statusChanged && status === "PROPOSED") {
+    await requestApprovals(db, decision, userId);
+  }
   if (statusChanged) {
     // The resolved target is a confirmed decision whose status a person just changed:
     // the same act, and the same message, `setStatus` would post.
@@ -1473,6 +1491,11 @@ async function confirmDraftAttempt(
     userId: input.userId,
     actorIsAgent: isAgentActing(input.principal),
   });
+  // A draft's approvers were named but never asked. Confirmed as proposed,
+  // its approvals are open: they are asked now.
+  if (status === "PROPOSED") {
+    await requestApprovals(db, decision, input.userId);
+  }
   // The status change gets the same lifecycle entry and post `setStatus` records.
   if (statusChanged) {
     await recordDecisionStatusChange(db, {
