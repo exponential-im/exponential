@@ -36,6 +36,13 @@ test("full width keeps a 96px side gutter on a desktop", async ({ page }) => {
   await page.screenshot({ path: "test-results/page-full-width-desktop.png" });
 });
 
+test("full width uses a 48px gutter on a tablet", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await openWithFullWidth(page, true);
+  expect(await columnPadding(page)).toEqual({ left: "48px", right: "48px" });
+});
+
 test("full width narrows its gutter on a phone", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
