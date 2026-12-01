@@ -169,7 +169,17 @@ function withDecision(
   db.decision.findFirst.mockImplementation(((args: { where: { id?: string } }) =>
     Promise.resolve(args.where.id === row.id ? row : null)) as never);
   db.decision.findUniqueOrThrow.mockResolvedValue({ ...row, supersededBy: null, supersedes: [] } as never);
-  db.decisionApprover.findMany.mockResolvedValue(approvers as never);
+  // Reads of the approver table: the detail view takes every row, the gate
+  // only the rows not yet approved, with the decision's state alongside.
+  db.decisionApprover.findMany.mockImplementation(((args: { where: { state?: { not?: string } } }) =>
+    Promise.resolve(
+      approvers
+        .filter((a) => a.state !== args.where.state?.not)
+        .map((a) => ({
+          ...a,
+          decision: { workspaceId: row.workspaceId, status: row.status, reviewState: row.reviewState },
+        })),
+    )) as never);
   return row;
 }
 
@@ -481,6 +491,141 @@ describe("decision approvals (ADR-0090)", () => {
         }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
       expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the gate: no accept path gets past an approver who has not approved", () => {
+    const PAT_PENDING = approver({ userId: OTHER_ID, label: "Pat Reviewer" });
+
+    it("setStatus to ACCEPTED is refused, naming who the decision is waiting on", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver({ state: "APPROVED" }), PAT_PENDING]);
+
+      await expect(
+        caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "ACCEPTED" }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Waiting on Pat Reviewer" });
+      expect(db.decision.update).not.toHaveBeenCalled();
+      expect(db.workspaceActivityEvent.create).not.toHaveBeenCalled();
+      expect(emitOutboundPost).not.toHaveBeenCalled();
+    });
+
+    it("a declined approver gates acceptance too, and an open question says to propose it first", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver({ state: "DECLINED" }), PAT_PENDING], { status: "OPEN" });
+
+      await expect(
+        caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "ACCEPTED" }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Waiting on James and Pat Reviewer. Mark it proposed so they can approve",
+      });
+      expect(db.decision.update).not.toHaveBeenCalled();
+    });
+
+    it("other status moves are not gated: a decision waiting on an approver can still be deprecated", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, [PAT_PENDING]);
+      db.decision.update.mockResolvedValue({ ...row, status: "DEPRECATED", supersededBy: null } as never);
+
+      const result = await caller(db).decision.setStatus({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        status: "DEPRECATED",
+      });
+      expect(result.status).toBe("DEPRECATED");
+    });
+
+    it("confirming a draft as accepted is refused", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [PAT_PENDING], { reviewState: "DRAFT", source: "AGENT", body: null, evidence: [] });
+
+      await expect(
+        caller(db).decision.confirmDraft({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "ACCEPTED" }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Waiting on Pat Reviewer. Confirm it as proposed so they can approve",
+      });
+      // Still a draft: nothing was published.
+      expect(db.decision.updateMany).not.toHaveBeenCalled();
+      expect(db.workspaceActivityEvent.create).not.toHaveBeenCalled();
+    });
+
+    it("a draft with approvers can still be confirmed as proposed", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [PAT_PENDING], { reviewState: "DRAFT", source: "AGENT", body: null, evidence: [] });
+
+      await caller(db).decision.confirmDraft({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID });
+
+      expect(db.decision.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ reviewState: "CONFIRMED" }) as unknown }),
+      );
+    });
+
+    it("a resolution draft that would accept its target is refused, and the draft is left in place", async () => {
+      withWorkspaceRole(db, "member");
+      const target = withDecision(db, [PAT_PENDING], { id: "target-1", status: "OPEN", body: null, evidence: [] });
+      const draft = {
+        ...target,
+        id: "draft-1",
+        number: 9,
+        status: "ACCEPTED",
+        reviewState: "DRAFT",
+        supersededById: "target-1",
+        approvers: [],
+      };
+      db.decision.findFirst
+        .mockReset()
+        .mockResolvedValueOnce(draft as never) // router subject load
+        .mockResolvedValueOnce(draft as never) // service transition load
+        .mockResolvedValueOnce(target as never); // the target it resolves
+
+      await expect(
+        caller(db).decision.confirmDraft({ workspaceId: WORKSPACE_ID, decisionId: "draft-1" }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Waiting on Pat Reviewer. Mark it proposed so they can approve",
+      });
+      expect(db.decision.deleteMany).not.toHaveBeenCalled();
+      expect(db.decision.update).not.toHaveBeenCalled();
+    });
+
+    it("once every approver has approved, a person can accept by hand", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, [approver({ state: "APPROVED" })]);
+      db.decision.update.mockResolvedValue({ ...row, status: "ACCEPTED", supersededBy: null } as never);
+
+      const result = await caller(db).decision.setStatus({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        status: "ACCEPTED",
+      });
+      expect(result.status).toBe("ACCEPTED");
+    });
+
+    it("regression: a decision with no approvers accepts exactly as before", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, []);
+      db.decision.update.mockResolvedValue({ ...row, status: "ACCEPTED", supersededBy: null } as never);
+
+      const result = await caller(db).decision.setStatus({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        status: "ACCEPTED",
+      });
+
+      expect(result.status).toBe("ACCEPTED");
+      // The same single write as before approvers existed: status, date, decider claim.
+      expect(db.decision.update).toHaveBeenCalledTimes(1);
+      const { data } = db.decision.update.mock.calls[0]![0] as { data: Record<string, unknown> };
+      expect(data).toMatchObject({ status: "ACCEPTED", supersededById: null, decidedAt: expect.any(Date) as Date });
+      expect(data).toHaveProperty("deciders");
+      // No approver is resolved, written or asked.
+      expect(db.workspaceUser.findMany).not.toHaveBeenCalled();
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+      expect(db.workspaceActivityEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ action: "accepted" }) as unknown }),
+      );
+      expect(emitOutboundPost).toHaveBeenCalledTimes(1);
     });
   });
 

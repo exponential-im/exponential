@@ -123,6 +123,49 @@ export function approvalSummary(rows: ResolvedApprover[], viewerUserId: string |
   };
 }
 
+/** "Ana", "Ana and Ben", "Ana, Ben and Cy". */
+export function formatNameList(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The gate. Every path that moves a Decision to ACCEPTED calls this first:
+ * the status menu (`setStatus`), confirm-as-accepted (`confirmDraft`) and a
+ * resolution draft (`applyDraftResolution`). It refuses, naming who the
+ * Decision is waiting on, while any required approver has not approved. A
+ * blocked row counts as not approved. A Decision with no approver rows passes
+ * after one read, which is the "behaves as before" rule.
+ */
+export async function assertApprovalsComplete(
+  db: PrismaClient | Prisma.TransactionClient,
+  decisionId: string,
+): Promise<void> {
+  const rows =
+    (await db.decisionApprover.findMany({
+      where: { decisionId, state: { not: "APPROVED" } },
+      select: {
+        ...approverRowSelect,
+        decision: { select: { workspaceId: true, status: true, reviewState: true } },
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    })) ?? [];
+  const decision = rows[0]?.decision;
+  if (!decision) return;
+  const resolved = await resolveApprovers(db, decision.workspaceId, rows);
+  const parts = [`Waiting on ${formatNameList(resolved.map((row) => row.label))}`];
+  for (const row of resolved) {
+    if (row.blockedReason) parts.push(row.blockedReason);
+  }
+  // Nobody can approve until approvals are open, so say how to open them.
+  if (decision.reviewState !== "CONFIRMED") {
+    parts.push("Confirm it as proposed so they can approve");
+  } else if (decision.status !== "PROPOSED") {
+    parts.push("Mark it proposed so they can approve");
+  }
+  throw new TRPCError({ code: "BAD_REQUEST", message: parts.join(". ") });
+}
+
 export interface ApprovalView {
   approvers: Array<{
     id: string;

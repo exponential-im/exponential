@@ -35,6 +35,7 @@ import { buildActionEditWhere } from "~/server/services/access/resolvers/actionR
 import type { Principal } from "~/server/services/access/principal";
 import { isCompareAndSetMiss } from "~/server/services/revisions/revisionConflict";
 import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGroupLinks";
+import { assertApprovalsComplete } from "~/server/services/decisions/decisionApprovals";
 import {
   activityTitle,
   emitDecisionPost,
@@ -951,6 +952,11 @@ export async function setStatus(db: PrismaClient, input: SetStatusInput) {
   if (isAgentActing(input.principal)) {
     throw new TRPCError({ code: "FORBIDDEN", message: AGENT_CANNOT_CHANGE_CONFIRMED });
   }
+  // Required approvers gate acceptance (ADR-0090): refused, naming who it is
+  // waiting on, while one of them has not approved.
+  if (input.status === "ACCEPTED") {
+    await assertApprovalsComplete(db, current.id);
+  }
 
   let supersededById: string | null = null;
   if (input.status === "SUPERSEDED") {
@@ -1096,6 +1102,12 @@ async function applyDraftResolution(
   const resolves = target.status === "OPEN" || target.status === "PROPOSED";
   const status: DecisionStatus = opts.status ?? (resolves ? "ACCEPTED" : target.status);
   const statusChanged = status !== target.status;
+  // A resolution that would accept the target is gated like any other accept
+  // (ADR-0090). Checked before the draft is claimed, so a refusal leaves the
+  // draft in place for the reviewer.
+  if (statusChanged && status === "ACCEPTED") {
+    await assertApprovalsComplete(db, target.id);
+  }
   // Accepting the answer is deciding it; leaving it open or proposed is not.
   const deciders =
     status === "ACCEPTED"
@@ -1277,6 +1289,11 @@ async function confirmDraftAttempt(
   }
   const status = input.status ?? current.status;
   const statusChanged = status !== current.status;
+  // Confirming a draft as accepted is an accept path too (ADR-0090). Nobody
+  // can have approved a draft, so one with approvers is confirmed as proposed.
+  if (status === "ACCEPTED") {
+    await assertApprovalsComplete(db, current.id);
+  }
   const deciders =
     status === "ACCEPTED"
       ? await claimDeciderWrite(db, input.userId, current.deciders)
