@@ -816,6 +816,9 @@
             },
             "maxItems": 50
           },
+          "waitingOnMe": {
+            "type": "boolean"
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,

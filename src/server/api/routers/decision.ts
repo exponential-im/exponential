@@ -404,6 +404,12 @@ export const decisionRouter = createTRPCRouter({
         number: z.number().int().min(1).optional(),
         /** Only decisions carrying at least one of these Pillars or labels. */
         tagIds: z.array(z.string()).max(50).optional(),
+        /**
+         * Only decisions waiting on the caller's own approval: a pending
+         * required-approver row that is theirs, by name or through a Position
+         * they hold (ADR-0090). The same rule as the Inbox's "Waiting on me".
+         */
+        waitingOnMe: z.boolean().optional(),
         /** Bound the page. Unset returns the resolver-visible set uncapped. */
         limit: z.number().int().min(1).max(500).optional(),
       }),
@@ -423,6 +429,7 @@ export const decisionRouter = createTRPCRouter({
           search: input.search,
           number: input.number,
           tagIds: input.tagIds,
+          awaitingApprovalFromUserId: input.waitingOnMe ? ctx.session.user.id : undefined,
           limit: input.limit,
         },
       );

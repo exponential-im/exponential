@@ -165,6 +165,69 @@ export function approvalSummary(rows: ResolvedApprover[], viewerUserId: string |
   };
 }
 
+/**
+ * The one WHERE that defines "waiting on me": a confirmed, proposed Decision
+ * with a pending approver row that is mine, by name or because I am a person
+ * who holds the named Position. The Decision Log's filter, the Inbox tab and
+ * its badge all use it, so they cannot disagree. It says nothing about
+ * visibility: callers AND it with the resolver's access WHERE.
+ *
+ * Pending only. Once I have declined, the Decision is waiting on its owner
+ * to change something, not on me.
+ */
+export function awaitingMyApprovalWhere(userId: string): Prisma.DecisionWhereInput {
+  return {
+    reviewState: "CONFIRMED",
+    status: "PROPOSED",
+    approvers: { some: myPendingApproverWhere(userId) },
+  };
+}
+
+/**
+ * A pending approver row that is this person's to answer: they are named, or
+ * they are a person who holds the named Position. The row-level half of
+ * {@link awaitingMyApprovalWhere}, for a read that wants to flag such rows.
+ */
+export function myPendingApproverWhere(userId: string): Prisma.DecisionApproverWhereInput {
+  return {
+    state: "PENDING",
+    OR: [
+      { userId },
+      { position: { holders: { some: { workspaceUser: { userId, user: { isAgent: false } } } } } },
+    ],
+  };
+}
+
+/**
+ * "Waiting on" for many Decisions at once, for list rows. Takes rows that
+ * carry their un-approved approver rows and returns, per Decision id, who it
+ * is waiting on and who is blocked. Only a proposed Decision waits on anyone:
+ * an open question has not asked yet and a decided one no longer does. A
+ * list where no Decision has approvers costs no query.
+ */
+export async function summariseWaitingOn(
+  db: PrismaClient,
+  decisions: Array<{ id: string; workspaceId: string; status: DecisionStatus; approvers?: ApproverRow[] }>,
+): Promise<Map<string, { waitingOn: string[]; blocked: string[] }>> {
+  const byWorkspace = new Map<string, ApproverRow[]>();
+  for (const decision of decisions) {
+    if (decision.status !== "PROPOSED" || !decision.approvers?.length) continue;
+    const rows = byWorkspace.get(decision.workspaceId) ?? [];
+    rows.push(...decision.approvers);
+    byWorkspace.set(decision.workspaceId, rows);
+  }
+  const summaries = new Map<string, { waitingOn: string[]; blocked: string[] }>();
+  for (const [workspaceId, rows] of byWorkspace) {
+    for (const row of await resolveApprovers(db, workspaceId, rows)) {
+      if (row.state === "APPROVED") continue;
+      const summary = summaries.get(row.decisionId) ?? { waitingOn: [], blocked: [] };
+      (row.blockedReason ? summary.blocked : summary.waitingOn).push(row.label);
+      summaries.set(row.decisionId, summary);
+    }
+  }
+  return summaries;
+}
+
 /** "Ana", "Ana and Ben", "Ana, Ben and Cy". */
 export function formatNameList(names: string[]): string {
   if (names.length <= 1) return names[0] ?? "";

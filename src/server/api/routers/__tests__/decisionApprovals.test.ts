@@ -81,6 +81,7 @@ vi.mock("~/server/services/outboundPosts/deliver", () => ({ kickOutboundPostsFor
 import { createMockCaller } from "~/test/trpc-helpers";
 import {
   approvalSummary,
+  awaitingMyApprovalWhere,
   canRemoveApprover,
   respondToApproval,
   type ResolvedApprover,
@@ -1415,6 +1416,76 @@ describe("decision approvals (ADR-0090)", () => {
         expect.objectContaining({ data: expect.objectContaining({ action: "accepted" }) as unknown }),
       );
       expect(emitOutboundPost).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("the Decision Log: waiting on, and the waiting-on-me filter", () => {
+    /** A list row as `listForWorkspace` selects it. */
+    const listRow = (overrides: Record<string, unknown> = {}) => ({
+      id: DECISION_ID,
+      workspaceId: WORKSPACE_ID,
+      number: 7,
+      title: null,
+      statement: "The classifier may raise an Alert",
+      status: "PROPOSED",
+      evidence: [],
+      tags: [],
+      supersededBy: null,
+      approvers: [] as Array<ReturnType<typeof approver>>,
+      ...overrides,
+    });
+
+    it("rows say who a proposed decision is waiting on and who is blocked, and never carry raw approver rows", async () => {
+      withWorkspaceRole(db, "member");
+      db.decision.findMany.mockResolvedValue([
+        listRow({ approvers: [approver({ userId: OTHER_ID, label: "Pat Reviewer" }), positionApprover([])] }),
+        listRow({ id: "dec-2", number: 8, approvers: [] }),
+      ] as never);
+
+      const rows = await caller(db).decision.list({ workspaceId: WORKSPACE_ID });
+
+      expect(rows[0]).toMatchObject({ label: "D-0007", waitingOn: ["Pat Reviewer"], blocked: ["Project Lead"] });
+      expect(rows[1]).toMatchObject({ label: "D-0008", waitingOn: [], blocked: [] });
+      expect(rows[0]).not.toHaveProperty("approvers");
+      // Only approvers who have not approved are read for the row.
+      const args = db.decision.findMany.mock.calls[0]![0] as { select: { approvers: { where: unknown } } };
+      expect(args.select.approvers.where).toEqual({ state: { not: "APPROVED" } });
+    });
+
+    it("an open question or a decided decision waits on nobody, whatever its rows say", async () => {
+      withWorkspaceRole(db, "member");
+      const pending = [approver({ userId: OTHER_ID, label: "Pat Reviewer" })];
+      db.decision.findMany.mockResolvedValue([
+        listRow({ status: "OPEN", approvers: pending }),
+        listRow({ id: "dec-2", number: 8, status: "DEPRECATED", approvers: pending }),
+      ] as never);
+
+      const rows = await caller(db).decision.list({ workspaceId: WORKSPACE_ID });
+
+      expect(rows.map((row) => row.waitingOn)).toEqual([[], []]);
+      expect(db.workspaceUser.findMany).not.toHaveBeenCalled();
+    });
+
+    it("waitingOnMe narrows the caller's visible set with the shared WHERE", async () => {
+      withWorkspaceRole(db, "member");
+      db.decision.findMany.mockResolvedValue([] as never);
+
+      await caller(db).decision.list({ workspaceId: WORKSPACE_ID, waitingOnMe: true });
+
+      const { where } = db.decision.findMany.mock.calls[0]![0] as { where: { AND: unknown[] } };
+      // The access WHERE still comes first: the filter only ever narrows.
+      expect(where.AND[0]).toMatchObject({ workspaceId: WORKSPACE_ID, reviewState: "CONFIRMED" });
+      expect(where.AND).toContainEqual(awaitingMyApprovalWhere(USER_ID));
+    });
+
+    it("without waitingOnMe the list query carries no approval filter", async () => {
+      withWorkspaceRole(db, "member");
+      db.decision.findMany.mockResolvedValue([] as never);
+
+      await caller(db).decision.list({ workspaceId: WORKSPACE_ID });
+
+      const { where } = db.decision.findMany.mock.calls[0]![0] as { where: { AND: unknown[] } };
+      expect(where.AND).not.toContainEqual(awaitingMyApprovalWhere(USER_ID));
     });
   });
 

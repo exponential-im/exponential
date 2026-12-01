@@ -36,11 +36,14 @@ import type { Principal } from "~/server/services/access/principal";
 import { isCompareAndSetMiss } from "~/server/services/revisions/revisionConflict";
 import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGroupLinks";
 import {
+  approverRowSelect,
   assertApprovalsComplete,
+  awaitingMyApprovalWhere,
   hasApprovers,
   prepareApprovers,
   resetApprovals,
   statementChangeClearsApprovals,
+  summariseWaitingOn,
   type ApproverRef,
   type ApproverToCreate,
 } from "~/server/services/decisions/decisionApprovals";
@@ -568,6 +571,11 @@ export interface ListDecisionsFilter {
   /** Decisions carrying at least one of these Pillars or labels. */
   tagIds?: string[];
   /**
+   * Only decisions waiting on this person's approval: a pending approver row
+   * that is theirs, by name or through a Position they hold (ADR-0090).
+   */
+  awaitingApprovalFromUserId?: string;
+  /**
    * Bound the page. Unset keeps the historical uncapped behaviour for the
    * Decision Log, which renders the whole list; API callers looking one
    * decision up should always pass this.
@@ -603,6 +611,9 @@ export async function listForWorkspace(
         filter.occurrenceId ? { occurrenceId: filter.occurrenceId } : {},
         filter.number !== undefined ? { number: filter.number } : {},
         filter.tagIds?.length ? { tags: { some: { tagId: { in: filter.tagIds } } } } : {},
+        filter.awaitingApprovalFromUserId
+          ? awaitingMyApprovalWhere(filter.awaitingApprovalFromUserId)
+          : {},
         search
           ? {
               OR: [
@@ -614,11 +625,21 @@ export async function listForWorkspace(
           : {},
       ],
     },
-    select: decisionListSelect,
+    select: {
+      ...decisionListSelect,
+      // Required approvers who have not approved (ADR-0090), for the row's
+      // "Waiting on". Read here, summarised below, never returned raw.
+      approvers: {
+        where: { state: { not: "APPROVED" } },
+        select: approverRowSelect,
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      },
+    },
     orderBy: [{ decidedAt: { sort: "desc", nulls: "last" } }, { number: "desc" }],
     ...(filter.limit !== undefined ? { take: filter.limit } : {}),
   });
-  return rows.map((row) => ({
+  const waiting = await summariseWaitingOn(db, rows);
+  return rows.map(({ approvers: _approvers, ...row }) => ({
     ...row,
     tags: row.tags.map((t) => t.tag),
     label: formatDecisionLabel(row.number),
@@ -626,6 +647,9 @@ export async function listForWorkspace(
     supersededBy: row.supersededBy
       ? { id: row.supersededBy.id, label: formatDecisionLabel(row.supersededBy.number) }
       : null,
+    // Who a proposed decision is waiting on; empty for every other row.
+    waitingOn: waiting.get(row.id)?.waitingOn ?? [],
+    blocked: waiting.get(row.id)?.blocked ?? [],
   }));
 }
 

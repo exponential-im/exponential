@@ -2,6 +2,7 @@
 
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { decisionRowText } from "~/lib/decision-groups";
+import { formatNameList } from "~/app/_components/decisions/DecisionApprovalsPanel";
 import { Menu, Skeleton } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import {
@@ -292,6 +293,22 @@ function DecisionLogRow({
       <span className="dec-meta__link">Superseded by {decision.supersededBy.label}</span>,
     );
   }
+  // Required approvers who have not approved (ADR-0090): the decision cannot
+  // be accepted until they have.
+  if (decision.waitingOn.length > 0) {
+    meta.push(
+      <span className="dec-meta__link" data-testid="dec-waiting-on">
+        Waiting on {formatNameList(decision.waitingOn)}
+      </span>,
+    );
+  }
+  if (decision.blocked.length > 0) {
+    meta.push(
+      <span className="dec-meta__link" data-testid="dec-blocked">
+        Blocked: {formatNameList(decision.blocked)} cannot approve
+      </span>,
+    );
+  }
   if (decision.evidenceCount > 0) {
     meta.push(
       <span className="dec-meta__link">
@@ -565,6 +582,8 @@ export function DecisionsIndex({
   );
   const [pillarFilter, setPillarFilter] = useState<string | null>(null);
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
+  // "Waiting on me": only decisions that need this person's approval.
+  const [waitingOnMe, setWaitingOnMe] = useState(false);
   // "New decision" is the manual create path (ADR-0060). Viewers and guests
   // read the log but the create mutation gates at workspace edit, so the
   // button hides for them rather than failing on click.
@@ -610,6 +629,16 @@ export function DecisionsIndex({
     { ...listInput, search: debouncedQuery },
     { enabled: !!workspaceId && debouncedQuery.length > 0 },
   );
+  // The server decides what is waiting on this person (the same WHERE the
+  // Inbox uses), so the filter and the Inbox cannot disagree.
+  const { data: waitingOnMeRows } = api.decision.list.useQuery(
+    { ...listInput, waitingOnMe: true },
+    { enabled: !!workspaceId },
+  );
+  const waitingOnMeIds = useMemo(
+    () => new Set((waitingOnMeRows ?? []).map((d) => d.id)),
+    [waitingOnMeRows],
+  );
   const bodyMatchIds = useMemo(
     () =>
       new Set([
@@ -639,8 +668,11 @@ export function DecisionsIndex({
   // Decisions as merged log rows; ADRs keep their own pipeline below because
   // the conflict bracketing needs the full ADR row.
   const decisionLogRows = useMemo(
-    () => (decisions ?? []).map((d) => decisionToLogRow(d, workspaceSlug)),
-    [decisions, workspaceSlug],
+    () =>
+      (decisions ?? [])
+        .filter((d) => !waitingOnMe || waitingOnMeIds.has(d.id))
+        .map((d) => decisionToLogRow(d, workspaceSlug)),
+    [decisions, workspaceSlug, waitingOnMe, waitingOnMeIds],
   );
   const decisionById = useMemo(
     () => new Map((decisions ?? []).map((d) => [d.id, d])),
@@ -671,7 +703,11 @@ export function DecisionsIndex({
     [pillarFilter, labelFilter],
   );
   const tagFilterOn = tagFilterIds.length > 0;
-  const scopedAdrs = useMemo(() => (tagFilterOn ? [] : (adrs ?? [])), [adrs, tagFilterOn]);
+  // An ADR has no approvers either, so "Waiting on me" hides them too.
+  const scopedAdrs = useMemo(
+    () => (tagFilterOn || waitingOnMe ? [] : (adrs ?? [])),
+    [adrs, tagFilterOn, waitingOnMe],
+  );
   const scopedDecisionRows = useMemo(
     () => decisionLogRows.filter((row) => carriesTags(row, tagFilterIds)),
     [decisionLogRows, tagFilterIds],
@@ -960,6 +996,20 @@ export function DecisionsIndex({
                   </button>
                 ))}
               </div>
+              {/* Offered while something is waiting on this person; an applied
+                  filter stays visible so it can always be turned off. */}
+              {waitingOnMeIds.size > 0 || waitingOnMe ? (
+                <div className="dec-seg" role="group" aria-label="Filter by approval">
+                  <button
+                    type="button"
+                    className={waitingOnMe ? "on" : ""}
+                    aria-pressed={waitingOnMe}
+                    onClick={() => setWaitingOnMe((on) => !on)}
+                  >
+                    Waiting on me <span className="dec-seg__n">{waitingOnMeIds.size}</span>
+                  </button>
+                </div>
+              ) : null}
               <div className="dec-bar__spacer" />
               {/* Offered once a decision in scope carries one; an applied
                   filter stays visible and clearable either way. */}
