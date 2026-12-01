@@ -35,6 +35,11 @@ import {
   unlinkEntity,
   updateDecision,
 } from "~/server/services/decisions/decisionService";
+import {
+  loadApprovalView,
+  respondToApproval,
+  setApprovers,
+} from "~/server/services/decisions/decisionApprovals";
 import { formatDecisionLabel, parseDecisionLabel } from "~/lib/decision-label";
 import { resolvePrincipal } from "~/server/services/access/principal";
 import { buildAdrDraft } from "~/server/services/decisions/renderAdrMarkdown";
@@ -81,6 +86,12 @@ const evidenceTurnSchema = z.object({
   startTime: z.number().nullable().optional(),
   text: z.string().min(1).max(4000),
 });
+
+/** A required approver to name: a workspace member, or a Position (ADR-0090). */
+const approverRefSchema = z.union([
+  z.object({ userId: z.string().min(1) }),
+  z.object({ positionId: z.string().min(1) }),
+]);
 
 const deciderSchema = z.object({
   userId: z.string().nullable().optional(),
@@ -433,8 +444,15 @@ export const decisionRouter = createTRPCRouter({
         where: { id: subject.id },
         include: decisionDetailInclude,
       });
+      const canEdit = canEditDecision(access);
+      // Required approvers (ADR-0090): who must agree, who it is waiting on,
+      // and whether the caller is one of them.
+      const approval = await loadApprovalView(ctx.db, decision, ctx.session.user.id);
       return {
         ...decision,
+        ...approval,
+        // Approvers are named and removed only while the decision is undecided.
+        canEditApprovers: canEdit && (decision.status === "OPEN" || decision.status === "PROPOSED"),
         label: formatDecisionLabel(decision.number),
         supersededBy: decision.supersededBy
           ? { ...decision.supersededBy, label: formatDecisionLabel(decision.supersededBy.number) }
@@ -443,8 +461,70 @@ export const decisionRouter = createTRPCRouter({
           ...d,
           label: formatDecisionLabel(d.number),
         })),
-        canEdit: canEditDecision(access),
+        canEdit,
       };
+    }),
+
+  /**
+   * Name or remove required approvers (ADR-0090): workspace members or
+   * Positions who must approve before the decision can be accepted. Needs
+   * edit access to the decision. Deliberately NOT human-only: an agent may
+   * name an approver, which only tightens the decision. The service holds
+   * the rules for who may be named and who may remove.
+   */
+  setApprovers: protectedProcedure
+    .input(
+      z.object({
+        workspaceId: z.string(),
+        decisionId: z.string(),
+        add: z.array(approverRefSchema).max(20).optional(),
+        /** Ids of approver rows, as `decision.get` returns them. */
+        remove: z.array(z.string()).max(20).optional(),
+      }),
+    )
+    .use(requireWorkspaceMembership("edit"))
+    .mutation(async ({ ctx, input }) => {
+      const subject = await loadDecisionSubject(ctx.db, input.workspaceId, input.decisionId);
+      await ensureDecisionAccess(ctx.db, ctx.session.user.id, subject, "edit");
+      return setApprovers(ctx.db, {
+        decisionId: subject.id,
+        workspaceId: input.workspaceId,
+        userId: ctx.session.user.id,
+        principal: await resolvePrincipal(ctx),
+        add: input.add,
+        remove: input.remove,
+      });
+    }),
+
+  /**
+   * Approve a decision you are a required approver of (ADR-0090). Human-only:
+   * approving is deciding, so no agent principal (an agent key, Zoe, a chat
+   * gateway) gets here. View access is enough, so a workspace viewer named
+   * as approver can answer; the service checks the caller is a named
+   * approver. The last approval accepts the decision.
+   */
+  respondToApproval: humanOnlyProcedure
+    .input(
+      z.object({
+        workspaceId: z.string(),
+        decisionId: z.string(),
+        response: z.enum(["APPROVE"]),
+      }),
+    )
+    .use(requireWorkspaceMembership("view"))
+    .mutation(async ({ ctx, input }) => {
+      const subject = await loadDecisionSubject(ctx.db, input.workspaceId, input.decisionId);
+      await ensureDecisionAccess(ctx.db, ctx.session.user.id, subject, "view");
+      const result = await respondToApproval(ctx.db, {
+        decisionId: subject.id,
+        workspaceId: input.workspaceId,
+        userId: ctx.session.user.id,
+        principal: await resolvePrincipal(ctx),
+        response: input.response,
+      });
+      // The last approval accepts the decision, which may post to a room.
+      if (result.accepted) kickDecisionPosts(ctx.db, result.decisionId);
+      return result;
     }),
 
   /**

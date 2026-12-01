@@ -24,12 +24,8 @@ import type {
   PrismaClient,
 } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
-import { recordActivity, type ActivityAction } from "~/server/services/activity/recordActivity";
-import { emitOutboundPost } from "~/server/services/outboundPosts/emit";
-import {
-  DECISION_EVENTS,
-  decisionEventForStatus,
-} from "~/server/services/outboundPosts/producers/decision";
+import { recordActivity } from "~/server/services/activity/recordActivity";
+import { DECISION_EVENTS } from "~/server/services/outboundPosts/producers/decision";
 import { formatDecisionLabel } from "~/lib/decision-label";
 import { parseEvidence, type DecisionEvidenceTurn } from "~/lib/decision-evidence";
 // Imported from the resolver module rather than the access barrel: the
@@ -39,6 +35,12 @@ import { buildActionEditWhere } from "~/server/services/access/resolvers/actionR
 import type { Principal } from "~/server/services/access/principal";
 import { isCompareAndSetMiss } from "~/server/services/revisions/revisionConflict";
 import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGroupLinks";
+import {
+  activityTitle,
+  emitDecisionPost,
+  isAgentActing,
+  recordDecisionStatusChange,
+} from "~/server/services/decisions/decisionLifecycle";
 
 export interface DecisionDeciderInput {
   userId?: string | null;
@@ -743,51 +745,6 @@ const transitionSelect = {
   transcriptionSessionId: true,
 } satisfies Prisma.DecisionSelect;
 
-function activityTitle(decision: { number: number; title?: string | null; statement: string }): string {
-  return `${formatDecisionLabel(decision.number)} ${decision.title ?? decision.statement}`;
-}
-
-/**
- * Tell the bound room (ADR-0075). Only a person's act posts (D-0056), and who is
- * acting comes from the verified credential (`Principal`), never a label: an agent,
- * or an agent working under a person's identity, never causes a post. `setStatus` and
- * `confirmDraft` already refuse those principals (ADR-0071); this is the same rule
- * held again at the emit, so a new caller cannot post by accident. Like
- * `recordActivity`, this never fails the write.
- */
-async function emitDecisionPost(
-  db: PrismaClient,
-  input: { decisionId: string; event: string; userId: string; actorIsAgent: boolean },
-): Promise<void> {
-  try {
-    await emitOutboundPost(db, {
-      kind: "decision",
-      subjectId: input.decisionId,
-      event: input.event,
-      actorUserId: input.userId,
-      actorIsAgent: input.actorIsAgent,
-    });
-  } catch (error) {
-    // `emitOutboundPost` already swallows; this is the belt to its braces. A decision
-    // that was confirmed stays confirmed whether or not a room hears of it.
-    console.error("[decisionService] outbound post emit failed:", error);
-  }
-}
-
-/** The activity action a move into `status` records, so the feed reads as a lifecycle. */
-function statusActivityAction(status: DecisionStatus): ActivityAction {
-  switch (status) {
-    case "ACCEPTED":
-      return "accepted";
-    case "SUPERSEDED":
-      return "superseded";
-    case "DEPRECATED":
-      return "deprecated";
-    default:
-      return "status_changed";
-  }
-}
-
 /** Who currently stands behind a decision, as the decider claim needs it. */
 const deciderClaimSelect = {
   deciders: { select: { id: true, userId: true, user: { select: { isAgent: true } } } },
@@ -863,11 +820,6 @@ export interface UpdateDecisionPatch {
 const COMMITMENT_FIELDS = ["title", "statement", "body", "decidedAt"] as const satisfies ReadonlyArray<
   keyof UpdateDecisionPatch
 >;
-
-/** An agent, or an agent working under a person's identity (Zoe, gateways, voice). */
-function isAgentActing(principal: Principal): boolean {
-  return principal.kind !== "human";
-}
 
 const AGENT_CANNOT_CHANGE_CONFIRMED =
   "Only a person can confirm a decision or change a confirmed one, signed in as themselves. Agents (including Zoe) propose the change as a new draft decision instead";
@@ -1044,32 +996,18 @@ export async function setStatus(db: PrismaClient, input: SetStatusInput) {
     include: decisionDetailInclude,
   });
 
-  await recordActivity(db, {
-    workspaceId: decision.workspaceId,
+  await recordDecisionStatusChange(db, {
+    decision: { ...decision, status: input.status },
+    from: current.status,
     userId: input.userId,
-    entityType: "decision",
-    entityId: decision.id,
-    action: statusActivityAction(input.status),
+    actorIsAgent: isAgentActing(input.principal),
     metadata: {
-      title: activityTitle(decision),
-      label: formatDecisionLabel(decision.number),
-      from: current.status,
-      to: decision.status,
       supersededById,
       supersededByLabel: decision.supersededBy
         ? formatDecisionLabel(decision.supersededBy.number)
         : null,
     },
   });
-  const event = decisionEventForStatus(input.status);
-  if (event) {
-    await emitDecisionPost(db, {
-      decisionId: decision.id,
-      event,
-      userId: input.userId,
-      actorIsAgent: isAgentActing(input.principal),
-    });
-  }
   return decision;
 }
 
@@ -1205,31 +1143,35 @@ async function applyDraftResolution(
     return db.decision.findUniqueOrThrow({ where: { id: target.id }, include: decisionDetailInclude });
   }
 
-  await recordActivity(db, {
-    workspaceId: draft.workspaceId,
-    userId,
-    entityType: "decision",
-    entityId: decision.id,
-    action: statusChanged ? statusActivityAction(status) : "updated",
-    metadata: {
-      title: activityTitle(decision),
-      label: formatDecisionLabel(decision.number),
+  const resolutionMetadata = {
+    resolvedFromDraft: formatDecisionLabel(draft.number),
+    transcriptionSessionId: draft.transcriptionSessionId,
+  };
+  if (statusChanged) {
+    // The resolved target is a confirmed decision whose status a person just changed:
+    // the same act, and the same message, `setStatus` would post.
+    await recordDecisionStatusChange(db, {
+      decision: { ...decision, status },
       from: target.status,
-      to: decision.status,
-      resolvedFromDraft: formatDecisionLabel(draft.number),
-      transcriptionSessionId: draft.transcriptionSessionId,
-    },
-  });
-  // The resolved target is a confirmed decision whose status a person just changed:
-  // the same act, and the same message, `setStatus` would post.
-  const resolutionEvent = statusChanged ? decisionEventForStatus(status) : null;
-  if (resolutionEvent) {
-    await emitDecisionPost(db, {
-      decisionId: decision.id,
-      event: resolutionEvent,
       userId,
       // Reached only through `confirmDraft`, which refuses every non-human principal.
       actorIsAgent: false,
+      metadata: resolutionMetadata,
+    });
+  } else {
+    await recordActivity(db, {
+      workspaceId: draft.workspaceId,
+      userId,
+      entityType: "decision",
+      entityId: decision.id,
+      action: "updated",
+      metadata: {
+        title: activityTitle(decision),
+        label: formatDecisionLabel(decision.number),
+        from: target.status,
+        to: decision.status,
+        ...resolutionMetadata,
+      },
     });
   }
   return decision;
@@ -1387,24 +1329,6 @@ async function confirmDraftAttempt(
       source: decision.source,
     },
   });
-  // The status change gets the same lifecycle entry `setStatus` records.
-  if (statusChanged) {
-    await recordActivity(db, {
-      workspaceId: decision.workspaceId,
-      userId: input.userId,
-      entityType: "decision",
-      entityId: decision.id,
-      action: statusActivityAction(status),
-      metadata: {
-        title: activityTitle(decision),
-        label: formatDecisionLabel(decision.number),
-        from: current.status,
-        to: decision.status,
-        supersededById: null,
-        supersededByLabel: null,
-      },
-    });
-  }
   // Confirming is the person's act that lets a room hear about this decision at all;
   // a status change in the same call is a second act and a second message.
   await emitDecisionPost(db, {
@@ -1413,13 +1337,14 @@ async function confirmDraftAttempt(
     userId: input.userId,
     actorIsAgent: isAgentActing(input.principal),
   });
-  const statusEvent = statusChanged ? decisionEventForStatus(status) : null;
-  if (statusEvent) {
-    await emitDecisionPost(db, {
-      decisionId: decision.id,
-      event: statusEvent,
+  // The status change gets the same lifecycle entry and post `setStatus` records.
+  if (statusChanged) {
+    await recordDecisionStatusChange(db, {
+      decision: { ...decision, status },
+      from: current.status,
       userId: input.userId,
       actorIsAgent: isAgentActing(input.principal),
+      metadata: { supersededById: null, supersededByLabel: null },
     });
   }
   return decision;

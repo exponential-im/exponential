@@ -11,6 +11,8 @@
  * pixel-diffed — see dev-docs/AGENT_VISUAL_TESTING.md.
  */
 import { test, expect, type Page } from "@playwright/test";
+import { loadDevEnvOrThrow } from "../scripts/dev-fixture/env";
+import { FIXTURE } from "../scripts/dev-fixture/seed";
 import { loadFixture } from "./fixture-data";
 
 const fixture = loadFixture();
@@ -263,4 +265,96 @@ test("Decision graph: clicking a decision opens it in the peek drawer, in both v
   await expect(page).toHaveURL(new RegExp(`[?&]peek=${peekKey}$`));
   await expect(page).toHaveURL(/view=network/);
   await attachScreenshot(page, "decision-graph-network-peek");
+});
+
+/**
+ * Required approvers (ADR-0090, ticket amber.raven), the tracer path: the
+ * fixture user logs a Proposed decision and names the colleague as required
+ * approver; the colleague, in their own session, approves; the decision is
+ * Accepted with the colleague as a decider.
+ */
+test("Required approver: the named member approves and the decision becomes Accepted", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  loadDevEnvOrThrow();
+  const { PrismaClient } = await import("@prisma/client");
+  const { mintSessionCookie } = await import("../scripts/dev-fixture/session");
+  const db = new PrismaClient();
+  const session = await mintSessionCookie(db, { email: FIXTURE.colleagueEmail });
+  await db.$disconnect();
+
+  // The fixture user logs a Proposed decision from the Decision Log.
+  await page.goto(fixture.decisionsUrl);
+  await expect(page.getByRole("heading", { name: "Decisions", exact: true })).toBeVisible({
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+  const statement = `E2E: the classifier may raise an Alert (${Date.now()})`;
+  await page.getByRole("button", { name: "New decision" }).click();
+  const modal = logDecisionModal(page);
+  await expect(modal).toBeVisible();
+  await modal.getByLabel("Decision").fill(statement);
+  await modal.getByText("Proposed", { exact: true }).click();
+  await modal.getByRole("button", { name: "Log decision" }).click();
+  await expect(page.getByText(/D-\d{4} logged/)).toBeVisible();
+
+  // Open it and name the colleague as a required approver.
+  await page.getByRole("link", { name: "View in the Decision Log" }).click();
+  await expect(page.getByRole("heading", { name: statement })).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  const decisionUrl = page.url();
+  const approvals = page.getByTestId("decision-approvals");
+  await approvals.getByRole("button", { name: "Require an approver" }).click();
+  await approvals.getByRole("textbox", { name: "Add a required approver" }).fill(fixture.colleagueName);
+  await page.getByRole("option", { name: fixture.colleagueName }).click();
+  const row = approvals.getByTestId("decision-approver").filter({ hasText: fixture.colleagueName });
+  await expect(row).toContainText("Waiting");
+  await expect(approvals).toContainText(`Waiting on ${fixture.colleagueName}`);
+  // The fixture user is not an approver, so has no Approve button.
+  await expect(approvals.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await attachScreenshot(page, "decision-waiting-on-approver");
+
+  // The colleague, signed in as themselves, opens it and approves.
+  const colleagueContext = await browser.newContext({
+    baseURL,
+    storageState: {
+      cookies: [
+        {
+          name: session.cookieName,
+          value: session.cookieValue,
+          domain: "localhost",
+          path: "/",
+          expires: Math.floor(session.expiresAt.getTime() / 1000),
+          httpOnly: true,
+          secure: false,
+          sameSite: "Lax",
+        },
+      ],
+      origins: [],
+    },
+  });
+  try {
+    const colleaguePage = await colleagueContext.newPage();
+    await colleaguePage.goto(decisionUrl);
+    await expect(colleaguePage.getByRole("heading", { name: statement })).toBeVisible({
+      timeout: FIRST_PAINT_TIMEOUT,
+    });
+    const theirApprovals = colleaguePage.getByTestId("decision-approvals");
+    await expect(theirApprovals).toContainText("Your approval is needed");
+    await theirApprovals.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect(theirApprovals.getByTestId("decision-approver")).toContainText("Approved");
+    await expect(colleaguePage.getByText("Accepted", { exact: true }).first()).toBeVisible();
+    await attachScreenshot(colleaguePage, "decision-approved-by-colleague");
+  } finally {
+    await colleagueContext.close();
+  }
+
+  // Back in the fixture user's session: Accepted, the colleague is a decider,
+  // and nothing is waiting any more.
+  await page.reload();
+  await expect(page.getByRole("heading", { name: statement })).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  await expect(page.getByText("Accepted", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/^Deciders: /)).toContainText(fixture.colleagueName);
+  await expect(page.getByTestId("decision-approvals")).not.toContainText("Waiting on");
+  await attachScreenshot(page, "decision-accepted-after-approval");
 });

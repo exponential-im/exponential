@@ -17,6 +17,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { notifications } from "@mantine/notifications";
 import { DecisionActionsPanel } from "~/app/_components/decisions/DecisionActionsPanel";
+import { DecisionApprovalsPanel } from "~/app/_components/decisions/DecisionApprovalsPanel";
 import { DecisionLinksPanel } from "~/app/_components/decisions/DecisionLinksPanel";
 import { DecisionScopePanel } from "~/app/_components/decisions/DecisionScopePanel";
 import { DecisionStatusMenu } from "~/app/_components/decisions/DecisionStatusMenu";
@@ -285,6 +286,8 @@ export function DecisionDetail({
           ) : null}
         </Alert>
       ) : null}
+
+      <DecisionApprovalsPanel workspaceId={workspaceId} decision={decision} />
 
       <Stack gap={4} mt="md">
         {meeting ? (

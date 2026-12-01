@@ -349,6 +349,10 @@ model User {
   confirmedDecisions          Decision[]                        @relation("DecisionConfirmedBy")
   decisionDeciderEntries      DecisionDecider[]
   decisionLinksCreated        DecisionLink[]                    @relation("DecisionLinkCreatedBy")
+  // Required approvers on a Decision (ADR-0090)
+  decisionApprovals           DecisionApprover[]                @relation("DecisionApproverUser")
+  decisionApprovalResponses   DecisionApprover[]                @relation("DecisionApproverRespondedBy")
+  decisionApproversAdded      DecisionApprover[]                @relation("DecisionApproverAddedBy")
 }
 
 model VerificationToken {
@@ -1093,6 +1097,8 @@ model Position {
   workspace Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   holders   PositionHolder[]
   pillars   PillarPosition[] // Pillars it is accountable for (ADR-0085; display only)
+  /// Decisions this Position must approve (ADR-0090). SetNull on delete.
+  decisionApprovals DecisionApprover[]
 
   @@unique([workspaceId, title])
   @@index([workspaceId])
@@ -6783,6 +6789,8 @@ model Decision {
   links                DecisionLink[]
   /// Pillars and labels on the decision (ADR-0086). ADRs carry none.
   tags                 DecisionTag[]
+  /// Who must approve before the decision can be accepted (ADR-0090).
+  approvers            DecisionApprover[]
 
   @@unique([workspaceId, number])
   @@index([workspaceId, status])
@@ -6821,6 +6829,54 @@ model DecisionDecider {
 
   @@unique([decisionId, email])
   @@index([userId])
+}
+
+enum DecisionApprovalState {
+  PENDING
+  APPROVED
+  DECLINED
+}
+
+/// A required approver on a Decision (ADR-0090): a workspace member or a
+/// Position. While any row is not APPROVED the decision cannot be accepted.
+/// A decider is who decided, recorded after the fact; an approver is who must
+/// agree first, and must be able to sign in.
+model DecisionApprover {
+  id            String                @id @default(cuid())
+  decisionId    String
+  /// Exactly one of userId / positionId is set when the row is created.
+  userId        String?
+  positionId    String?
+  /// Snapshot of the person's name or the Position's title, so the row still
+  /// reads correctly after the user or Position is deleted (both SetNull).
+  label         String
+  state         DecisionApprovalState @default(PENDING)
+  /// Who acted: the named user, or the Position holder who responded.
+  respondedById String?
+  respondedAt   DateTime?
+  /// Required when state is DECLINED.
+  comment       String?               @db.Text
+  /// Start of the response window. Set when approval is first requested and
+  /// again each time an approval is cleared. Null until the Decision is
+  /// CONFIRMED and PROPOSED.
+  requestedAt   DateTime?
+  /// Set when the one reminder for the current window has been emitted.
+  remindedAt    DateTime?
+  addedById     String
+  createdAt     DateTime              @default(now())
+
+  decision    Decision  @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+  /// SetNull, not Cascade: deleting a user or Position must not silently drop
+  /// a requirement. A row with both ids null is blocked.
+  user        User?     @relation("DecisionApproverUser", fields: [userId], references: [id], onDelete: SetNull)
+  position    Position? @relation(fields: [positionId], references: [id], onDelete: SetNull)
+  respondedBy User?     @relation("DecisionApproverRespondedBy", fields: [respondedById], references: [id], onDelete: SetNull)
+  addedBy     User      @relation("DecisionApproverAddedBy", fields: [addedById], references: [id])
+
+  @@unique([decisionId, userId])
+  @@unique([decisionId, positionId])
+  @@index([userId, state])
+  @@index([positionId])
 }
 
 /// "Implemented by" links to tickets, features, scopes and actions (mirrors
