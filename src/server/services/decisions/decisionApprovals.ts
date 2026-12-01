@@ -450,14 +450,17 @@ export function myPendingApproverWhere(userId: string): Prisma.DecisionApproverW
 /**
  * "Waiting on" for many Decisions at once, for list rows. Takes rows that
  * carry their un-approved approver rows and returns, per Decision id, who it
- * is waiting on and who is blocked. Only a proposed Decision waits on anyone:
+ * is waiting on, who is blocked, and whether it is waiting on the viewer.
+ * Only a proposed Decision waits on anyone:
  * an open question has not asked yet and a decided one no longer does. A
  * list where no Decision has approvers costs no query.
  */
 export async function summariseWaitingOn(
   db: PrismaClient,
   decisions: Array<{ id: string; workspaceId: string; status: DecisionStatus; approvers?: ApproverRow[] }>,
-): Promise<Map<string, { waitingOn: string[]; blocked: string[] }>> {
+  /** When given, each summary also says whether it is waiting on this person. */
+  viewerUserId: string | null = null,
+): Promise<Map<string, { waitingOn: string[]; blocked: string[]; waitingOnViewer: boolean }>> {
   const byWorkspace = new Map<string, ApproverRow[]>();
   for (const decision of decisions) {
     if (decision.status !== "PROPOSED" || !decision.approvers?.length) continue;
@@ -465,12 +468,17 @@ export async function summariseWaitingOn(
     rows.push(...decision.approvers);
     byWorkspace.set(decision.workspaceId, rows);
   }
-  const summaries = new Map<string, { waitingOn: string[]; blocked: string[] }>();
+  const summaries = new Map<string, { waitingOn: string[]; blocked: string[]; waitingOnViewer: boolean }>();
   for (const [workspaceId, rows] of byWorkspace) {
     for (const row of await resolveApprovers(db, workspaceId, rows)) {
       if (row.state === "APPROVED") continue;
-      const summary = summaries.get(row.decisionId) ?? { waitingOn: [], blocked: [] };
+      const summary = summaries.get(row.decisionId) ?? { waitingOn: [], blocked: [], waitingOnViewer: false };
       (row.blockedReason ? summary.blocked : summary.waitingOn).push(row.label);
+      // The same rule as `awaitingMyApprovalWhere`, read off rows already
+      // loaded: a pending row the viewer may answer.
+      if (viewerUserId !== null && row.state === "PENDING" && row.eligibleUserIds.includes(viewerUserId)) {
+        summary.waitingOnViewer = true;
+      }
       summaries.set(row.decisionId, summary);
     }
   }
@@ -795,6 +803,28 @@ export async function prepareApprovers(
   return prepared;
 }
 
+/**
+ * Take the Decision's row lock for the rest of the transaction, so writes to
+ * its approvals happen one at a time. Every transaction that changes approval
+ * state locks the Decision first: answering, editing the approver list, and
+ * (through their own `decision.update`, which takes the same lock) a
+ * statement change and a re-open. Two things depend on it:
+ *
+ * - Two approvers giving the last two approvals at once. Without the lock
+ *   each transaction counts the other's uncommitted row as un-approved, and
+ *   neither accepts the Decision.
+ * - One lock order everywhere, so an approval and a statement edit that
+ *   cross cannot deadlock.
+ */
+async function lockDecisionForApprovals(tx: Prisma.TransactionClient, decisionId: string): Promise<void> {
+  await tx.$queryRaw`SELECT 1 FROM "Decision" WHERE "id" = ${decisionId} FOR UPDATE`;
+}
+
+const CHANGED_WHILE_ANSWERING = new TRPCError({
+  code: "CONFLICT",
+  message: "This decision changed while you were answering. Reload and try again",
+});
+
 export interface SetApproversInput {
   decisionId: string;
   workspaceId: string;
@@ -867,6 +897,19 @@ export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
   const removed = confirmed && toRemove.length > 0 ? await resolveApprovers(db, decision.workspaceId, toRemove) : [];
   const requestedAt = approvalsAreLive(decision) ? new Date() : null;
   await db.$transaction(async (tx) => {
+    await lockDecisionForApprovals(tx, decision.id);
+    // The last approval may have accepted it since the read above. A decided
+    // Decision's approvers are part of the record.
+    const current = await tx.decision.findFirst({
+      where: { id: decision.id, workspaceId: decision.workspaceId },
+      select: { status: true },
+    });
+    if (!current || !isUndecided(current.status)) {
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: "This decision was decided while you were editing its approvers. Reload and try again",
+      });
+    }
     if (toRemove.length > 0) {
       await tx.decisionApprover.deleteMany({
         where: { decisionId: decision.id, id: { in: toRemove.map((row) => row.id) } },
@@ -1045,19 +1088,24 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
 
   const now = new Date();
   const accepted = await db.$transaction(async (tx) => {
+    await lockDecisionForApprovals(tx, decision.id);
+    // Approvals may have closed since the read above (accepted by the other
+    // approver, re-opened as a question, deprecated).
+    const current = await tx.decision.findFirst({
+      where: { id: decision.id, workspaceId: decision.workspaceId },
+      select: { status: true, reviewState: true },
+    });
+    if (!current || !approvalsAreLive(current)) throw CHANGED_WHILE_ANSWERING;
     for (const row of changing) {
-      // Compare-and-set from the state that was read: a row cleared or
-      // answered meanwhile is a miss, never a silent overwrite.
+      // Compare-and-set from what was read: the state, and the response
+      // window. A statement edit restarts the window on every row, so an
+      // answer given to the old statement misses instead of landing on the
+      // new one. A row answered or cleared meanwhile misses the same way.
       const { count } = await tx.decisionApprover.updateMany({
-        where: { id: row.id, state: row.state },
+        where: { id: row.id, state: row.state, requestedAt: row.requestedAt },
         data: { state, respondedById: input.userId, respondedAt: now, comment },
       });
-      if (count === 0) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "This approval changed while you were answering. Reload and try again",
-        });
-      }
+      if (count === 0) throw CHANGED_WHILE_ANSWERING;
     }
     if (!approving) {
       // Someone who declines does not stand behind the decision, whether an

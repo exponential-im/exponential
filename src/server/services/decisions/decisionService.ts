@@ -582,6 +582,8 @@ export interface ListDecisionsFilter {
    * that is theirs, by name or through a Position they hold (ADR-0090).
    */
   awaitingApprovalFromUserId?: string;
+  /** Whose list this is, so each row can say whether it waits on them. */
+  viewerUserId?: string;
   /**
    * Bound the page. Unset keeps the historical uncapped behaviour for the
    * Decision Log, which renders the whole list; API callers looking one
@@ -645,7 +647,7 @@ export async function listForWorkspace(
     orderBy: [{ decidedAt: { sort: "desc", nulls: "last" } }, { number: "desc" }],
     ...(filter.limit !== undefined ? { take: filter.limit } : {}),
   });
-  const waiting = await summariseWaitingOn(db, rows);
+  const waiting = await summariseWaitingOn(db, rows, filter.viewerUserId ?? null);
   return rows.map(({ approvers: _approvers, ...row }) => ({
     ...row,
     tags: row.tags.map((t) => t.tag),
@@ -657,6 +659,8 @@ export async function listForWorkspace(
     // Who a proposed decision is waiting on; empty for every other row.
     waitingOn: waiting.get(row.id)?.waitingOn ?? [],
     blocked: waiting.get(row.id)?.blocked ?? [],
+    /** Its approval is the viewer's to give and they have not answered. */
+    waitingOnMe: waiting.get(row.id)?.waitingOnViewer ?? false,
   }));
 }
 
@@ -989,6 +993,8 @@ export async function updateDecision(
   const decision = await (
     clearsApprovals
       ? db.$transaction(async (tx) => {
+          // The update takes the decision's row lock first, the order every
+          // approval write uses, so this cannot deadlock with an answer.
           const updated = await write(tx);
           ({ cleared } = await resetApprovals(tx, updated.id, "statement_changed"));
           return updated;

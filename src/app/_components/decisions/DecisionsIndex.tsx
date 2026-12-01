@@ -629,15 +629,11 @@ export function DecisionsIndex({
     { ...listInput, search: debouncedQuery },
     { enabled: !!workspaceId && debouncedQuery.length > 0 },
   );
-  // The server decides what is waiting on this person (the same WHERE the
-  // Inbox uses), so the filter and the Inbox cannot disagree.
-  const { data: waitingOnMeRows } = api.decision.list.useQuery(
-    { ...listInput, waitingOnMe: true },
-    { enabled: !!workspaceId },
-  );
+  // The server marks each row that is waiting on this person, by the same
+  // rule the Inbox uses, so the filter needs no second list query.
   const waitingOnMeIds = useMemo(
-    () => new Set((waitingOnMeRows ?? []).map((d) => d.id)),
-    [waitingOnMeRows],
+    () => new Set((decisions ?? []).filter((d) => d.waitingOnMe).map((d) => d.id)),
+    [decisions],
   );
   const bodyMatchIds = useMemo(
     () =>

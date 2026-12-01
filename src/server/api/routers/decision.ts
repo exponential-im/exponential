@@ -430,6 +430,7 @@ export const decisionRouter = createTRPCRouter({
           number: input.number,
           tagIds: input.tagIds,
           awaitingApprovalFromUserId: input.waitingOnMe ? ctx.session.user.id : undefined,
+          viewerUserId: ctx.session.user.id,
           limit: input.limit,
         },
       );
@@ -534,6 +535,8 @@ export const decisionRouter = createTRPCRouter({
         comment: input.comment,
       });
       // The last approval accepts the decision, which may post to a room.
+      // `kickDecisionPosts` returns nothing: it hands delivery to
+      // `runAfterResponse` and swallows its failures, as on `setStatus`.
       if (result.accepted) kickDecisionPosts(ctx.db, result.decisionId);
       return result;
     }),

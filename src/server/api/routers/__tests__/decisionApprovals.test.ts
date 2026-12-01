@@ -377,7 +377,7 @@ describe("decision approvals (ADR-0090)", () => {
       expect(result).toEqual({ decisionId: DECISION_ID, state: "APPROVED", accepted: true });
       // The row moves from the state that was read, never blindly.
       expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
-        where: { id: "appr-1", state: "PENDING" },
+        where: { id: "appr-1", state: "PENDING", requestedAt: new Date("2026-12-01T09:00:00.000Z") },
         data: { state: "APPROVED", respondedById: USER_ID, respondedAt: expect.any(Date) as Date, comment: null },
       });
       // The approver becomes a decider.
@@ -486,6 +486,56 @@ describe("decision approvals (ADR-0090)", () => {
 
       expect(result.accepted).toBe(false);
       expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+      expect(db.decision.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("takes the decision's row lock before any approval write, so two last approvals cannot both miss", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver()]);
+
+      await caller(db).decision.respondToApproval({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, response: "APPROVE" });
+
+      // SELECT ... FROM "Decision" WHERE id = <id> FOR UPDATE, first in the transaction.
+      const [strings, id] = db.$queryRaw.mock.calls[0]! as unknown as [TemplateStringsArray, string];
+      expect(strings.join("?")).toMatch(/FROM "Decision" WHERE "id" = \? FOR UPDATE/);
+      expect(id).toBe(DECISION_ID);
+      expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        db.decisionApprover.updateMany.mock.invocationCallOrder[0]!,
+      );
+      // The un-approved count is read after the lock, so it sees the other
+      // approver's committed answer.
+      expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        db.decisionApprover.count.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    it("an answer that lost the race to the other approver's acceptance is a conflict", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, [approver()]);
+      // By the time this transaction holds the lock, the decision is accepted.
+      db.$queryRaw.mockImplementation((() => {
+        row.status = "ACCEPTED";
+        return Promise.resolve([]);
+      }) as never);
+
+      await expect(
+        caller(db).decision.respondToApproval({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, response: "APPROVE" }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("an answer is tied to the response window it was read in: a statement edit in between makes it miss", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver()]);
+      // The reset restarted the window, so the compare-and-set matches nothing.
+      db.decisionApprover.updateMany.mockResolvedValue({ count: 0 } as never);
+
+      await expect(
+        caller(db).decision.respondToApproval({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, response: "APPROVE" }),
+      ).rejects.toMatchObject({ code: "CONFLICT", message: expect.stringMatching(/changed while you were answering/) as string });
+      const { where } = db.decisionApprover.updateMany.mock.calls[0]![0] as { where: Record<string, unknown> };
+      expect(where).toHaveProperty("requestedAt", new Date("2026-12-01T09:00:00.000Z"));
+      expect(db.decisionDecider.create).not.toHaveBeenCalled();
       expect(db.decision.updateMany).not.toHaveBeenCalled();
     });
 
@@ -600,7 +650,7 @@ describe("decision approvals (ADR-0090)", () => {
 
       expect(result.accepted).toBe(true);
       expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
-        where: { id: "appr-pos", state: "PENDING" },
+        where: { id: "appr-pos", state: "PENDING", requestedAt: new Date("2026-12-01T09:00:00.000Z") },
         data: expect.objectContaining({ state: "APPROVED", respondedById: USER_ID }) as unknown,
       });
     });
@@ -802,7 +852,7 @@ describe("decision approvals (ADR-0090)", () => {
 
       expect(result).toEqual({ decisionId: DECISION_ID, state: "DECLINED", accepted: false });
       expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
-        where: { id: "appr-1", state: "PENDING" },
+        where: { id: "appr-1", state: "PENDING", requestedAt: new Date("2026-12-01T09:00:00.000Z") },
         data: {
           state: "DECLINED",
           respondedById: USER_ID,
@@ -831,7 +881,7 @@ describe("decision approvals (ADR-0090)", () => {
       expect(result).toEqual({ decisionId: DECISION_ID, state: "APPROVED", accepted: true });
       // Moved from the declined state that was read, and the old reason is cleared.
       expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
-        where: { id: "appr-1", state: "DECLINED" },
+        where: { id: "appr-1", state: "DECLINED", requestedAt: new Date("2026-12-01T09:00:00.000Z") },
         data: expect.objectContaining({ state: "APPROVED", comment: null }) as unknown,
       });
       expect(db.decision.updateMany).toHaveBeenCalledWith(
@@ -855,7 +905,7 @@ describe("decision approvals (ADR-0090)", () => {
 
       expect(result.state).toBe("DECLINED");
       expect(db.decisionApprover.updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: "appr-1", state: "APPROVED" } }),
+        expect.objectContaining({ where: { id: "appr-1", state: "APPROVED", requestedAt: new Date("2026-12-01T09:00:00.000Z") } }),
       );
     });
 
@@ -952,6 +1002,20 @@ describe("decision approvals (ADR-0090)", () => {
         remove: ["appr-1"],
       });
       expect(result).toEqual({ added: 0, removed: 1 });
+    });
+
+    it("an edit that lost the race to the last approval is refused: the decision is decided", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withDecision(db, [PAT_ROW]);
+      db.$queryRaw.mockImplementation((() => {
+        row.status = "ACCEPTED";
+        return Promise.resolve([]);
+      }) as never);
+
+      await expect(
+        caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, remove: ["appr-1"] }),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(db.decisionApprover.deleteMany).not.toHaveBeenCalled();
     });
 
     it("OD-1: a person with edit access removes an approver, and it is logged", async () => {
@@ -1741,12 +1805,41 @@ describe("decision approvals (ADR-0090)", () => {
 
       const rows = await caller(db).decision.list({ workspaceId: WORKSPACE_ID });
 
-      expect(rows[0]).toMatchObject({ label: "D-0007", waitingOn: ["Pat Reviewer"], blocked: ["Project Lead"] });
-      expect(rows[1]).toMatchObject({ label: "D-0008", waitingOn: [], blocked: [] });
+      expect(rows[0]).toMatchObject({
+        label: "D-0007",
+        waitingOn: ["Pat Reviewer"],
+        blocked: ["Project Lead"],
+        waitingOnMe: false,
+      });
+      expect(rows[1]).toMatchObject({ label: "D-0008", waitingOn: [], blocked: [], waitingOnMe: false });
       expect(rows[0]).not.toHaveProperty("approvers");
       // Only approvers who have not approved are read for the row.
       const args = db.decision.findMany.mock.calls[0]![0] as { select: { approvers: { where: unknown } } };
       expect(args.select.approvers.where).toEqual({ state: { not: "APPROVED" } });
+    });
+
+    it("each row says whether it is waiting on the caller: named, or a person holding the Position, and not yet answered", async () => {
+      withWorkspaceRole(db, "member");
+      db.decision.findMany.mockResolvedValue([
+        listRow({ approvers: [approver()] }),
+        listRow({ id: "dec-2", number: 8, approvers: [{ ...positionApprover([{ userId: USER_ID }]), decisionId: "dec-2" }] }),
+        // Declined by the caller: it waits on its owner now, not on them.
+        listRow({ id: "dec-3", number: 9, approvers: [{ ...approver({ state: "DECLINED" }), decisionId: "dec-3" }] }),
+        listRow({
+          id: "dec-4",
+          number: 10,
+          approvers: [{ ...approver({ userId: OTHER_ID, label: "Pat Reviewer" }), decisionId: "dec-4" }],
+        }),
+      ] as never);
+
+      const rows = await caller(db).decision.list({ workspaceId: WORKSPACE_ID });
+
+      expect(rows.map((row) => [row.label, row.waitingOnMe])).toEqual([
+        ["D-0007", true],
+        ["D-0008", true],
+        ["D-0009", false],
+        ["D-0010", false],
+      ]);
     });
 
     it("an open question or a decided decision waits on nobody, whatever its rows say", async () => {
