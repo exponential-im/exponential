@@ -81,6 +81,7 @@ vi.mock("~/server/services/outboundPosts/deliver", () => ({ kickOutboundPostsFor
 import { createMockCaller } from "~/test/trpc-helpers";
 import {
   approvalSummary,
+  canRemoveApprover,
   respondToApproval,
   type ResolvedApprover,
 } from "~/server/services/decisions/decisionApprovals";
@@ -388,7 +389,10 @@ describe("decision approvals (ADR-0090)", () => {
       expect(db.decisionApprover.updateMany).toHaveBeenCalledTimes(1);
       expect(db.decisionDecider.create).toHaveBeenCalled();
       expect(db.decision.updateMany).not.toHaveBeenCalled();
-      expect(db.workspaceActivityEvent.create).not.toHaveBeenCalled();
+      // The answer is logged; an acceptance is not.
+      expect(db.workspaceActivityEvent.create).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ action: "accepted" }) as unknown }),
+      );
       expect(emitOutboundPost).not.toHaveBeenCalled();
     });
 
@@ -852,6 +856,272 @@ describe("decision approvals (ADR-0090)", () => {
     });
   });
 
+  describe("editing the approver list", () => {
+    const PAT = { id: OTHER_ID, name: "Pat Reviewer", email: "pat@example.test", isAgent: false };
+    const PAT_ROW = approver({ userId: OTHER_ID, label: "Pat Reviewer" });
+    const activityActions = () =>
+      db.workspaceActivityEvent.create.mock.calls.map(
+        (call) => (call[0] as { data: { action: string; metadata: Record<string, unknown> } }).data,
+      );
+
+    it.each(["ACCEPTED", "SUPERSEDED", "DEPRECATED"])(
+      "a %s decision's approvers are part of the record: no adding, no removing",
+      async (status) => {
+        withWorkspaceRole(db, "member");
+        withDecision(db, [PAT_ROW], { status });
+
+        for (const change of [{ add: [{ userId: USER_ID }] }, { remove: ["appr-1"] }]) {
+          await expect(
+            caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, ...change }),
+          ).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringMatching(/already decided/) as string });
+        }
+        expect(db.decisionApprover.createMany).not.toHaveBeenCalled();
+        expect(db.decisionApprover.deleteMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["agent-context", "matrix-gateway", "voice-session"])(
+      "an agent (%s) may name an approver on a confirmed decision",
+      async (tokenType) => {
+        withWorkspaceRole(db, "member");
+        withDecision(db, []);
+        db.user.findMany.mockResolvedValue([PAT] as never);
+
+        const result = await caller(db, tokenType).decision.setApprovers({
+          workspaceId: WORKSPACE_ID,
+          decisionId: DECISION_ID,
+          add: [{ userId: OTHER_ID }],
+        });
+        expect(result).toEqual({ added: 1, removed: 0 });
+      },
+    );
+
+    it.each(["agent-key", "agent-context", "whatsapp-gateway", "telegram-gateway", "matrix-gateway", "voice-session"])(
+      "an agent (%s) may not remove an approver from a confirmed decision",
+      async (tokenType) => {
+        withWorkspaceRole(db, "member");
+        withDecision(db, [PAT_ROW]);
+        db.externalAgent.findUnique.mockResolvedValue({ id: "agent-1", ownerId: "owner-1" } as never);
+
+        await expect(
+          caller(db, tokenType).decision.setApprovers({
+            workspaceId: WORKSPACE_ID,
+            decisionId: DECISION_ID,
+            remove: ["appr-1"],
+          }),
+        ).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringMatching(/only a person can remove/i) as string });
+        expect(db.decisionApprover.deleteMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it("an agent may remove an approver from a draft, which nobody has confirmed yet", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [PAT_ROW], { reviewState: "DRAFT", source: "AGENT" });
+
+      const result = await caller(db, "agent-context").decision.setApprovers({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        remove: ["appr-1"],
+      });
+      expect(result).toEqual({ added: 0, removed: 1 });
+    });
+
+    it("OD-1: a person with edit access removes an approver, and it is logged", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [PAT_ROW]);
+
+      const result = await caller(db).decision.setApprovers({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        remove: ["appr-1"],
+      });
+
+      expect(result).toEqual({ added: 0, removed: 1 });
+      expect(activityActions()).toEqual([
+        expect.objectContaining({
+          action: "approver_removed",
+          metadata: expect.objectContaining({ label: "D-0007", approvers: ["Pat Reviewer"] }) as unknown,
+        }),
+      ]);
+    });
+
+    it("removing the last approver who had not approved does not accept the decision", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver({ state: "APPROVED" }), approver({ id: "appr-2", userId: OTHER_ID, label: "Pat Reviewer" })]);
+
+      await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, remove: ["appr-2"] });
+
+      expect(db.decision.update).not.toHaveBeenCalled();
+      expect(db.decision.updateMany).not.toHaveBeenCalled();
+      expect(activityActions().map((event) => event.action)).toEqual(["approver_removed"]);
+    });
+
+    it("naming an approver is logged with who was named", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, []);
+      db.user.findMany.mockResolvedValue([PAT] as never);
+
+      await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, add: [{ userId: OTHER_ID }] });
+
+      expect(activityActions()).toEqual([
+        expect.objectContaining({
+          action: "approver_added",
+          metadata: expect.objectContaining({ approvers: ["Pat Reviewer"] }) as unknown,
+        }),
+      ]);
+    });
+
+    it("nothing is logged for a draft: the feed has no per-decision access check", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [PAT_ROW], { reviewState: "DRAFT", source: "AGENT" });
+      db.user.findMany.mockResolvedValue([{ ...PAT, id: "user-3", name: "Cy" }] as never);
+      withMembers(db, [USER_ID, OTHER_ID, "user-3"]);
+
+      await caller(db).decision.setApprovers({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        add: [{ userId: "user-3" }],
+        remove: ["appr-1"],
+      });
+
+      expect(db.workspaceActivityEvent.create).not.toHaveBeenCalled();
+    });
+
+    it("approving and declining are each logged", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver(), approver({ id: "appr-2", userId: OTHER_ID, label: "Pat Reviewer" })]);
+      db.decisionApprover.count.mockResolvedValue(1 as never);
+
+      await caller(db).decision.respondToApproval({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, response: "APPROVE" });
+      await caller(db).decision.respondToApproval({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        response: "DECLINE",
+        comment: "On reflection, no",
+      });
+
+      expect(activityActions().map((event) => [event.action, event.metadata.approvers])).toEqual([
+        ["approved", ["James"]],
+        ["declined", ["James"]],
+      ]);
+    });
+  });
+
+  describe("approvers when logging a decision", () => {
+    const PAT = { id: OTHER_ID, name: "Pat Reviewer", email: "pat@example.test", isAgent: false };
+
+    /** A create that goes through: counter, creator lookup and the insert. */
+    function withCreate() {
+      db.workspace.update.mockResolvedValue({ decisionCounter: 8 } as never);
+      db.user.findMany.mockResolvedValue([PAT] as never);
+      db.position.findMany.mockResolvedValue([{ id: POSITION_ID, title: "Project Lead" }] as never);
+      db.decision.create.mockImplementation(((args: { data: Record<string, unknown> }) =>
+        Promise.resolve({ id: "dec-new", ...args.data })) as never);
+    }
+    const createData = () => (db.decision.create.mock.calls[0]![0] as { data: Record<string, unknown> }).data;
+
+    it("a person logs a proposed decision naming a member and a Position: both are asked at once", async () => {
+      withWorkspaceRole(db, "member");
+      withCreate();
+
+      const result = await caller(db).decision.create({
+        workspaceId: WORKSPACE_ID,
+        statement: "The classifier may raise an Alert",
+        status: "PROPOSED",
+        approvers: [{ userId: OTHER_ID }, { positionId: POSITION_ID }],
+      });
+
+      expect(result.label).toBe("D-0008");
+      expect(createData()).toMatchObject({
+        status: "PROPOSED",
+        reviewState: "CONFIRMED",
+        approvers: {
+          create: [
+            { userId: OTHER_ID, positionId: null, label: "Pat Reviewer", requestedAt: expect.any(Date) as Date, addedById: USER_ID },
+            { userId: null, positionId: POSITION_ID, label: "Project Lead", requestedAt: expect.any(Date) as Date, addedById: USER_ID },
+          ],
+        },
+      });
+    });
+
+    it("refuses a decision that would start accepted with approvers", async () => {
+      withWorkspaceRole(db, "member");
+      withCreate();
+
+      await expect(
+        caller(db).decision.create({
+          workspaceId: WORKSPACE_ID,
+          statement: "The classifier may raise an Alert",
+          status: "ACCEPTED",
+          approvers: [{ userId: OTHER_ID }],
+        }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringMatching(/starts as proposed/) as string });
+      expect(db.decision.create).not.toHaveBeenCalled();
+    });
+
+    it("an open question can name approvers; they are asked once it is proposed", async () => {
+      withWorkspaceRole(db, "member");
+      withCreate();
+
+      await caller(db).decision.create({
+        workspaceId: WORKSPACE_ID,
+        statement: "May the classifier raise an Alert?",
+        status: "OPEN",
+        approvers: [{ userId: OTHER_ID }],
+      });
+
+      expect(createData().approvers).toEqual({
+        create: [expect.objectContaining({ userId: OTHER_ID, requestedAt: null })],
+      });
+    });
+
+    it("an agent's draft carries its approvers, and nobody is asked until a person confirms it", async () => {
+      withWorkspaceRole(db, "member");
+      withCreate();
+
+      await caller(db, "agent-context").decision.create({
+        workspaceId: WORKSPACE_ID,
+        statement: "The classifier may raise an Alert",
+        approvers: [{ userId: OTHER_ID }],
+      });
+
+      expect(createData()).toMatchObject({
+        reviewState: "DRAFT",
+        approvers: { create: [expect.objectContaining({ userId: OTHER_ID, requestedAt: null })] },
+      });
+      expect(db.workspaceActivityEvent.create).not.toHaveBeenCalled();
+    });
+
+    it("refuses an approver who is not in the workspace, before anything is created", async () => {
+      withWorkspaceRole(db, "member");
+      withCreate();
+      withMembers(db, [USER_ID]);
+
+      await expect(
+        caller(db).decision.create({
+          workspaceId: WORKSPACE_ID,
+          statement: "x",
+          status: "PROPOSED",
+          approvers: [{ userId: OTHER_ID }],
+        }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(db.decision.create).not.toHaveBeenCalled();
+      expect(db.workspace.update).not.toHaveBeenCalled();
+    });
+
+    it("regression: a create with no approvers writes no approver rows and looks nobody up", async () => {
+      withWorkspaceRole(db, "member");
+      withCreate();
+
+      await caller(db).decision.create({ workspaceId: WORKSPACE_ID, statement: "Use tRPC", status: "ACCEPTED" });
+
+      expect(createData()).not.toHaveProperty("approvers");
+      expect(createData()).toMatchObject({ status: "ACCEPTED", reviewState: "CONFIRMED" });
+      expect(db.user.findMany).not.toHaveBeenCalled();
+      expect(db.position.findMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe("clearing approvals", () => {
     const RESET = {
       state: "PENDING",
@@ -1190,6 +1460,21 @@ describe("decision approvals (ADR-0090)", () => {
       expect(result.canRespond).toBe(false);
       expect(result.canEditApprovers).toBe(false);
     });
+  });
+});
+
+describe("canRemoveApprover (OD-1, provisional)", () => {
+  // The rule is one function so it can be tightened in one line. These cases
+  // pin today's default: edit access is what counts, and nothing else does.
+  it("lets any person with edit access remove a required approver", () => {
+    expect(canRemoveApprover({ canEdit: true, isOwner: false, workspaceRole: "member" })).toBe(true);
+    expect(canRemoveApprover({ canEdit: true, isOwner: true, workspaceRole: "admin" })).toBe(true);
+  });
+
+  it("refuses someone without edit access, whatever else they are", () => {
+    expect(canRemoveApprover({ canEdit: false, isOwner: false, workspaceRole: "viewer" })).toBe(false);
+    expect(canRemoveApprover({ canEdit: false, isOwner: true, workspaceRole: "owner" })).toBe(false);
+    expect(canRemoveApprover({ canEdit: false, isOwner: false, workspaceRole: null })).toBe(false);
   });
 });
 

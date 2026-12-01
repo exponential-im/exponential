@@ -38,8 +38,11 @@ import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGr
 import {
   assertApprovalsComplete,
   hasApprovers,
+  prepareApprovers,
   resetApprovals,
   statementChangeClearsApprovals,
+  type ApproverRef,
+  type ApproverToCreate,
 } from "~/server/services/decisions/decisionApprovals";
 import {
   activityTitle,
@@ -87,6 +90,12 @@ export interface CreateDecisionInput {
    * contract every other id on this input has).
    */
   actionIds?: string[];
+  /**
+   * Required approvers (ADR-0090): workspace members or Positions who must
+   * approve before the decision can be accepted. A decision with approvers
+   * cannot start as ACCEPTED.
+   */
+  approvers?: ApproverRef[];
   /**
    * Who is creating it, from the verified credential (`resolvePrincipal`).
    * An agent, or Zoe or a gateway acting for a person, may propose a
@@ -293,8 +302,25 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
   let projectId = input.projectId ?? null;
   const requestedSource = agentActing ? "AGENT" : input.source;
   let source: DecisionSource = requestedSource ?? "MANUAL";
+  // The resolver's view of the meeting, when there is one: a named approver
+  // must be able to see the decision, and a meeting-linked one is visible
+  // only through its meeting.
+  let meetingSubject: { id: string; userId: string | null; projectId: string | null; workspaceId: string | null } | null =
+    null;
 
   await assertScopeInWorkspace(db, input.workspaceId, input);
+
+  // Acceptance is gated on the approvers (ADR-0090), and nobody has approved
+  // a decision that does not exist yet. Refused for agents too: their draft
+  // could otherwise only ever be confirmed as something other than it says.
+  const status = input.status ?? "PROPOSED";
+  if (input.approvers?.length && status === "ACCEPTED") {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message:
+        "A decision with required approvers starts as proposed. It is accepted when they have all approved",
+    });
+  }
 
   if (input.transcriptionSessionId) {
     const meeting = await db.transcriptionSession.findUnique({
@@ -302,6 +328,8 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
       select: {
         id: true,
         workspaceId: true,
+        // The meeting's owner, for checking a named approver can see it.
+        userId: true,
         projectId: true,
         occurrenceId: true,
         meetingDate: true,
@@ -317,6 +345,12 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
         message: "The meeting belongs to a different workspace",
       });
     }
+    meetingSubject = {
+      id: meeting.id,
+      userId: meeting.userId,
+      projectId: meeting.projectId,
+      workspaceId: meeting.workspaceId,
+    };
     decidedAt ??= meeting.meetingDate ?? null;
     occurrenceId ??= meeting.occurrenceId ?? null;
     projectId ??= meeting.projectId ?? null;
@@ -357,6 +391,17 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
 
   const actionIds = [...new Set(input.actionIds ?? [])];
 
+  const approvers: ApproverToCreate[] = input.approvers?.length
+    ? await prepareApprovers(
+        db,
+        { workspaceId: input.workspaceId, projectId, transcriptionSession: meetingSubject, approvers: [] },
+        input.approvers,
+      )
+    : [];
+  // Approvals open the moment a person logs a proposed decision; an agent's
+  // draft waits for a person to confirm it.
+  const approvalsRequestedAt = !asDraft && status === "PROPOSED" ? new Date() : null;
+
   const evidence = (input.evidence ?? []).map((turn) => ({
     turnIndex: turn.turnIndex,
     speaker: turn.speaker ?? null,
@@ -377,7 +422,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
         title: normaliseDecisionTitle(input.title),
         statement: input.statement.trim(),
         body: input.body?.trim() ? input.body : null,
-        status: input.status ?? "PROPOSED",
+        status,
         reviewState: asDraft ? "DRAFT" : "CONFIRMED",
         source,
         decidedAt,
@@ -413,6 +458,20 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
               })),
             }
           : undefined,
+        // Approvers named in the create form land with the decision too.
+        ...(approvers.length > 0
+          ? {
+              approvers: {
+                create: approvers.map((approver) => ({
+                  userId: approver.userId,
+                  positionId: approver.positionId,
+                  label: approver.label,
+                  requestedAt: approvalsRequestedAt,
+                  addedById: input.createdById,
+                })),
+              },
+            }
+          : {}),
       },
       include: decisionDetailInclude,
     });
@@ -434,6 +493,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
       status: decision.status,
       source: decision.source,
       transcriptionSessionId: decision.transcriptionSessionId,
+      ...(approvers.length > 0 ? { approvers: approvers.map((approver) => approver.label) } : {}),
     },
   });
   await emitDecisionPost(db, {

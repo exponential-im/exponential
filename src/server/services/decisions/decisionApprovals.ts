@@ -18,12 +18,20 @@ import type { Principal } from "~/server/services/access/principal";
 // Imported from the resolver modules rather than the access barrel: the
 // barrel pulls in the Prisma singleton at module load.
 import {
+  canEditDecision,
   canViewDecision,
   getDecisionAccess,
   type DecisionAccessSubject,
 } from "~/server/services/access/resolvers/decisionResolver";
+import type { WorkspaceRole } from "~/server/services/access/types";
+import { recordActivity } from "~/server/services/activity/recordActivity";
+import { formatDecisionLabel } from "~/lib/decision-label";
 import { filterWorkspaceMembers } from "~/server/services/access/resolvers/workspaceResolver";
-import { isAgentActing, recordDecisionStatusChange } from "~/server/services/decisions/decisionLifecycle";
+import {
+  activityTitle,
+  isAgentActing,
+  recordDecisionStatusChange,
+} from "~/server/services/decisions/decisionLifecycle";
 
 /** Who to name: a workspace member, or a Position. */
 export type ApproverRef = { userId: string; positionId?: undefined } | { positionId: string; userId?: undefined };
@@ -64,6 +72,9 @@ export interface ResolvedApprover extends ApproverRow {
   /** Why nobody can answer this row, or null when somebody can. */
   blockedReason: string | null;
 }
+
+const AGENT_CANNOT_REMOVE_APPROVER =
+  "Only a person can remove a required approver from a confirmed decision. An agent can name approvers, never remove them";
 
 const ONLY_A_PERSON_APPROVES =
   "Only a person can approve a decision, signed in as themselves. Agents (including Zoe) cannot";
@@ -336,26 +347,61 @@ export async function loadApprovalView(
   };
 }
 
+/** What the removal rule may look at about the person removing an approver. */
+export interface ApproverRemovalActor {
+  /** They have edit access to the Decision (`canEditDecision`). */
+  canEdit: boolean;
+  /** They are the Decision's accountable owner. */
+  isOwner: boolean;
+  /** Their role in the workspace; null when they are not a member. */
+  workspaceRole: WorkspaceRole | null;
+}
+
+/**
+ * OD-1: who may remove a required approver. PROVISIONAL: James has not
+ * confirmed this default (Decision sign-off PRD, 2026-12-01).
+ *
+ * Today: any person with edit access to the Decision. There is no separate
+ * override, so this is the only way past an approver who is away or has
+ * left, and the gate is as strong as edit access. Every removal is written
+ * to the activity feed and the removed approver is told.
+ *
+ * To tighten it to "the owner or a workspace admin", change the return to:
+ *
+ *   return actor.isOwner || actor.workspaceRole === "owner" || actor.workspaceRole === "admin";
+ *
+ * This is the whole rule for people. Agents are refused before it is asked
+ * (`setApprovers`): an agent may never remove an approver from a confirmed
+ * Decision, whatever this returns.
+ */
+export function canRemoveApprover(actor: ApproverRemovalActor): boolean {
+  return actor.canEdit;
+}
+
 /** What `setApprovers` reads before it decides anything. */
 const approverEditSelect = {
   id: true,
   workspaceId: true,
+  number: true,
+  title: true,
+  statement: true,
   status: true,
   reviewState: true,
+  ownerId: true,
   // The resolver's subject columns, to check a named member can see it.
   projectId: true,
   transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true } },
   approvers: { select: { id: true, userId: true, positionId: true, label: true } },
 } satisfies Prisma.DecisionSelect;
 
-interface ApproverToCreate {
+export interface ApproverToCreate {
   userId: string | null;
   positionId: string | null;
   label: string;
 }
 
 /** What naming an approver needs to know about the Decision. */
-interface ApproverTarget extends Omit<DecisionAccessSubject, "reviewState"> {
+export interface ApproverTarget extends Omit<DecisionAccessSubject, "reviewState"> {
   /** Rows already on the Decision, so naming someone twice is a no-op. */
   approvers: Array<{ userId: string | null; positionId: string | null }>;
 }
@@ -373,7 +419,7 @@ interface ApproverTarget extends Omit<DecisionAccessSubject, "reviewState"> {
  * - A Position must belong to the workspace. Whether it has a holder is not
  *   checked here; an empty Position shows as blocked until someone holds it.
  */
-async function prepareApprovers(
+export async function prepareApprovers(
   db: PrismaClient,
   decision: ApproverTarget,
   refs: ApproverRef[],
@@ -450,10 +496,21 @@ export interface SetApproversInput {
 }
 
 /**
- * Name or remove required approvers. Naming someone who is already an
- * approver is a no-op, so the call is safe to repeat. A new approver on a
- * Decision whose approvals are already open is asked at once: their response
- * window starts now.
+ * Name or remove required approvers.
+ *
+ * - Only while the Decision is OPEN or PROPOSED. Once it is decided, its
+ *   approvers are part of the record.
+ * - A person removes under {@link canRemoveApprover} (OD-1).
+ * - An agent may name an approver at any time, which only tightens the
+ *   Decision, and may remove one only before the Decision is confirmed
+ *   (record integrity, ADR-0071).
+ * - Naming someone who is already an approver is a no-op, so the call is
+ *   safe to repeat. A new approver on a Decision whose approvals are already
+ *   open is asked at once: their response window starts now.
+ * - Removing an approver never accepts the Decision, even when it was the
+ *   last one who had not approved. A person accepts by hand.
+ * - Each add and each removal is written to the activity feed, unless the
+ *   Decision is still a draft (the feed has no per-entity access check).
  */
 export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
   const decision = await db.decision.findFirst({
@@ -464,8 +521,32 @@ export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Decision not found" });
   }
 
+  if (!isUndecided(decision.status)) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "This decision is already decided, so its approvers are part of the record. Re-open it to change them",
+    });
+  }
+
   const removeIds = new Set(input.remove ?? []);
   const toRemove = decision.approvers.filter((row) => removeIds.has(row.id));
+  if (toRemove.length > 0) {
+    if (isAgentActing(input.principal)) {
+      if (decision.reviewState === "CONFIRMED") {
+        throw new TRPCError({ code: "FORBIDDEN", message: AGENT_CANNOT_REMOVE_APPROVER });
+      }
+    } else {
+      const access = await getDecisionAccess(db, input.userId, decision);
+      const allowed = canRemoveApprover({
+        canEdit: canEditDecision(access),
+        isOwner: decision.ownerId === input.userId,
+        workspaceRole: access.workspaceRole,
+      });
+      if (!allowed) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "You cannot remove a required approver from this decision" });
+      }
+    }
+  }
   const toAdd = await prepareApprovers(db, decision, input.add ?? []);
   if (toAdd.length === 0 && toRemove.length === 0) return { added: 0, removed: 0 };
 
@@ -492,6 +573,30 @@ export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
       });
     }
   });
+
+  if (decision.reviewState === "CONFIRMED") {
+    const base = {
+      workspaceId: decision.workspaceId,
+      userId: input.userId,
+      entityType: "decision" as const,
+      entityId: decision.id,
+    };
+    const metadata = { title: activityTitle(decision), label: formatDecisionLabel(decision.number) };
+    if (toAdd.length > 0) {
+      await recordActivity(db, {
+        ...base,
+        action: "approver_added",
+        metadata: { ...metadata, approvers: toAdd.map((approver) => approver.label) },
+      });
+    }
+    if (toRemove.length > 0) {
+      await recordActivity(db, {
+        ...base,
+        action: "approver_removed",
+        metadata: { ...metadata, approvers: toRemove.map((row) => row.label) },
+      });
+    }
+  }
   return { added: toAdd.length, removed: toRemove.length };
 }
 
@@ -632,6 +737,20 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
     return moved.count === 1;
   });
 
+  // Approvals are open only on a confirmed decision, so this never reaches
+  // the feed for a draft.
+  await recordActivity(db, {
+    workspaceId: decision.workspaceId,
+    userId: input.userId,
+    entityType: "decision",
+    entityId: decision.id,
+    action: approving ? "approved" : "declined",
+    metadata: {
+      title: activityTitle(decision),
+      label: formatDecisionLabel(decision.number),
+      approvers: changing.map((row) => row.label),
+    },
+  });
   if (accepted) {
     await recordDecisionStatusChange(db, {
       decision: { ...decision, status: "ACCEPTED" },

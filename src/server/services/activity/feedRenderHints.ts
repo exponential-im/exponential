@@ -409,6 +409,25 @@ const HINTS: Record<string, FeedRenderHint> = {
     template: "{actor} confirmed decision {entityRef}",
     iconKind: "completed",
   },
+  // Required approvers (ADR-0090). Who was named or removed rides in
+  // `metadata.approvers`; a removal is the only way past an approver, so it
+  // gets its own line rather than hiding under "updated".
+  [key("decision", "approver_added")]: {
+    template: "{actor} named a required approver on decision {entityRef}",
+    iconKind: "updated",
+  },
+  [key("decision", "approver_removed")]: {
+    template: "{actor} removed a required approver from decision {entityRef}",
+    iconKind: "deleted",
+  },
+  [key("decision", "approved")]: {
+    template: "{actor} approved decision {entityRef}",
+    iconKind: "completed",
+  },
+  [key("decision", "declined")]: {
+    template: "{actor} declined decision {entityRef}",
+    iconKind: "status_changed",
+  },
 
   // Channel activity summaries (ADR-0023). The feed renders these rows with a
   // bespoke layout (provider icon + channel name as the actor, summary as the

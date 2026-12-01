@@ -28,6 +28,7 @@ export const AGENT_PROCEDURES = [
   "briefing.getMorningBriefing",
   "decision.create",
   "decision.list",
+  "decision.setApprovers",
   "decision.setStatus",
   "decision.update",
   "document.delete",

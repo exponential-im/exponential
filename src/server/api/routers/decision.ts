@@ -684,6 +684,11 @@ export const decisionRouter = createTRPCRouter({
         evidence: z.array(evidenceTurnSchema).max(50).optional(),
         /** "Implemented by" actions picked in the create form. */
         actionIds: z.array(z.string()).max(50).optional(),
+        /**
+         * Required approvers (ADR-0090): members or Positions who must approve
+         * before the decision can be accepted. Not allowed with status ACCEPTED.
+         */
+        approvers: z.array(approverRefSchema).max(20).optional(),
       }),
     )
     .use(requireWorkspaceMembership("edit"))

@@ -36,6 +36,10 @@ const ACTIONS = [
   "superseded",
   "deprecated",
   "confirmed",
+  "approver_added",
+  "approver_removed",
+  "approved",
+  "declined",
   "captured",
   "agenda_circulated",
 ] as const;
