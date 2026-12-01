@@ -23,7 +23,7 @@ import { isAgentActing, recordDecisionStatusChange } from "~/server/services/dec
 /** Who to name: a workspace member, or a Position. */
 export type ApproverRef = { userId: string; positionId?: undefined } | { positionId: string; userId?: undefined };
 
-export type ApprovalResponse = "APPROVE";
+export type ApprovalResponse = "APPROVE" | "DECLINE";
 
 /** The columns every approval rule reads from a `DecisionApprover` row. */
 export const approverRowSelect = {
@@ -398,13 +398,17 @@ export interface RespondToApprovalInput {
   /** Who is acting, from the verified credential. Only a person answers. */
   principal: Principal;
   response: ApprovalResponse;
+  /** Why, in the person's words. Required to decline. */
+  comment?: string | null;
 }
 
 /**
  * Record one person's answer on every approver row that is theirs to answer.
  * Approving seats them as a decider, and when no row is left un-approved the
  * Decision is accepted in the same transaction, with the same activity entry
- * and outbound post the status menu would produce.
+ * and outbound post the status menu would produce. Declining needs a comment,
+ * leaves the Decision proposed and takes the person out of its deciders. An
+ * answer can be changed for as long as the Decision is still proposed.
  */
 export async function respondToApproval(db: PrismaClient, input: RespondToApprovalInput) {
   // The router is `humanOnlyProcedure` too; the service holds the rule so no
@@ -444,9 +448,14 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
     throw new TRPCError({ code: "FORBIDDEN", message: "You are not a required approver of this decision" });
   }
 
-  const state: DecisionApprovalState = "APPROVED";
+  const approving = input.response === "APPROVE";
+  const state: DecisionApprovalState = approving ? "APPROVED" : "DECLINED";
+  const comment = approving ? null : (input.comment?.trim() ?? "");
+  if (!approving && !comment) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Say why you are declining, so the owner knows what to change" });
+  }
   // Answering again with the same answer changes nothing and accepts nothing.
-  const changing = mine.filter((row) => row.state !== state);
+  const changing = mine.filter((row) => row.state !== state || (row.comment ?? null) !== comment);
   if (changing.length === 0) return { decisionId: decision.id, state, accepted: false };
 
   const now = new Date();
@@ -456,7 +465,7 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
       // answered meanwhile is a miss, never a silent overwrite.
       const { count } = await tx.decisionApprover.updateMany({
         where: { id: row.id, state: row.state },
-        data: { state, respondedById: input.userId, respondedAt: now, comment: null },
+        data: { state, respondedById: input.userId, respondedAt: now, comment },
       });
       if (count === 0) {
         throw new TRPCError({
@@ -464,6 +473,12 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
           message: "This approval changed while you were answering. Reload and try again",
         });
       }
+    }
+    if (!approving) {
+      // Someone who declines does not stand behind the decision, whether an
+      // earlier approval seated them or they were named when it was logged.
+      await tx.decisionDecider.deleteMany({ where: { decisionId: decision.id, userId: input.userId } });
+      return false;
     }
     await seatApproverAsDecider(tx, decision.id, input.userId);
     const unapproved = await tx.decisionApprover.count({

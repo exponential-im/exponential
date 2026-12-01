@@ -494,6 +494,117 @@ describe("decision approvals (ADR-0090)", () => {
     });
   });
 
+  describe("declining, and changing an answer", () => {
+    it.each([undefined, null, "", "   "])("declining without a comment (%o) is refused", async (comment) => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver()]);
+
+      await expect(
+        caller(db).decision.respondToApproval({
+          workspaceId: WORKSPACE_ID,
+          decisionId: DECISION_ID,
+          response: "DECLINE",
+          comment,
+        }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST", message: expect.stringMatching(/why you are declining/) as string });
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("declining with a comment records it, keeps the decision proposed and unseats the decider", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver()]);
+
+      const result = await caller(db).decision.respondToApproval({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        response: "DECLINE",
+        comment: "  The classifier has no human review step.  ",
+      });
+
+      expect(result).toEqual({ decisionId: DECISION_ID, state: "DECLINED", accepted: false });
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
+        where: { id: "appr-1", state: "PENDING" },
+        data: {
+          state: "DECLINED",
+          respondedById: USER_ID,
+          respondedAt: expect.any(Date) as Date,
+          comment: "The classifier has no human review step.",
+        },
+      });
+      expect(db.decisionDecider.deleteMany).toHaveBeenCalledWith({ where: { decisionId: DECISION_ID, userId: USER_ID } });
+      expect(db.decisionDecider.create).not.toHaveBeenCalled();
+      // Status is untouched: no write to the decision, no accepted event, no post.
+      expect(db.decision.updateMany).not.toHaveBeenCalled();
+      expect(db.decision.update).not.toHaveBeenCalled();
+      expect(emitOutboundPost).not.toHaveBeenCalled();
+    });
+
+    it("decline then approve: the changed answer accepts the decision", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver({ state: "DECLINED", comment: "Not yet" })]);
+
+      const result = await caller(db).decision.respondToApproval({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        response: "APPROVE",
+      });
+
+      expect(result).toEqual({ decisionId: DECISION_ID, state: "APPROVED", accepted: true });
+      // Moved from the declined state that was read, and the old reason is cleared.
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
+        where: { id: "appr-1", state: "DECLINED" },
+        data: expect.objectContaining({ state: "APPROVED", comment: null }) as unknown,
+      });
+      expect(db.decision.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: "ACCEPTED" }) as unknown }),
+      );
+    });
+
+    it("approve then decline, while the decision is still proposed", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [
+        approver({ state: "APPROVED" }),
+        approver({ id: "appr-2", userId: OTHER_ID, label: "Pat Reviewer" }),
+      ]);
+
+      const result = await caller(db).decision.respondToApproval({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        response: "DECLINE",
+        comment: "I read the appendix. No.",
+      });
+
+      expect(result.state).toBe("DECLINED");
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: "appr-1", state: "APPROVED" } }),
+      );
+    });
+
+    it("an answer cannot be changed once the decision is accepted", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver({ state: "APPROVED" })], { status: "ACCEPTED" });
+
+      await expect(
+        caller(db).decision.respondToApproval({
+          workspaceId: WORKSPACE_ID,
+          decisionId: DECISION_ID,
+          response: "DECLINE",
+          comment: "Second thoughts",
+        }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("get returns the decline comment for the panel", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver({ state: "DECLINED", comment: "Not yet" })]);
+
+      const result = await caller(db).decision.get({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID });
+      expect(result.approvers[0]).toMatchObject({ state: "DECLINED", comment: "Not yet" });
+      expect(result.waitingOn).toEqual(["James"]);
+    });
+  });
+
   describe("the gate: no accept path gets past an approver who has not approved", () => {
     const PAT_PENDING = approver({ userId: OTHER_ID, label: "Pat Reviewer" });
 

@@ -497,18 +497,21 @@ export const decisionRouter = createTRPCRouter({
     }),
 
   /**
-   * Approve a decision you are a required approver of (ADR-0090). Human-only:
-   * approving is deciding, so no agent principal (an agent key, Zoe, a chat
-   * gateway) gets here. View access is enough, so a workspace viewer named
-   * as approver can answer; the service checks the caller is a named
-   * approver. The last approval accepts the decision.
+   * Approve or decline a decision you are a required approver of (ADR-0090).
+   * Human-only: approving is deciding, so no agent principal (an agent key,
+   * Zoe, a chat gateway) gets here. View access is enough, so a workspace
+   * viewer named as approver can answer; the service checks the caller is a
+   * named approver. The last approval accepts the decision. Declining needs
+   * a comment and leaves it proposed.
    */
   respondToApproval: humanOnlyProcedure
     .input(
       z.object({
         workspaceId: z.string(),
         decisionId: z.string(),
-        response: z.enum(["APPROVE"]),
+        response: z.enum(["APPROVE", "DECLINE"]),
+        /** Markdown. Required with DECLINE. */
+        comment: z.string().trim().max(2000).nullable().optional(),
       }),
     )
     .use(requireWorkspaceMembership("view"))
@@ -521,6 +524,7 @@ export const decisionRouter = createTRPCRouter({
         userId: ctx.session.user.id,
         principal: await resolvePrincipal(ctx),
         response: input.response,
+        comment: input.comment,
       });
       // The last approval accepts the decision, which may post to a room.
       if (result.accepted) kickDecisionPosts(ctx.db, result.decisionId);

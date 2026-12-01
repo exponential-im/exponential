@@ -4,6 +4,8 @@ import { useState } from "react";
 import { ActionIcon, Button, Group, Select, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPlus, IconUser, IconX } from "@tabler/icons-react";
+import { MarkdownInput } from "~/app/_components/shared/MarkdownInput";
+import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
 import { Panel, Pill, type PillTone } from "~/app/_components/ui";
 import { api, type RouterOutputs } from "~/trpc/react";
 
@@ -48,6 +50,9 @@ export function DecisionApprovalsPanel({
 }) {
   const utils = api.useUtils();
   const [adding, setAdding] = useState(false);
+  // The decline form: closed, or open with the reason being written.
+  const [declining, setDeclining] = useState(false);
+  const [declineComment, setDeclineComment] = useState("");
   const { approvers, canEditApprovers } = decision;
 
   const refresh = async () => {
@@ -69,7 +74,11 @@ export function DecisionApprovalsPanel({
     onError: onError("Couldn't change the approvers"),
   });
   const respond = api.decision.respondToApproval.useMutation({
-    onSuccess: refresh,
+    onSuccess: async () => {
+      setDeclining(false);
+      setDeclineComment("");
+      await refresh();
+    },
     onError: onError("Couldn't record your answer"),
   });
 
@@ -125,6 +134,7 @@ export function DecisionApprovalsPanel({
 
   const mine = approvers.filter((approver) => approver.isMine);
   const iHaveApproved = mine.length > 0 && mine.every((approver) => approver.state === "APPROVED");
+  const iHaveDeclined = mine.some((approver) => approver.state === "DECLINED");
   const outstanding = [...decision.waitingOn, ...decision.blocked];
 
   return (
@@ -144,53 +154,103 @@ export function DecisionApprovalsPanel({
         {approvers.map((approver) => {
           const pill = statePill(approver);
           return (
-            <Group key={approver.id} gap="xs" wrap="nowrap" align="center" data-testid="decision-approver">
-              <IconUser size={14} className="shrink-0 text-text-muted" />
-              <Text size="sm" className="min-w-0 truncate">
-                {approver.label}
-              </Text>
-              <Pill tone={pill.tone} size="xs">
-                {pill.label}
-              </Pill>
-              <Text size="xs" className="min-w-0 flex-1 truncate text-text-muted">
-                {approver.blockedReason && approver.state !== "APPROVED"
-                  ? approver.blockedReason
-                  : approver.respondedAt
-                    ? `${approver.respondedByName && approver.respondedByName !== approver.label ? `${approver.respondedByName} · ` : ""}${formatDate(approver.respondedAt)}`
-                    : ""}
-              </Text>
-              {canEditApprovers ? (
-                <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  size="sm"
-                  aria-label={`Remove ${approver.label} as approver`}
-                  disabled={setApprovers.isPending}
-                  onClick={() =>
-                    setApprovers.mutate({ workspaceId, decisionId: decision.id, remove: [approver.id] })
-                  }
-                >
-                  <IconX size={13} />
-                </ActionIcon>
+            <div key={approver.id} data-testid="decision-approver">
+              <Group gap="xs" wrap="nowrap" align="center">
+                <IconUser size={14} className="shrink-0 text-text-muted" />
+                <Text size="sm" className="min-w-0 truncate">
+                  {approver.label}
+                </Text>
+                <Pill tone={pill.tone} size="xs">
+                  {pill.label}
+                </Pill>
+                <Text size="xs" className="min-w-0 flex-1 truncate text-text-muted">
+                  {approver.blockedReason && approver.state !== "APPROVED"
+                    ? approver.blockedReason
+                    : approver.respondedAt
+                      ? `${approver.respondedByName && approver.respondedByName !== approver.label ? `${approver.respondedByName} · ` : ""}${formatDate(approver.respondedAt)}`
+                      : ""}
+                </Text>
+                {canEditApprovers ? (
+                  <ActionIcon
+                    variant="subtle"
+                    color="gray"
+                    size="sm"
+                    aria-label={`Remove ${approver.label} as approver`}
+                    disabled={setApprovers.isPending}
+                    onClick={() =>
+                      setApprovers.mutate({ workspaceId, decisionId: decision.id, remove: [approver.id] })
+                    }
+                  >
+                    <IconX size={13} />
+                  </ActionIcon>
+                ) : null}
+              </Group>
+              {approver.state === "DECLINED" && approver.comment ? (
+                <div className="ml-6 mt-1">
+                  <MarkdownRenderer content={approver.comment} variant="compact" />
+                </div>
               ) : null}
-            </Group>
+            </div>
           );
         })}
       </Stack>
 
-      {decision.canRespond && !iHaveApproved ? (
+      {decision.canRespond && !declining ? (
         <Group gap="xs" mt="sm">
           <Text size="sm" className="text-text-secondary">
-            Your approval is needed.
+            {iHaveApproved ? "You approved this." : iHaveDeclined ? "You declined this." : "Your approval is needed."}
           </Text>
-          <Button
-            size="xs"
-            loading={respond.isPending}
-            onClick={() => respond.mutate({ workspaceId, decisionId: decision.id, response: "APPROVE" })}
-          >
-            Approve
+          {!iHaveApproved ? (
+            <Button
+              size="xs"
+              loading={respond.isPending && respond.variables?.response === "APPROVE"}
+              disabled={respond.isPending}
+              onClick={() => respond.mutate({ workspaceId, decisionId: decision.id, response: "APPROVE" })}
+            >
+              Approve
+            </Button>
+          ) : null}
+          <Button size="xs" variant="default" disabled={respond.isPending} onClick={() => setDeclining(true)}>
+            {iHaveApproved ? "Decline instead" : iHaveDeclined ? "Change my reason" : "Decline"}
           </Button>
         </Group>
+      ) : null}
+
+      {decision.canRespond && declining ? (
+        <Stack gap="xs" mt="sm">
+          <Text size="sm" fw={500}>
+            Why are you declining?
+          </Text>
+          <MarkdownInput
+            value={declineComment}
+            onChange={(value) => setDeclineComment(value)}
+            placeholder="What would need to change for you to approve"
+            minRows={2}
+            maxRows={8}
+            disabled={respond.isPending}
+          />
+          <Group gap="xs">
+            <Button
+              size="xs"
+              color="red"
+              loading={respond.isPending}
+              disabled={declineComment.trim().length === 0}
+              onClick={() =>
+                respond.mutate({
+                  workspaceId,
+                  decisionId: decision.id,
+                  response: "DECLINE",
+                  comment: declineComment.trim(),
+                })
+              }
+            >
+              Decline
+            </Button>
+            <Button size="xs" variant="subtle" color="gray" disabled={respond.isPending} onClick={() => setDeclining(false)}>
+              Cancel
+            </Button>
+          </Group>
+        </Stack>
       ) : null}
 
       {!decision.approvalsLive && decision.status === "OPEN" ? (
