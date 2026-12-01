@@ -64,6 +64,7 @@ beforeEach(() => {
   mockDb.user.findUnique.mockResolvedValue(null);
   mockDb.workspaceInvitation.findFirst.mockResolvedValue(null);
   mockDb.teamInvitation.findFirst.mockResolvedValue(null);
+  mockDb.projectInvitation.findFirst.mockResolvedValue(null);
 });
 
 describe("sign-up mode in the signIn callback", () => {
@@ -105,6 +106,12 @@ describe("sign-up mode in the signIn callback", () => {
   it("invite-only admits an address with a pending team invitation", async () => {
     mockDb.instanceSettings.findUnique.mockResolvedValue(settingsRow("invite-only"));
     mockDb.teamInvitation.findFirst.mockResolvedValue({ id: "tinv" } as never);
+    expect(await signIn({ provider: "google" })).toBe(true);
+  });
+
+  it("invite-only admits an address with a pending project invitation (a guest)", async () => {
+    mockDb.instanceSettings.findUnique.mockResolvedValue(settingsRow("invite-only"));
+    mockDb.projectInvitation.findFirst.mockResolvedValue({ id: "pinv" } as never);
     expect(await signIn({ provider: "google" })).toBe(true);
   });
 

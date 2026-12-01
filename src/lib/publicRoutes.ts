@@ -55,6 +55,7 @@ export const PUBLIC_PREFIXES = [
   '/auth/verify-request', // sign-in code redemption happens logged-out
   '/invite/', // token pages render their own signed-out state
   '/team-invite/',
+  '/project-invite/',
   // Marketing pages from the (home) route group.
   '/blog',
   '/learn',

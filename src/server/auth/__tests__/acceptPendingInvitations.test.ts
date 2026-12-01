@@ -34,6 +34,7 @@ const invitation = {
 beforeEach(() => {
   mockReset(db);
   db.teamInvitation.findMany.mockResolvedValue([] as never);
+  db.projectInvitation.findMany.mockResolvedValue([] as never);
   db.$transaction.mockResolvedValue([] as never);
 });
 
@@ -92,8 +93,38 @@ describe("matching invitations to the address", () => {
 
     // Auth.js lowercases the sign-in address; an invitation keeps the case
     // the inviter typed ("Invitee@Example.com").
-    for (const call of [db.workspaceInvitation.findMany.mock.calls[0]![0], db.teamInvitation.findMany.mock.calls[0]![0]]) {
+    for (const call of [
+      db.workspaceInvitation.findMany.mock.calls[0]![0],
+      db.teamInvitation.findMany.mock.calls[0]![0],
+      db.projectInvitation.findMany.mock.calls[0]![0],
+    ]) {
       expect(call?.where?.email).toEqual({ equals: EMAIL, mode: "insensitive" });
     }
+  });
+});
+
+describe("project invitations (guests)", () => {
+  it("makes the user a member of the invited project with the invited role", async () => {
+    db.workspaceInvitation.findMany.mockResolvedValue([] as never);
+    db.projectInvitation.findMany.mockResolvedValue([
+      { id: "pinv-1", projectId: "proj-1", email: EMAIL, role: "viewer" },
+    ] as never);
+    db.user.findUnique.mockResolvedValue({ name: "Invitee" } as never);
+
+    const result = await acceptPendingInvitationsForUser(db, USER, EMAIL);
+
+    // A guest gets no workspace, so nothing to make the default.
+    expect(result).toBeNull();
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(db.projectInvitation.update).toHaveBeenCalledWith({
+      where: { id: "pinv-1" },
+      data: expect.objectContaining({ status: "accepted" }),
+    });
+    expect(db.projectMember.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ projectId: "proj-1", userId: USER, role: "viewer", name: "Invitee" }),
+        update: {},
+      }),
+    );
   });
 });

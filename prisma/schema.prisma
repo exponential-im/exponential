@@ -286,6 +286,7 @@ model User {
   workflowPipelineRuns   WorkflowPipelineRun[]   @relation("WorkflowPipelineRunTriggeredBy")
   contentDrafts          ContentDraft[]          @relation("ContentDraftCreatedBy")
   teamInvitationsCreated TeamInvitation[]        @relation("TeamInvitationCreator")
+  projectInvitationsCreated ProjectInvitation[]  @relation("ProjectInvitationCreator")
   // PM Agent config
   pmAgentConfig          PMAgentConfig?
   // Deal Pipeline relations
@@ -1532,6 +1533,7 @@ model Project {
   workspace             Workspace?                 @relation(fields: [workspaceId], references: [id])
   product               Product?                   @relation(fields: [productId], references: [id], onDelete: SetNull)
   projectMembers        ProjectMember[]
+  projectInvitations    ProjectInvitation[]
   slackConfig           SlackChannelConfig?
   channelLinks          ChannelLink[]
   transcriptionSessions TranscriptionSession[]
@@ -1857,6 +1859,30 @@ model TeamInvitation {
   @@index([token])
   @@index([email])
   @@index([teamId])
+  @@index([status])
+}
+
+/// An email invitation to one project, for someone outside its workspace (a
+/// guest). Accepting it creates a ProjectMember; that membership is what gives
+/// the guest the synthesized "guest" workspace role.
+model ProjectInvitation {
+  id          String    @id @default(cuid())
+  projectId   String
+  email       String
+  role        String    @default("editor") // "editor" | "viewer"
+  token       String    @unique
+  status      String    @default("pending") // "pending" | "accepted" | "cancelled"
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+  acceptedAt  DateTime?
+  createdById String
+
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy User    @relation("ProjectInvitationCreator", fields: [createdById], references: [id])
+
+  @@unique([projectId, email])
+  @@index([email])
+  @@index([projectId])
   @@index([status])
 }
 
