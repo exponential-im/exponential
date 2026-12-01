@@ -36,6 +36,7 @@ import {
   IconPlus,
   IconSearch,
   IconTarget,
+  IconThumbUp,
   IconTrash,
   IconWorld,
   IconWorldOff,
@@ -431,6 +432,19 @@ export default function InsightsPage() {
               leftSection={<IconWorld size={10} />}
             >
               public
+            </Badge>
+          </Tooltip>
+        )}
+        {insight.totalVotes > 0 && (
+          <Tooltip label="Votes on the feedback board, including duplicates" position="top">
+            <Badge
+              size="xs"
+              variant="light"
+              color="gray"
+              className="shrink-0"
+              leftSection={<IconThumbUp size={10} />}
+            >
+              {insight.totalVotes}
             </Badge>
           </Tooltip>
         )}

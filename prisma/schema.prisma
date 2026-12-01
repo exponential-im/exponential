@@ -5896,6 +5896,10 @@ model Insight {
   // may be published - internal evidence (PROBLEM, COMPETITIVE, ...) never
   // reaches the public board. The board read path must filter on this.
   publishedAt   DateTime?
+  // Vote count reported by whatever filed this insight through a form with
+  // `exposeStatus` (an in-app feedback board): an absolute total, written only
+  // through POST /api/forms/[slug]/insights/update with the insight's ref.
+  votes         Int           @default(0)
   // Linear-style duplicate marking: a non-destructive "this describes the same
   // thing as" pointer. The duplicate keeps ALL its content (insights are
   // evidence - two reports are two data points); it just drops out of default

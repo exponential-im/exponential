@@ -163,14 +163,6 @@ export async function POST(
     },
   );
 
-  await db.formSubmission.update({
-    where: { id: submission.id },
-    data: {
-      result: outcomes as unknown as Prisma.InputJsonValue,
-      createdContactId,
-    },
-  });
-
   // Only for a form whose create_insight destination opted in (`exposeStatus`):
   // the capability the submitter later trades for that insight's triage state.
   const insightRef = insightStatusRefFromOutcomes(
@@ -178,6 +170,17 @@ export async function POST(
     form.destinations,
     outcomes,
   );
+
+  await db.formSubmission.update({
+    where: { id: submission.id },
+    data: {
+      result: outcomes as unknown as Prisma.InputJsonValue,
+      createdContactId,
+      // The insight now holds the text; keep no second copy, so withdrawing the
+      // insight through its ref really removes it.
+      ...(insightRef ? { data: {} } : {}),
+    },
+  });
 
   return NextResponse.json({
     ok: true,
