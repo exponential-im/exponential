@@ -448,6 +448,35 @@ export const decisionRouter = createTRPCRouter({
     }),
 
   /**
+   * A decision's history, oldest first: who logged, edited, confirmed,
+   * accepted, approved or declined it, and when. Reads the activity rows the
+   * decision services record (WorkspaceActivityEvent), scoped by the same
+   * view check as `get`.
+   */
+  listEvents: protectedProcedure
+    .input(z.object({ workspaceId: z.string(), decisionId: z.string() }))
+    .use(requireWorkspaceMembership("view"))
+    .query(async ({ ctx, input }) => {
+      const subject = await loadDecisionSubject(ctx.db, input.workspaceId, input.decisionId);
+      await ensureDecisionAccess(ctx.db, ctx.session.user.id, subject, "view");
+      const rows = await ctx.db.workspaceActivityEvent.findMany({
+        where: { workspaceId: input.workspaceId, entityType: "decision", entityId: subject.id },
+        // The newest 200, so a long-lived decision never hides its latest
+        // changes behind the cap; reversed below to read oldest first.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: 200,
+        select: {
+          id: true,
+          action: true,
+          createdAt: true,
+          metadata: true,
+          user: { select: { id: true, name: true, image: true, isAgent: true } },
+        },
+      });
+      return rows.reverse().map(({ user, ...row }) => ({ ...row, actor: user }));
+    }),
+
+  /**
    * The ADR file this decision would become (ADR-0060, V3): the rendered
    * markdown and the path it belongs at, for a person to put in the
    * repository. Read-only in both directions — it writes nothing here and
