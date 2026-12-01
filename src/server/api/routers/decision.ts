@@ -461,7 +461,9 @@ export const decisionRouter = createTRPCRouter({
       await ensureDecisionAccess(ctx.db, ctx.session.user.id, subject, "view");
       const rows = await ctx.db.workspaceActivityEvent.findMany({
         where: { workspaceId: input.workspaceId, entityType: "decision", entityId: subject.id },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        // The newest 200, so a long-lived decision never hides its latest
+        // changes behind the cap; reversed below to read oldest first.
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: 200,
         select: {
           id: true,
@@ -471,7 +473,7 @@ export const decisionRouter = createTRPCRouter({
           user: { select: { id: true, name: true, image: true, isAgent: true } },
         },
       });
-      return rows.map(({ user, ...row }) => ({ ...row, actor: user }));
+      return rows.reverse().map(({ user, ...row }) => ({ ...row, actor: user }));
     }),
 
   /**
