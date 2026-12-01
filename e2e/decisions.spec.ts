@@ -354,11 +354,13 @@ test("Required approver: the named member approves from their Inbox and the deci
     const theirApprovals = colleaguePage.getByTestId("decision-approvals");
     await expect(theirApprovals).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
     await expect(theirApprovals).toContainText("Your approval is needed");
+    await attachScreenshot(colleaguePage, "inbox-peek-approve");
     await theirApprovals.getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(theirApprovals.getByTestId("decision-approver")).toContainText("Approved");
-    await attachScreenshot(colleaguePage, "decision-approved-by-colleague");
-    // Their part is done: it leaves their Waiting on me list.
+    // Their part is done: it leaves their Waiting on me list, and the peek,
+    // which belongs to the row, closes with it.
     await expect(inboxRow).toHaveCount(0);
+    await expect(colleaguePage.getByText(/Nothing is waiting on you/)).toBeVisible();
+    await attachScreenshot(colleaguePage, "inbox-after-approving");
   } finally {
     await colleagueContext.close();
   }
@@ -367,7 +369,8 @@ test("Required approver: the named member approves from their Inbox and the deci
   // decider, and nothing is waiting any more.
   await page.reload();
   await expect(page.getByRole("heading", { name: statement })).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
-  await expect(page.getByText("Accepted", { exact: true }).first()).toBeVisible();
+  // The status badge's text is lower case in the DOM and upper-cased by CSS.
+  await expect(page.getByText(/^accepted$/i).first()).toBeVisible();
   await expect(page.getByText(/^Deciders: /)).toContainText(fixture.colleagueName);
   await expect(page.getByTestId("decision-approvals")).not.toContainText("Waiting on");
   await attachScreenshot(page, "decision-accepted-after-approval");
@@ -375,6 +378,6 @@ test("Required approver: the named member approves from their Inbox and the deci
   await page.goto(fixture.decisionsUrl);
   const acceptedRow = page.locator('a.dec-row[data-kind="decision"]').filter({ hasText: statement });
   await expect(acceptedRow).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
-  await expect(acceptedRow).toContainText("Accepted");
+  await expect(acceptedRow).toContainText(/accepted/i);
   await expect(acceptedRow.getByTestId("dec-waiting-on")).toHaveCount(0);
 });
