@@ -219,6 +219,7 @@ export default function ProjectInviteAcceptPage() {
           <Button
             onClick={() => acceptMutation.mutate({ token })}
             loading={acceptMutation.isPending}
+            disabled={declineMutation.isPending}
             leftSection={<IconCheck size={16} />}
           >
             Accept invitation

@@ -374,8 +374,9 @@ export const projectInvitationRouter = createTRPCRouter({
           message: "Only a pending invitation can be declined",
         });
       }
-      await ctx.db.projectInvitation.update({
-        where: { id: invitation.id },
+      // Conditional, so an accept that landed first is never overwritten.
+      await ctx.db.projectInvitation.updateMany({
+        where: { id: invitation.id, status: "pending" },
         data: { status: "declined" },
       });
       return { success: true };

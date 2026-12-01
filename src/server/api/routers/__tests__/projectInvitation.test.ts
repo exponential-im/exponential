@@ -338,8 +338,8 @@ describe("projectInvitation.decline", () => {
     db.projectInvitation.findUnique.mockResolvedValue(row as never);
     const caller = createMockCaller({ userId: "user-g", email: GUEST_EMAIL, db: db as unknown as PrismaClient });
     await caller.projectInvitation.decline({ token: "tok" });
-    expect(db.projectInvitation.update).toHaveBeenCalledWith({
-      where: { id: "inv-1" },
+    expect(db.projectInvitation.updateMany).toHaveBeenCalledWith({
+      where: { id: "inv-1", status: "pending" },
       data: { status: "declined" },
     });
   });
@@ -348,7 +348,7 @@ describe("projectInvitation.decline", () => {
     db.projectInvitation.findUnique.mockResolvedValue(row as never);
     const caller = createMockCaller({ userId: "user-x", email: "someone@else.com", db: db as unknown as PrismaClient });
     await expect(caller.projectInvitation.decline({ token: "tok" })).rejects.toMatchObject({ code: "FORBIDDEN" });
-    expect(db.projectInvitation.update).not.toHaveBeenCalled();
+    expect(db.projectInvitation.updateMany).not.toHaveBeenCalled();
   });
 
   it("a declined invitation can no longer be accepted", async () => {
