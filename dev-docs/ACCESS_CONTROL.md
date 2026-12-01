@@ -182,8 +182,8 @@ email through `projectInvitation.invite` (Members tab → "Invite by email"):
 an address with an account is added at once; any other gets a
 `ProjectInvitation` (role `editor` or `viewer`, never `admin`) and an email to
 `/project-invite/<token>`. Accepting requires the signed-in email to equal the
-invited one, ignoring case; sign-up and sign-in auto-accept matching
-invitations (`acceptPendingInvitationsForUser`), and invite-only installs admit
+invited one, ignoring case; the invitee can also decline it. Sign-up and
+sign-in auto-accept matching pending invitations (`acceptPendingInvitationsForUser`), and invite-only installs admit
 the address (`hasPendingInvitation`).
 
 A project refusal is worded by `projectAccessDeniedError`: it names the account

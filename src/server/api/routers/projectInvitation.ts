@@ -348,6 +348,39 @@ export const projectInvitationRouter = createTRPCRouter({
       };
     }),
 
+  /**
+   * Decline as the invited address. Without this the invitation would stay
+   * pending, and the next sign-in would auto-accept it anyway.
+   */
+  decline: humanOnlyProcedure
+    .input(z.object({ token: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const invitation = await ctx.db.projectInvitation.findUnique({
+        where: { token: input.token },
+        select: { id: true, email: true, status: true },
+      });
+      if (!invitation || invitation.status === "cancelled") {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Invalid invitation link" });
+      }
+      if (!invitationEmailMatches(invitation.email, ctx.session.user.email)) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "This invitation was sent to a different email address",
+        });
+      }
+      if (invitation.status !== "pending") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Only a pending invitation can be declined",
+        });
+      }
+      await ctx.db.projectInvitation.update({
+        where: { id: invitation.id },
+        data: { status: "declined" },
+      });
+      return { success: true };
+    }),
+
   /** Accept as the invited address. The signed-in email must match it. */
   accept: humanOnlyProcedure
     .input(z.object({ token: z.string() }))
@@ -369,6 +402,12 @@ export const projectInvitationRouter = createTRPCRouter({
       if (invitation.status === "accepted") {
         // Already accepted (often by the sign-up auto-accept): just go there.
         return { projectPath: path };
+      }
+      if (invitation.status !== "pending") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This invitation was declined. Ask for a new one.",
+        });
       }
       if (invitation.expiresAt < new Date()) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "This invitation has expired" });

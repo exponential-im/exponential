@@ -557,7 +557,9 @@ function PendingInvitations({ projectId }: { projectId: string }) {
                   {invitation.email}
                 </Text>
                 <Text size="xs" className="text-text-muted">
-                  {invitation.isExpired ? "Expired — resend for a new link" : "Invited"} as {invitation.role}
+                  {invitation.isExpired
+                    ? "Expired — resend for a new link"
+                    : `Invited as ${invitation.role}`}
                 </Text>
               </Stack>
             </Group>

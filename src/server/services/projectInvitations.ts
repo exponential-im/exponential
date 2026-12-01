@@ -10,6 +10,14 @@ import type { PrismaClient } from "@prisma/client";
  * when the invited address signs up or signs in some other way).
  */
 
+/**
+ * `ProjectInvitation.status`: `pending` until the invitee accepts or declines
+ * it, or someone cancels it. Only `pending` rows are listed, auto-accepted at
+ * sign-in, or count for invite-only sign-up; inviting the address again resets
+ * a declined or cancelled row to `pending`.
+ */
+export type ProjectInvitationStatus = "pending" | "accepted" | "declined" | "cancelled";
+
 /** Roles a guest can be invited with. `admin` stays for workspace people. */
 export const PROJECT_INVITATION_ROLES = ["editor", "viewer"] as const;
 export type ProjectInvitationRole = (typeof PROJECT_INVITATION_ROLES)[number];

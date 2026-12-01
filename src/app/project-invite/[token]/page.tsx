@@ -17,6 +17,7 @@ import {
   IconCheck,
   IconClock,
   IconMail,
+  IconX,
 } from "@tabler/icons-react";
 import { useParams, useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
@@ -50,6 +51,10 @@ export default function ProjectInviteAcceptPage() {
     onSuccess: (data) => {
       window.location.href = data.projectPath ?? "/";
     },
+  });
+  const utils = api.useUtils();
+  const declineMutation = api.projectInvitation.decline.useMutation({
+    onSuccess: () => void utils.projectInvitation.getByToken.invalidate({ token }),
   });
 
   // Already in (auto-accepted at sign-up, or accepted earlier): go straight there.
@@ -149,6 +154,17 @@ export default function ProjectInviteAcceptPage() {
     );
   }
 
+  if (invitation.status === "declined") {
+    return (
+      <Notice
+        icon={<IconX size={48} className="text-text-muted" />}
+        title="Invitation declined"
+        body="You declined this invitation. Ask the person who invited you if you change your mind."
+        action={<Button variant="light" onClick={() => router.push("/")}>Go to Home</Button>}
+      />
+    );
+  }
+
   if (invitation.status !== "pending") {
     // Accepted, but the viewer is no longer a member (removed since).
     return (
@@ -184,14 +200,20 @@ export default function ProjectInviteAcceptPage() {
           You&apos;ll see this project only, not the rest of the workspace.
         </Text>
 
-        {acceptMutation.error && (
+        {(acceptMutation.error ?? declineMutation.error) && (
           <Alert color="red" icon={<IconAlertCircle size={16} />}>
-            {acceptMutation.error.message}
+            {(acceptMutation.error ?? declineMutation.error)?.message}
           </Alert>
         )}
 
         <Group justify="center" gap="md">
-          <Button variant="subtle" onClick={() => router.push("/")} className="text-text-secondary">
+          <Button
+            variant="subtle"
+            onClick={() => declineMutation.mutate({ token })}
+            loading={declineMutation.isPending}
+            disabled={acceptMutation.isPending}
+            className="text-text-secondary"
+          >
             Decline
           </Button>
           <Button

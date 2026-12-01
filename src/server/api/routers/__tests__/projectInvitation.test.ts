@@ -331,6 +331,41 @@ describe("projectInvitation.accept", () => {
   });
 });
 
+describe("projectInvitation.decline", () => {
+  const row = { id: "inv-1", email: GUEST_EMAIL, status: "pending" };
+
+  it("marks the invitation declined, so a later sign-in does not auto-accept it", async () => {
+    db.projectInvitation.findUnique.mockResolvedValue(row as never);
+    const caller = createMockCaller({ userId: "user-g", email: GUEST_EMAIL, db: db as unknown as PrismaClient });
+    await caller.projectInvitation.decline({ token: "tok" });
+    expect(db.projectInvitation.update).toHaveBeenCalledWith({
+      where: { id: "inv-1" },
+      data: { status: "declined" },
+    });
+  });
+
+  it("refuses an account whose email is not the invited one", async () => {
+    db.projectInvitation.findUnique.mockResolvedValue(row as never);
+    const caller = createMockCaller({ userId: "user-x", email: "someone@else.com", db: db as unknown as PrismaClient });
+    await expect(caller.projectInvitation.decline({ token: "tok" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(db.projectInvitation.update).not.toHaveBeenCalled();
+  });
+
+  it("a declined invitation can no longer be accepted", async () => {
+    db.projectInvitation.findUnique.mockResolvedValue({
+      ...row,
+      projectId: PROJECT.id,
+      role: "editor",
+      status: "declined",
+      expiresAt: new Date(Date.now() + 60_000),
+      project: PROJECT,
+    } as never);
+    const caller = createMockCaller({ userId: "user-g", email: GUEST_EMAIL, db: db as unknown as PrismaClient });
+    await expect(caller.projectInvitation.accept({ token: "tok" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+});
+
 describe("trimWorkspaceForGuest", () => {
   it("drops the member roster and the owner's email", () => {
     const trimmed = trimWorkspaceForGuest({
