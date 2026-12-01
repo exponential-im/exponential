@@ -96,7 +96,12 @@ function PageEditorContent({
   // Bumped after a restore so the editor remounts on the restored content
   // instead of keeping the doc it loaded (the engine owns its doc after mount).
   const [editorEpoch, setEditorEpoch] = useState(0);
-  const widthClass = fullWidth ? 'w-full' : 'mx-auto w-full max-w-3xl';
+  // Full width keeps Notion's side gutter: it grows with the window (24px on a
+  // phone, 96px on a desktop) so text never runs into the edge. The centred
+  // column has its own margins, so it only needs the small inset.
+  const widthClass = fullWidth
+    ? 'w-full px-6 sm:px-12 lg:px-24'
+    : 'mx-auto w-full max-w-3xl px-6';
   const utils = api.useUtils();
   const editorHandleRef = useRef<RichDocEditorHandle | null>(null);
   // State (not only the ref) so the outline re-renders once the editor exists.
@@ -142,7 +147,7 @@ function PageEditorContent({
 
   if (isLoading) {
     return (
-      <div className={`${widthClass} px-6 pb-24 pt-20`}>
+      <div className={`${widthClass} pb-24 pt-20`}>
         <Skeleton height={48} width={360} mb="xl" />
         <Skeleton height={400} />
       </div>
@@ -151,7 +156,7 @@ function PageEditorContent({
 
   if (error || !page) {
     return (
-      <div className={`${widthClass} px-6 pb-24 pt-20`}>
+      <div className={`${widthClass} pb-24 pt-20`}>
         <Text className="text-text-secondary">
           {error?.data?.code === 'FORBIDDEN'
             ? "You don't have access to this page."
@@ -254,7 +259,7 @@ function PageEditorContent({
           cover/icon band empty), the title and body on one left edge.
           `data-print="column"` lets the print stylesheet widen exactly this
           element without guessing at Tailwind classes. */}
-      <div className={`${widthClass} px-6 pb-24 pt-20`} data-print="column">
+      <div className={`${widthClass} pb-24 pt-20`} data-print="column">
         {page.ceremonyOccurrence ? (
           <Link
             href={`/w/${workspaceSlug}/ceremonies/${page.ceremonyOccurrence.ceremonyId}/${page.ceremonyOccurrence.id}`}
