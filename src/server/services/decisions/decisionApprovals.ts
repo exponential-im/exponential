@@ -17,6 +17,11 @@ import { TRPCError } from "@trpc/server";
 import type { Principal } from "~/server/services/access/principal";
 // Imported from the resolver modules rather than the access barrel: the
 // barrel pulls in the Prisma singleton at module load.
+import {
+  canViewDecision,
+  getDecisionAccess,
+  type DecisionAccessSubject,
+} from "~/server/services/access/resolvers/decisionResolver";
 import { filterWorkspaceMembers } from "~/server/services/access/resolvers/workspaceResolver";
 import { isAgentActing, recordDecisionStatusChange } from "~/server/services/decisions/decisionLifecycle";
 
@@ -37,6 +42,16 @@ export const approverRowSelect = {
   comment: true,
   requestedAt: true,
   respondedBy: { select: { id: true, name: true } },
+  // A Position is resolved to its holders when the row is read, never when
+  // it is named: a new holder inherits the approval and the old one loses it.
+  position: {
+    select: {
+      id: true,
+      holders: {
+        select: { workspaceUser: { select: { userId: true, user: { select: { isAgent: true } } } } },
+      },
+    },
+  },
 } satisfies Prisma.DecisionApproverSelect;
 
 export type ApproverRow = Prisma.DecisionApproverGetPayload<{ select: typeof approverRowSelect }>;
@@ -68,9 +83,14 @@ function isUndecided(status: DecisionStatus): boolean {
 }
 
 /**
- * Work out who may answer each row. A named member answers their own row
- * while they are still a member of the workspace; a row whose user was
- * deleted (both ids null) or has left is blocked.
+ * Work out who may answer each row.
+ *
+ * - A named member answers their own row while they are still a member of
+ *   the workspace.
+ * - A Position's row is answered by any holder who is a person. Assistants
+ *   and External agents hold Positions too, and never count.
+ * - A row nobody can answer is blocked: the member left, the Position has no
+ *   person as holder, or the user or Position was deleted (both ids null).
  */
 export async function resolveApprovers(
   db: PrismaClient | Prisma.TransactionClient,
@@ -87,6 +107,17 @@ export async function resolveApprovers(
         kind: "user" as const,
         eligibleUserIds: isMember ? [row.userId] : [],
         blockedReason: isMember ? null : `${row.label} is no longer a member of this workspace`,
+      };
+    }
+    if (row.positionId && row.position) {
+      const people = row.position.holders
+        .filter((holder) => !holder.workspaceUser.user.isAgent)
+        .map((holder) => holder.workspaceUser.userId);
+      return {
+        ...row,
+        kind: "position" as const,
+        eligibleUserIds: people,
+        blockedReason: people.length > 0 ? null : `${row.label} has no person as holder`,
       };
     }
     return {
@@ -247,10 +278,11 @@ const approverEditSelect = {
   workspaceId: true,
   status: true,
   reviewState: true,
+  // The resolver's subject columns, to check a named member can see it.
+  projectId: true,
+  transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true } },
   approvers: { select: { id: true, userId: true, positionId: true, label: true } },
 } satisfies Prisma.DecisionSelect;
-
-type ApproverEditSubject = Prisma.DecisionGetPayload<{ select: typeof approverEditSelect }>;
 
 interface ApproverToCreate {
   userId: string | null;
@@ -258,44 +290,87 @@ interface ApproverToCreate {
   label: string;
 }
 
+/** What naming an approver needs to know about the Decision. */
+interface ApproverTarget extends Omit<DecisionAccessSubject, "reviewState"> {
+  /** Rows already on the Decision, so naming someone twice is a no-op. */
+  approvers: Array<{ userId: string | null; positionId: string | null }>;
+}
+
 /**
- * Check the people to be named and snapshot their labels. A named approver
- * must be a member of the workspace and a person: an agent account cannot
- * approve, so naming one would block the Decision for good.
+ * Check who is to be named and snapshot their labels.
+ *
+ * - A member must belong to the workspace and be a person: an agent account
+ *   cannot approve, so naming one would block the Decision for good.
+ * - A member must be able to see the Decision. A meeting-linked Decision is
+ *   visible only through its meeting (ADR-0060) and a restricted project
+ *   narrows who can read its Decisions, so a workspace member is not always
+ *   someone who can open it. Checked as a confirmed Decision, which is how
+ *   the approver will meet it: a draft is visible only to its editors.
+ * - A Position must belong to the workspace. Whether it has a holder is not
+ *   checked here; an empty Position shows as blocked until someone holds it.
  */
 async function prepareApprovers(
   db: PrismaClient,
-  decision: ApproverEditSubject,
+  decision: ApproverTarget,
   refs: ApproverRef[],
 ): Promise<ApproverToCreate[]> {
-  const already = new Set(decision.approvers.map((row) => row.userId).filter((id): id is string => id !== null));
+  const namedUsers = new Set(decision.approvers.map((row) => row.userId));
+  const namedPositions = new Set(decision.approvers.map((row) => row.positionId));
   const userIds = [
     ...new Set(refs.map((ref) => ref.userId).filter((id): id is string => typeof id === "string")),
-  ].filter((id) => !already.has(id));
-  if (userIds.length === 0) return [];
+  ].filter((id) => !namedUsers.has(id));
+  const positionIds = [
+    ...new Set(refs.map((ref) => ref.positionId).filter((id): id is string => typeof id === "string")),
+  ].filter((id) => !namedPositions.has(id));
+  const prepared: ApproverToCreate[] = [];
 
-  const [users, members] = await Promise.all([
-    db.user.findMany({
-      where: { id: { in: userIds } },
-      select: { id: true, name: true, email: true, isAgent: true },
-    }),
-    filterWorkspaceMembers(db, decision.workspaceId, userIds),
-  ]);
-  const byId = new Map(users.map((user) => [user.id, user]));
-  return userIds.map((userId) => {
-    const user = byId.get(userId);
-    if (!user || !members.has(userId)) {
-      throw new TRPCError({ code: "NOT_FOUND", message: "Approver not found in this workspace" });
+  if (userIds.length > 0) {
+    const [users, members] = await Promise.all([
+      db.user.findMany({
+        where: { id: { in: userIds } },
+        select: { id: true, name: true, email: true, isAgent: true },
+      }),
+      filterWorkspaceMembers(db, decision.workspaceId, userIds),
+    ]);
+    const byId = new Map(users.map((user) => [user.id, user]));
+    for (const userId of userIds) {
+      const user = byId.get(userId);
+      if (!user || !members.has(userId)) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Approver not found in this workspace" });
+      }
+      const label = user.name ?? user.email ?? "Unknown";
+      if (user.isAgent) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `${label} is an agent. A required approver is a person or a Position`,
+        });
+      }
+      const access = await getDecisionAccess(db, userId, { ...decision, reviewState: "CONFIRMED" });
+      if (!canViewDecision(access)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `${label} cannot see this decision, so they cannot approve it`,
+        });
+      }
+      prepared.push({ userId, positionId: null, label });
     }
-    const label = user.name ?? user.email ?? "Unknown";
-    if (user.isAgent) {
-      throw new TRPCError({
-        code: "BAD_REQUEST",
-        message: `${label} is an agent. A required approver is a person or a Position`,
-      });
+  }
+
+  if (positionIds.length > 0) {
+    const positions = await db.position.findMany({
+      where: { id: { in: positionIds }, workspaceId: decision.workspaceId },
+      select: { id: true, title: true },
+    });
+    const byId = new Map(positions.map((position) => [position.id, position]));
+    for (const positionId of positionIds) {
+      const position = byId.get(positionId);
+      if (!position) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Position not found in this workspace" });
+      }
+      prepared.push({ userId: null, positionId, label: position.title });
     }
-    return { userId, positionId: null, label };
-  });
+  }
+  return prepared;
 }
 
 export interface SetApproversInput {

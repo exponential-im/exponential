@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { ActionIcon, Button, Group, Select, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconPlus, IconUser, IconX } from "@tabler/icons-react";
+import { IconBriefcase, IconPlus, IconUser, IconX } from "@tabler/icons-react";
 import { MarkdownInput } from "~/app/_components/shared/MarkdownInput";
 import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
 import { Panel, Pill, type PillTone } from "~/app/_components/ui";
@@ -84,19 +84,30 @@ export function DecisionApprovalsPanel({
 
   // Candidates load only once someone opens the picker.
   const { data: members } = api.workspace.listMembers.useQuery({ workspaceId }, { enabled: adding });
+  const { data: positionData } = api.position.list.useQuery({ workspaceId }, { enabled: adding });
   const namedUserIds = new Set(approvers.map((approver) => approver.userId));
+  const namedPositionIds = new Set(approvers.map((approver) => approver.positionId));
   const personOptions = (members ?? [])
     // An agent account cannot approve, so it is never offered.
     .filter((member) => !member.isAgent && !namedUserIds.has(member.id))
     .map((member) => ({ value: `user:${member.id}`, label: member.name ?? member.email ?? "Unknown" }));
+  // A Position is offered even with no holder yet: its row shows as blocked
+  // until a person holds it.
+  const positionOptions = (positionData?.positions ?? [])
+    .filter((position) => !namedPositionIds.has(position.id))
+    .map((position) => ({ value: `position:${position.id}`, label: position.title }));
+  const pickerData = [
+    { group: "People", items: personOptions },
+    { group: "Positions", items: positionOptions },
+  ].filter((group) => group.items.length > 0);
 
   if (approvers.length === 0 && !canEditApprovers) return null;
 
   const picker = adding ? (
     <Select
       aria-label="Add a required approver"
-      placeholder="Pick a person"
-      data={personOptions}
+      placeholder="Pick a person or a Position"
+      data={pickerData}
       searchable
       autoFocus
       size="xs"
@@ -104,9 +115,13 @@ export function DecisionApprovalsPanel({
       disabled={setApprovers.isPending}
       onChange={(value) => {
         if (!value) return;
-        const [, id] = value.split(":");
+        const [kind, id] = value.split(":");
         if (!id) return;
-        setApprovers.mutate({ workspaceId, decisionId: decision.id, add: [{ userId: id }] });
+        setApprovers.mutate({
+          workspaceId,
+          decisionId: decision.id,
+          add: [kind === "position" ? { positionId: id } : { userId: id }],
+        });
       }}
       onBlur={() => setAdding(false)}
       w={260}
@@ -156,7 +171,11 @@ export function DecisionApprovalsPanel({
           return (
             <div key={approver.id} data-testid="decision-approver">
               <Group gap="xs" wrap="nowrap" align="center">
-                <IconUser size={14} className="shrink-0 text-text-muted" />
+                {approver.kind === "position" ? (
+                  <IconBriefcase size={14} className="shrink-0 text-text-muted" aria-label="Position" />
+                ) : (
+                  <IconUser size={14} className="shrink-0 text-text-muted" />
+                )}
                 <Text size="sm" className="min-w-0 truncate">
                   {approver.label}
                 </Text>
