@@ -1871,7 +1871,7 @@ model ProjectInvitation {
   email       String
   role        String    @default("editor") // "editor" | "viewer"
   token       String    @unique
-  status      String    @default("pending") // "pending" | "accepted" | "cancelled"
+  status      String    @default("pending") // "pending" | "accepted" | "declined" | "cancelled"
   expiresAt   DateTime
   createdAt   DateTime  @default(now())
   acceptedAt  DateTime?
