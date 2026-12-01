@@ -197,6 +197,70 @@ export async function assertApprovalsComplete(
   throw new TRPCError({ code: "BAD_REQUEST", message: parts.join(". ") });
 }
 
+/** Why approvals were cleared. */
+export type ApprovalResetReason = "statement_changed" | "reopened";
+
+/**
+ * Whether saving `nextStatement` must clear the Decision's approvals: it has
+ * approvers, and the statement really differs once trimmed. People approved
+ * the statement they read, so a different one needs approving again. One
+ * small read, and none of the rest of the reset, for a Decision with no
+ * approvers. Title, body, scope, owner and date edits never clear anything.
+ */
+export async function statementChangeClearsApprovals(
+  db: PrismaClient,
+  decisionId: string,
+  nextStatement: string,
+): Promise<boolean> {
+  const row = await db.decisionApprover.findFirst({
+    where: { decisionId },
+    select: { decision: { select: { statement: true } } },
+  });
+  return !!row && row.decision.statement.trim() !== nextStatement.trim();
+}
+
+/** Whether the Decision has any required approver, answered or not. */
+export async function hasApprovers(db: PrismaClient, decisionId: string): Promise<boolean> {
+  return (await db.decisionApprover.count({ where: { decisionId } })) > 0;
+}
+
+/**
+ * Put every approver row back to PENDING with its answer cleared. Called in
+ * the caller's transaction, after the write that made the answers stale (the
+ * new statement, the status move), so the response window is restarted only
+ * when approvals are open in the Decision's new state. Returns the rows whose
+ * answer was cleared, for the caller to tell those approvers.
+ */
+export async function resetApprovals(
+  db: PrismaClient | Prisma.TransactionClient,
+  decisionId: string,
+  reason: ApprovalResetReason,
+) {
+  const rows =
+    (await db.decisionApprover.findMany({
+      where: { decisionId },
+      select: {
+        ...approverRowSelect,
+        decision: { select: { workspaceId: true, status: true, reviewState: true } },
+      },
+    })) ?? [];
+  const decision = rows[0]?.decision;
+  if (!decision) return { reason, reset: 0, cleared: [], requestedAt: null };
+  const requestedAt = approvalsAreLive(decision) ? new Date() : null;
+  await db.decisionApprover.updateMany({
+    where: { decisionId },
+    data: {
+      state: "PENDING",
+      respondedById: null,
+      respondedAt: null,
+      comment: null,
+      requestedAt,
+      remindedAt: null,
+    },
+  });
+  return { reason, reset: rows.length, cleared: rows.filter((row) => row.state !== "PENDING"), requestedAt };
+}
+
 export interface ApprovalView {
   approvers: Array<{
     id: string;

@@ -852,6 +852,167 @@ describe("decision approvals (ADR-0090)", () => {
     });
   });
 
+  describe("clearing approvals", () => {
+    const RESET = {
+      state: "PENDING",
+      respondedById: null,
+      respondedAt: null,
+      comment: null,
+      remindedAt: null,
+    };
+    const APPROVED_ROWS = [
+      approver({ state: "APPROVED" }),
+      approver({ id: "appr-2", userId: OTHER_ID, label: "Pat Reviewer", state: "DECLINED", comment: "No" }),
+    ];
+
+    /** The decision's own writes land on the row, so later reads see the new state. */
+    function withWritableDecision(approvers: Array<ReturnType<typeof approver>>, overrides: Record<string, unknown> = {}) {
+      const row = withDecision(db, approvers, overrides);
+      db.decisionApprover.findFirst.mockImplementation((() =>
+        Promise.resolve(approvers.length > 0 ? { decision: { statement: row.statement } } : null)) as never);
+      db.decisionApprover.count.mockResolvedValue(approvers.length as never);
+      db.decision.update.mockImplementation(((args: { data: Record<string, unknown> }) => {
+        Object.assign(row, args.data);
+        return Promise.resolve({ ...row, supersededBy: null });
+      }) as never);
+      return row;
+    }
+
+    it("a statement edit clears every answer and restarts the response window", async () => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision(APPROVED_ROWS);
+
+      const result = await caller(db).decision.update({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        statement: "A person reviews every Alert the classifier raises",
+      });
+
+      expect(result.statement).toBe("A person reviews every Alert the classifier raises");
+      // The edit and the reset share one transaction.
+      expect(db.$transaction).toHaveBeenCalledTimes(1);
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
+        where: { decisionId: DECISION_ID },
+        data: { ...RESET, requestedAt: expect.any(Date) as Date },
+      });
+    });
+
+    it("a statement that only differs by surrounding whitespace clears nothing", async () => {
+      withWorkspaceRole(db, "member");
+      const row = withWritableDecision(APPROVED_ROWS);
+
+      await caller(db).decision.update({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        statement: `  ${row.statement}  `,
+      });
+
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ body: "## Context\nMore reasoning" }],
+      [{ title: "Classifier raises Alerts" }],
+      [{ decidedAt: new Date("2026-12-02T00:00:00.000Z") }],
+    ])("an edit that leaves the statement alone (%o) keeps the answers", async (patch) => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision(APPROVED_ROWS);
+
+      await caller(db).decision.update({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, ...patch });
+
+      expect(db.decision.update).toHaveBeenCalledTimes(1);
+      expect(db.decisionApprover.findFirst).not.toHaveBeenCalled();
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("a statement edit on an open question clears the answers without starting a window", async () => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision(APPROVED_ROWS, { status: "OPEN" });
+
+      await caller(db).decision.update({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, statement: "Reworded" });
+
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
+        where: { decisionId: DECISION_ID },
+        data: { ...RESET, requestedAt: null },
+      });
+    });
+
+    it("a statement edit on a decision with no approvers is the single write it always was", async () => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision([]);
+
+      await caller(db).decision.update({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, statement: "Reworded" });
+
+      expect(db.decision.update).toHaveBeenCalledTimes(1);
+      expect(db.$transaction).not.toHaveBeenCalled();
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("re-opening an accepted decision as proposed clears its approvals and asks again", async () => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision([approver({ state: "APPROVED" })], { status: "ACCEPTED" });
+
+      const result = await caller(db).decision.setStatus({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        status: "PROPOSED",
+      });
+
+      expect(result.status).toBe("PROPOSED");
+      expect(db.$transaction).toHaveBeenCalledTimes(1);
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
+        where: { decisionId: DECISION_ID },
+        data: { ...RESET, requestedAt: expect.any(Date) as Date },
+      });
+    });
+
+    it("re-opening it as a question clears the approvals; nobody is asked until it is proposed", async () => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision([approver({ state: "APPROVED" })], { status: "ACCEPTED" });
+
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "OPEN" });
+
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith({
+        where: { decisionId: DECISION_ID },
+        data: { ...RESET, requestedAt: null },
+      });
+    });
+
+    it("re-proposing a deprecated decision clears its approvals too", async () => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision([approver({ state: "APPROVED" })], { status: "DEPRECATED" });
+
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "PROPOSED" });
+
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ state: "PENDING" }) as unknown }),
+      );
+    });
+
+    it("moving between proposed and open, or deprecating, clears nothing", async () => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision(APPROVED_ROWS);
+
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "OPEN" });
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "PROPOSED" });
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "DEPRECATED" });
+
+      expect(db.decisionApprover.updateMany).not.toHaveBeenCalled();
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("re-opening a decision with no approvers is the single write it always was", async () => {
+      withWorkspaceRole(db, "member");
+      withWritableDecision([], { status: "ACCEPTED" });
+
+      await caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "PROPOSED" });
+
+      expect(db.decision.update).toHaveBeenCalledTimes(1);
+      expect(db.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
   describe("the gate: no accept path gets past an approver who has not approved", () => {
     const PAT_PENDING = approver({ userId: OTHER_ID, label: "Pat Reviewer" });
 

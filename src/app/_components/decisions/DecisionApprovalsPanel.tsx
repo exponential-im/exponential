@@ -21,8 +21,11 @@ import { api, type RouterOutputs } from "~/trpc/react";
 type DecisionDetailData = RouterOutputs["decision"]["get"];
 type Approver = DecisionDetailData["approvers"][number];
 
-function statePill(approver: Approver): { tone: PillTone; label: string } {
+function statePill(approver: Approver, undecided: boolean): { tone: PillTone; label: string } {
   if (approver.state === "APPROVED") return { tone: "brand", label: "Approved" };
+  // A decided decision is waiting on nobody. A row without an approval there
+  // means the statement changed after it was accepted.
+  if (!undecided) return { tone: "neutral", label: "Not approved" };
   if (approver.blockedReason) return { tone: "warning", label: "Blocked" };
   if (approver.state === "DECLINED") return { tone: "danger", label: "Declined" };
   return { tone: "neutral", label: "Waiting" };
@@ -167,7 +170,7 @@ export function DecisionApprovalsPanel({
 
       <Stack gap={6}>
         {approvers.map((approver) => {
-          const pill = statePill(approver);
+          const pill = statePill(approver, decision.status === "OPEN" || decision.status === "PROPOSED");
           return (
             <div key={approver.id} data-testid="decision-approver">
               <Group gap="xs" wrap="nowrap" align="center">

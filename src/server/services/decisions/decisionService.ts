@@ -35,7 +35,12 @@ import { buildActionEditWhere } from "~/server/services/access/resolvers/actionR
 import type { Principal } from "~/server/services/access/principal";
 import { isCompareAndSetMiss } from "~/server/services/revisions/revisionConflict";
 import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGroupLinks";
-import { assertApprovalsComplete } from "~/server/services/decisions/decisionApprovals";
+import {
+  assertApprovalsComplete,
+  hasApprovers,
+  resetApprovals,
+  statementChangeClearsApprovals,
+} from "~/server/services/decisions/decisionApprovals";
 import {
   activityTitle,
   emitDecisionPost,
@@ -856,14 +861,20 @@ export async function updateDecision(
     }
   }
   await assertScopeInWorkspace(db, input.workspaceId, patch);
+  // Approvers approved the statement they read (ADR-0090): a different one
+  // clears their answers, in the same transaction as the edit. Nothing else
+  // on the patch does, and a decision with no approvers skips all of it.
+  const clearsApprovals =
+    patch.statement !== undefined &&
+    (await statementChangeClearsApprovals(db, input.decisionId, patch.statement));
   // Defence in depth (house rule: data is workspace-scoped): the row is
   // addressed by id AND workspace, so a caller that skipped the scoped
   // pre-load cannot reach across workspaces. An agent's content edit is also
   // conditional on the row still not being confirmed, so a person confirming
   // between the read above and this write turns it into a miss rather than a
   // rewrite of the confirmed decision.
-  const decision = await db.decision
-    .update({
+  const write = (client: PrismaClient | Prisma.TransactionClient) =>
+    client.decision.update({
       where: {
         id: input.decisionId,
         workspaceId: input.workspaceId,
@@ -882,13 +893,21 @@ export async function updateDecision(
       ...(patch.adrDocumentId !== undefined ? { adrDocumentId: patch.adrDocumentId } : {}),
     },
     include: decisionDetailInclude,
-    })
-    .catch((error: unknown) => {
-      if (guardsCommitment && isCompareAndSetMiss(error)) {
-        throw new TRPCError({ code: "FORBIDDEN", message: AGENT_CANNOT_CHANGE_CONFIRMED });
-      }
-      throw error;
     });
+  const decision = await (
+    clearsApprovals
+      ? db.$transaction(async (tx) => {
+          const updated = await write(tx);
+          await resetApprovals(tx, updated.id, "statement_changed");
+          return updated;
+        })
+      : write(db)
+  ).catch((error: unknown) => {
+    if (guardsCommitment && isCompareAndSetMiss(error)) {
+      throw new TRPCError({ code: "FORBIDDEN", message: AGENT_CANNOT_CHANGE_CONFIRMED });
+    }
+    throw error;
+  });
   // Only confirmed decisions reach the feed. `createDraftDecision` writes no
   // event for exactly this reason — the feed is filtered on workspaceId with
   // no per-entity resolver, so an event here would show an unreviewed (and
@@ -991,16 +1010,32 @@ export async function setStatus(db: PrismaClient, input: SetStatusInput) {
       ? await claimDeciderWrite(db, input.userId, current.deciders)
       : undefined;
 
-  const decision = await db.decision.update({
-    where: { id: current.id, workspaceId: input.workspaceId },
-    data: {
-      status: input.status,
-      supersededById,
-      ...(input.status === "ACCEPTED" && !current.decidedAt ? { decidedAt: new Date() } : {}),
-      ...(deciders ? { deciders } : {}),
-    },
-    include: decisionDetailInclude,
-  });
+  // A decided decision that is re-opened needs approving again (ADR-0090):
+  // its approvals are cleared in the same transaction as the move.
+  const reopening =
+    (input.status === "OPEN" || input.status === "PROPOSED") &&
+    current.status !== "OPEN" &&
+    current.status !== "PROPOSED";
+  const clearsApprovals = reopening && (await hasApprovers(db, current.id));
+
+  const write = (client: PrismaClient | Prisma.TransactionClient) =>
+    client.decision.update({
+      where: { id: current.id, workspaceId: input.workspaceId },
+      data: {
+        status: input.status,
+        supersededById,
+        ...(input.status === "ACCEPTED" && !current.decidedAt ? { decidedAt: new Date() } : {}),
+        ...(deciders ? { deciders } : {}),
+      },
+      include: decisionDetailInclude,
+    });
+  const decision = clearsApprovals
+    ? await db.$transaction(async (tx) => {
+        const updated = await write(tx);
+        await resetApprovals(tx, updated.id, "reopened");
+        return updated;
+      })
+    : await write(db);
 
   await recordDecisionStatusChange(db, {
     decision: { ...decision, status: input.status },
