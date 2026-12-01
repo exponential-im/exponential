@@ -19,6 +19,7 @@ import {
   IconMail,
 } from "@tabler/icons-react";
 import { useParams, useRouter } from "next/navigation";
+import { signOut } from "next-auth/react";
 import { useEffect, type ReactNode } from "react";
 import { api } from "~/trpc/react";
 import { Panel } from "~/app/_components/ui";
@@ -138,7 +139,9 @@ export default function ProjectInviteAcceptPage() {
           </>
         }
         action={
-          <Button variant="light" onClick={() => router.push(signInUrl)}>
+          // /signin sends a signed-in visitor to /home, so sign out first and
+          // come back through sign-in to this invitation.
+          <Button variant="light" onClick={() => void signOut({ callbackUrl: signInUrl })}>
             Sign in with a different account
           </Button>
         }
