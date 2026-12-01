@@ -134,7 +134,7 @@ export function decisionEventTone(action: string): "positive" | "negative" | "ne
   return "neutral";
 }
 
-/** "1 Dec 2026, 14:05" in the reader's locale and time zone. */
+/** "1 Dec 2026, 14:05": British date wording, in the reader's time zone. */
 export function formatEventTime(value: Date | string): string {
   return new Date(value).toLocaleString("en-GB", {
     day: "numeric",

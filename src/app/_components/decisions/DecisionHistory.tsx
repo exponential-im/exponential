@@ -43,7 +43,7 @@ export function DecisionHistory({
   createdByName: string | null;
 }) {
   const utils = api.useUtils();
-  const { data: events, isLoading } = api.decision.listEvents.useQuery(
+  const { data: events, isLoading, error } = api.decision.listEvents.useQuery(
     { workspaceId, decisionId },
     { enabled: !!workspaceId && !!decisionId },
   );
@@ -69,6 +69,11 @@ export function DecisionHistory({
       </Title>
       {isLoading ? (
         <Loader size="xs" />
+      ) : error ? (
+        // Never show a partial history as if it were the whole story.
+        <Text size="sm" className="text-text-muted">
+          History is unavailable right now. Reload the page to try again.
+        </Text>
       ) : (
         <Stack gap={6} data-testid="decision-history">
           {!hasOrigin ? (
