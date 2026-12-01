@@ -264,3 +264,42 @@ test("Decision graph: clicking a decision opens it in the peek drawer, in both v
   await expect(page).toHaveURL(/view=network/);
   await attachScreenshot(page, "decision-graph-network-peek");
 });
+
+test("Decision History: who logged and accepted a decision, and when", async ({ page }) => {
+  await page.goto(fixture.decisionsUrl);
+  await expect(page.getByRole("heading", { name: "Decisions", exact: true })).toBeVisible({
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+
+  const statement = `E2E: history shows who accepted (${Date.now()})`;
+  await page.getByRole("button", { name: "New decision" }).click();
+  const modal = logDecisionModal(page);
+  await expect(modal).toBeVisible();
+  await modal.getByLabel("Decision").fill(statement);
+  await modal.getByRole("button", { name: "Log decision" }).click();
+  await expect(page.getByText(/D-\d{4} logged/)).toBeVisible();
+
+  const row = page.locator('a.dec-row[data-kind="decision"]', { hasText: statement });
+  const href = await row.getAttribute("href");
+  expect(href).toBeTruthy();
+  await page.goto(href!);
+  await expect(page.getByRole("heading", { name: statement })).toBeVisible({
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+
+  const history = page.getByTestId("decision-history");
+  await expect(history).toContainText("logged this decision", { timeout: FIRST_PAINT_TIMEOUT });
+  await expect(history.locator("time")).toHaveCount(1);
+
+  // A decision logged by hand starts out accepted: send it back, then accept it.
+  await page.getByRole("button", { name: "Change status" }).click();
+  await page.getByRole("menuitem", { name: "Mark proposed" }).click();
+  await expect(history).toContainText("changed the status (Accepted → Proposed)");
+  await page.getByRole("button", { name: "Change status" }).click();
+  await page.getByRole("menuitem", { name: "Mark accepted" }).click();
+  await expect(history).toContainText("accepted this decision (Proposed → Accepted)");
+  await expect(history.locator("time")).toHaveCount(3);
+  await expect(history).toContainText("Dev Fixture");
+  await history.scrollIntoViewIfNeeded();
+  await attachScreenshot(page, "decision-history");
+});
