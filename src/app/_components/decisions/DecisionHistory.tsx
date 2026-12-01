@@ -27,14 +27,18 @@ const TONE_DOT: Record<ReturnType<typeof decisionEventTone>, string> = {
 export function DecisionHistory({
   workspaceId,
   decisionId,
-  updatedAt,
+  fetchedAt,
   createdAt,
   createdByName,
 }: {
   workspaceId: string;
   decisionId: string;
-  /** The decision's `updatedAt`: a change reloads the history. */
-  updatedAt: Date | string;
+  /**
+   * When the detail query last fetched the decision. Every change to a
+   * decision (edit, status, confirm, an approval answer) re-fetches it, so a
+   * new value reloads the history; approvals do not touch `updatedAt`.
+   */
+  fetchedAt: number;
   createdAt: Date | string;
   createdByName: string | null;
 }) {
@@ -44,9 +48,7 @@ export function DecisionHistory({
     { enabled: !!workspaceId && !!decisionId },
   );
 
-  // Status changes, confirms and edits all touch the decision row; when the
-  // detail query sees a new updatedAt, there is a new event to show.
-  const version = new Date(updatedAt).getTime();
+  const version = fetchedAt;
   const seenVersion = useRef(version);
   useEffect(() => {
     if (seenVersion.current === version) return;

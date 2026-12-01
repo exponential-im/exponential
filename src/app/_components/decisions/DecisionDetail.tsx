@@ -79,6 +79,7 @@ export function DecisionDetail({
 }) {
   const {
     data: decision,
+    dataUpdatedAt: decisionFetchedAt,
     isLoading,
     error,
   } = api.decision.get.useQuery(
@@ -410,7 +411,7 @@ export function DecisionDetail({
       <DecisionHistory
         workspaceId={workspaceId}
         decisionId={decision.id}
-        updatedAt={decision.updatedAt}
+        fetchedAt={decisionFetchedAt}
         createdAt={decision.createdAt}
         createdByName={decision.createdBy.name}
       />
