@@ -30,13 +30,28 @@ export function zonedDayBoundaries(from: string, to: string, timeZone: string): 
   return out;
 }
 
-function utcDay(date: string): number {
+/** Midnight UTC of a `yyyy-MM-dd` day, or null for a malformed or impossible date (2026-02-30). */
+function parseDay(date: string): number | null {
   const m = DAY.exec(date);
-  if (!m) throw new Error("Dates must be yyyy-MM-dd");
+  if (!m) return null;
+  const [y, mo, day] = [Number(m[1]), Number(m[2]) - 1, Number(m[3])];
   // Not Date.UTC: it reads years 0–99 as 1900–1999.
   const d = new Date(0);
-  d.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  d.setUTCFullYear(y, mo, day);
+  // setUTCFullYear rolls an impossible date over (Feb 30 → Mar 2); refuse it.
+  if (d.getUTCFullYear() !== y || d.getUTCMonth() !== mo || d.getUTCDate() !== day) return null;
   return d.getTime();
+}
+
+/** True for a real calendar day written `yyyy-MM-dd`. */
+export function isValidDay(date: string): boolean {
+  return parseDay(date) !== null;
+}
+
+function utcDay(date: string): number {
+  const t = parseDay(date);
+  if (t === null) throw new Error("Dates must be real days written yyyy-MM-dd");
+  return t;
 }
 
 /**

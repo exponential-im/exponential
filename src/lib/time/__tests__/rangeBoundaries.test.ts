@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatMinutes, isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "../rangeBoundaries";
+import { formatMinutes, isValidDay, isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "../rangeBoundaries";
 
 describe("zonedDayBoundaries", () => {
   it("returns local midnights, one per day plus the end of the last day", () => {
@@ -49,5 +49,19 @@ describe("rangeDayCount", () => {
 
   it("measures a huge span without iterating it", () => {
     expect(rangeDayCount("0000-01-01", "9999-12-31")).toBeGreaterThan(3_000_000);
+  });
+});
+
+describe("isValidDay", () => {
+  it("accepts real days, including a leap day", () => {
+    expect(isValidDay("2026-12-02")).toBe(true);
+    expect(isValidDay("2028-02-29")).toBe(true);
+  });
+
+  it("refuses impossible or malformed dates instead of rolling them over", () => {
+    for (const d of ["2026-02-30", "2026-02-29", "2026-13-01", "2026-00-10", "2026-01-32", "2026-1-1"]) {
+      expect(isValidDay(d)).toBe(false);
+    }
+    expect(() => zonedDayBoundaries("2026-02-30", "2026-03-01", "UTC")).toThrow();
   });
 });

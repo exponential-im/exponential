@@ -1,5 +1,5 @@
 import { MAX_RANGE_BOUNDARIES } from "~/server/services/timeEntry/rangeReport";
-import { isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "~/lib/time/rangeBoundaries";
+import { isValidDay, isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "~/lib/time/rangeBoundaries";
 import { z } from "zod";
 
 import { TRPCError } from "@trpc/server";
@@ -390,8 +390,8 @@ export const timeEntryRouter = createTRPCRouter({
         .object({
           // First and last day (inclusive) in the caller's timezone; the server
           // turns them into local midnights, so a year stays a short GET URL.
-          from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          from: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+          to: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
           timeZone: z.string().refine(isValidTimeZone, { message: "Unknown time zone" }),
           workspaceId: z.string().nullish(),
           confirmedOnly: z.boolean().optional(),
