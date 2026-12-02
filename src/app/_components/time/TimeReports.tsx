@@ -18,6 +18,7 @@ import type { RangeReport } from "~/server/services/timeEntry/rangeReport";
 import { toPlainText } from "~/lib/content/plainText";
 import { rangeReportCsv } from "~/lib/time/rangeCsv";
 import { RollupTooltip } from "./TimeDayView";
+import { monthTotals } from "./TimeYearView";
 
 type ReportInput = Pick<
   RangeReport,
@@ -36,6 +37,8 @@ interface TimeReportsProps {
   workspaceNames?: Map<string, string>;
   /** File name for the CSV export, without extension. */
   exportName?: string;
+  /** Bars per day (Week, Month) or per month (Year). */
+  bucket?: "day" | "month";
 }
 
 const hours = (mins: number) => +(mins / 60).toFixed(2);
@@ -51,7 +54,7 @@ const hours = (mins: number) => +(mins / 60).toFixed(2);
  *   4. Daily totals
  * plus the CSV export a client report is sent from.
  */
-export function TimeReports({ report, workspaceNames, exportName }: TimeReportsProps) {
+export function TimeReports({ report, workspaceNames, exportName, bucket = "day" }: TimeReportsProps) {
   const { byWorkspace, byProject, byAction, byDay } = useMemo(() => {
     const workspaceRows = report.byWorkspace
       .filter((w) => w.minutes > 0)
@@ -78,16 +81,22 @@ export function TimeReports({ report, workspaceNames, exportName }: TimeReportsP
         mins: a.minutes,
         hours: hours(a.minutes),
       }));
-    const dayRows = report.days
-      .filter((d) => d.attentionMinutes > 0)
-      .map((d) => {
-        const label = format(new Date(d.dayStart), "EEE M/d");
-        return { date: label, name: label, mins: d.attentionMinutes, hours: hours(d.attentionMinutes) };
-      });
+    const dayRows =
+      bucket === "month"
+        ? monthTotals(report.days).map((m) => {
+            const label = format(m.month, "MMM");
+            return { date: label, name: label, mins: m.attentionMinutes, hours: hours(m.attentionMinutes) };
+          })
+        : report.days
+            .filter((d) => d.attentionMinutes > 0)
+            .map((d) => {
+              const label = format(new Date(d.dayStart), "EEE M/d");
+              return { date: label, name: label, mins: d.attentionMinutes, hours: hours(d.attentionMinutes) };
+            });
     return { byWorkspace: workspaceRows, byProject: projectRows, byAction: actionRows, byDay: dayRows };
-  }, [report, workspaceNames]);
+  }, [report, workspaceNames, bucket]);
 
-  if (byDay.length === 0 && byAction.length === 0) return null;
+  if (byDay.every((d) => d.mins === 0) && byAction.length === 0) return null;
 
   const exportCsv = () => {
     const csv = rangeReportCsv(report, workspaceNames ?? new Map());
@@ -122,7 +131,10 @@ export function TimeReports({ report, workspaceNames, exportName }: TimeReportsP
         <BarCard title="By action (top 10)" rows={byAction} labelWidth={160} />
       </Group>
 
-      <ReportCard title="Daily totals" empty={byDay.length === 0}>
+      <ReportCard
+        title={bucket === "month" ? "Monthly totals" : "Daily totals"}
+        empty={byDay.every((d) => d.mins === 0)}
+      >
         <ResponsiveContainer width="100%" height={200}>
           <BarChart data={byDay}>
             <CartesianGrid strokeDasharray="2 2" stroke="var(--color-border-secondary)" />

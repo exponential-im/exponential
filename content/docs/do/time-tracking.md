@@ -13,9 +13,9 @@ Time tracking shows where your days actually went: per action, per project and p
 
 ## Where to find it
 
-Open [Time](/time) — it is in the sidebar just below **Today**. Use the **Day** / **Week** / **Month** switch to change view, and the workspace menu (**All workspaces** by default) to narrow it to one workspace.
+Open [Time](/time) — it is in the sidebar just below **Today**. Use the **Day** / **Week** / **Month** / **Year** switch to change view, and the workspace menu (**All workspaces** by default) to narrow it to one workspace.
 
-In Week and Month, the header shows the total as **calendar time**, with **session time** next to it:
+In Week, Month and Year, the header shows the total as **calendar time**, with **session time** next to it:
 
 - **Calendar time** counts each minute once, however many sessions ran in parallel. It is the number to give a client.
 - **Session time** is the plain total of your entries. With several AI sessions running at once it can be many times your calendar time.
@@ -45,9 +45,13 @@ The week view lists your time entries grouped by day, most recent first. Each da
 
 The month view is built for billing: pick a month with the arrows or the month picker, and you get every day of it with its calendar time, a subtotal per week, and the same reports as the week view. Click a day to open it in the Day view. The month is in the page address, so a link opens the same month.
 
+## How to read the Year view
+
+The year view lists every month with its calendar time (hover for session time) and how many of its days still have time to confirm. Pick the year with the arrows. The reports underneath cover the whole year, with **Monthly totals** in place of daily ones. Click a month to open it in the Month view.
+
 ## How to export your time
 
-In the Week or Month view, select **Export CSV**. You get one row per day and action, with its workspace, product, project and ticket, its calendar minutes and its session minutes. The calendar minutes add up to the total in the header. To send a client their hours, select their workspace, turn on **Confirmed only**, and export the month.
+In the Week, Month or Year view, select **Export CSV**. You get one row per day and action, with its workspace, product, project and ticket, its calendar minutes and its session minutes. The calendar minutes add up to the total in the header. To send a client their hours, select their workspace, turn on **Confirmed only**, and export the month.
 
 Click any entry to edit it. You can change when it **Started** and **Ended**, **Reassign** it to a different action, or delete it.
 
