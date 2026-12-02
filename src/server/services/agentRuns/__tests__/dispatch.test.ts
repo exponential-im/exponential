@@ -288,7 +288,7 @@ describe("metering a run (billing V1)", () => {
 
     await dispatchQueuedRuns(db, new Date());
 
-    expect(recordedEvents()[0]).toMatchObject({ modelId: "claude-sonnet-4-5", costMicros: RUN_COST_MICROS });
+    expect(recordedEvents()[0]).toMatchObject({ modelId: "claude-sonnet-5-5", costMicros: 70_000 });
   });
 
   it("records nothing for a run Mastra failed: no usage came back", async () => {
