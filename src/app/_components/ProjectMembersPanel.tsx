@@ -1,11 +1,13 @@
 "use client";
 
 import {
+  ActionIcon,
   Alert,
   Avatar,
   Badge,
   Button,
   Center,
+  CopyButton,
   Group,
   Loader,
   Paper,
@@ -18,17 +20,28 @@ import {
 import { useDebouncedValue } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
+  IconCheck,
+  IconCopy,
   IconCrown,
   IconLock,
+  IconMail,
+  IconRefresh,
   IconSearch,
   IconUserMinus,
   IconUserPlus,
+  IconX,
 } from "@tabler/icons-react";
 import { useState } from "react";
 import { api } from "~/trpc/react";
 import { PersonLink } from "~/app/_components/people/PersonLink";
+import { Panel } from "~/app/_components/ui";
 
 type Role = "admin" | "editor" | "viewer";
+/** Roles an invited guest can hold: admin stays for workspace people. */
+type InviteRole = "editor" | "viewer";
+
+/** Loose check, so the invite row only appears once the query reads as an address. */
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const ROLE_OPTIONS: { value: Role; label: string; hint: string }[] = [
   { value: "admin", label: "Admin", hint: "Full control + manage members" },
@@ -53,7 +66,34 @@ export function ProjectMembersPanel({ projectId }: ProjectMembersPanelProps) {
   const invalidate = () => {
     void utils.project.listMembers.invalidate({ projectId });
     void utils.project.getMyAccess.invalidate({ projectId });
+    void utils.projectInvitation.list.invalidate({ projectId });
   };
+
+  const inviteByEmail = api.projectInvitation.invite.useMutation({
+    onSuccess: (result) => {
+      invalidate();
+      notifications.show(
+        result.type === "member_added"
+          ? {
+              title: "Member added",
+              message: "They already had an account, so they have access now. We emailed them a link.",
+              color: "green",
+            }
+          : {
+              title: "Invitation sent",
+              message: "They'll see this project only, once they accept.",
+              color: "green",
+            },
+      );
+    },
+    onError: (err) => {
+      notifications.show({
+        title: "Could not invite",
+        message: err.message,
+        color: "red",
+      });
+    },
+  });
 
   const addMember = api.project.addMember.useMutation({
     onSuccess: () => {
@@ -268,8 +308,14 @@ export function ProjectMembersPanel({ projectId }: ProjectMembersPanelProps) {
             addMember.mutate({ projectId, userId, role })
           }
           isPending={addMember.isPending}
+          onInvite={(email, role) =>
+            inviteByEmail.mutate({ projectId, email, role })
+          }
+          isInviting={inviteByEmail.isPending}
         />
       )}
+
+      {canManage && <PendingInvitations projectId={projectId} />}
     </Stack>
   );
 }
@@ -281,6 +327,9 @@ interface AddMemberSectionProps {
   existingUserIds: Set<string>;
   onAdd: (userId: string, role: Role) => void;
   isPending: boolean;
+  /** Invite an address with no account (or add one that has) by email. */
+  onInvite: (email: string, role: InviteRole) => void;
+  isInviting: boolean;
 }
 
 function AddMemberSection({
@@ -288,6 +337,8 @@ function AddMemberSection({
   existingUserIds,
   onAdd,
   isPending,
+  onInvite,
+  isInviting,
 }: AddMemberSectionProps) {
   const [query, setQuery] = useState("");
   const [debouncedQuery] = useDebouncedValue(query, 300);
@@ -308,6 +359,18 @@ function AddMemberSection({
   const filteredResults = (results ?? []).filter(
     (user) => !existingUserIds.has(user.id),
   );
+
+  // Offer an email invite when the query is an address that no search result
+  // already covers. An admin pick becomes editor: guests are never admins.
+  const trimmedQuery = debouncedQuery.trim();
+  const inviteEmail =
+    EMAIL_PATTERN.test(trimmedQuery) &&
+    !(results ?? []).some(
+      (user) => user.email?.toLowerCase() === trimmedQuery.toLowerCase(),
+    )
+      ? trimmedQuery
+      : null;
+  const inviteRole: InviteRole = role === "viewer" ? "viewer" : "editor";
 
   return (
     <Paper p="md" withBorder radius="md" className="border-border-primary bg-surface-secondary">
@@ -352,10 +415,41 @@ function AddMemberSection({
           </Center>
         )}
 
-        {debouncedQuery.length >= 2 && !isSearching && filteredResults.length === 0 && (
+        {debouncedQuery.length >= 2 && !isSearching && filteredResults.length === 0 && !inviteEmail && (
           <Text size="xs" className="text-text-muted">
-            No matching users found, or all matches are already members.
+            No matching users found, or all matches are already members. Type
+            a full email address to invite someone new.
           </Text>
+        )}
+
+        {inviteEmail && !isSearching && (
+          <Panel variant="muted" radius="md" padding="sm">
+            <Group justify="space-between" wrap="nowrap">
+              <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+                <IconMail size={16} className="text-text-muted" />
+                <Stack gap={0} style={{ minWidth: 0 }}>
+                  <Text size="sm" fw={500} className="text-text-primary" truncate>
+                    {inviteEmail}
+                  </Text>
+                  <Text size="xs" className="text-text-muted">
+                    Invite by email. They&apos;ll see this project only.
+                  </Text>
+                </Stack>
+              </Group>
+              <Button
+                size="xs"
+                variant="light"
+                leftSection={<IconMail size={14} />}
+                loading={isInviting}
+                onClick={() => {
+                  onInvite(inviteEmail, inviteRole);
+                  setQuery("");
+                }}
+              >
+                Invite as {inviteRole}
+              </Button>
+            </Group>
+          </Panel>
         )}
 
         {filteredResults.length > 0 && (
@@ -413,5 +507,100 @@ function AddMemberSection({
         )}
       </Stack>
     </Paper>
+  );
+}
+
+function PendingInvitations({ projectId }: { projectId: string }) {
+  const utils = api.useUtils();
+  const { data: invitations } = api.projectInvitation.list.useQuery({ projectId });
+
+  const refresh = () => void utils.projectInvitation.list.invalidate({ projectId });
+
+  const resend = api.projectInvitation.resend.useMutation({
+    onSuccess: () => {
+      refresh();
+      notifications.show({
+        title: "Invitation resent",
+        message: "A new link is on its way; the old one no longer works.",
+        color: "green",
+      });
+    },
+    onError: (err) => {
+      notifications.show({ title: "Could not resend", message: err.message, color: "red" });
+    },
+  });
+
+  const cancel = api.projectInvitation.cancel.useMutation({
+    onSuccess: () => {
+      refresh();
+      notifications.show({ title: "Invitation cancelled", message: "The link no longer works.", color: "gray" });
+    },
+    onError: (err) => {
+      notifications.show({ title: "Could not cancel", message: err.message, color: "red" });
+    },
+  });
+
+  if (!invitations || invitations.length === 0) return null;
+
+  return (
+    <Stack gap="xs">
+      <Text size="sm" fw={600} className="text-text-primary">
+        Pending invitations
+      </Text>
+      {invitations.map((invitation) => (
+        <Panel key={invitation.id} variant="default" radius="md" padding="sm">
+          <Group justify="space-between" wrap="nowrap">
+            <Group gap="sm" wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+              <IconMail size={16} className="text-text-muted" />
+              <Stack gap={0} style={{ minWidth: 0 }}>
+                <Text size="sm" fw={500} className="text-text-primary" truncate>
+                  {invitation.email}
+                </Text>
+                <Text size="xs" className="text-text-muted">
+                  {invitation.isExpired
+                    ? "Expired — resend for a new link"
+                    : `Invited as ${invitation.role}`}
+                </Text>
+              </Stack>
+            </Group>
+            <Group gap={4} wrap="nowrap">
+              {!invitation.isExpired && (
+                <CopyButton value={invitation.inviteUrl}>
+                  {({ copied, copy }) => (
+                    <Tooltip label={copied ? "Copied" : "Copy invite link"}>
+                      <ActionIcon variant="subtle" color="gray" onClick={copy} aria-label="Copy invite link">
+                        {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                      </ActionIcon>
+                    </Tooltip>
+                  )}
+                </CopyButton>
+              )}
+              <Tooltip label="Resend invitation">
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  aria-label="Resend invitation"
+                  loading={resend.isPending && resend.variables?.invitationId === invitation.id}
+                  onClick={() => resend.mutate({ invitationId: invitation.id })}
+                >
+                  <IconRefresh size={14} />
+                </ActionIcon>
+              </Tooltip>
+              <Tooltip label="Cancel invitation">
+                <ActionIcon
+                  variant="subtle"
+                  color="red"
+                  aria-label="Cancel invitation"
+                  loading={cancel.isPending && cancel.variables?.invitationId === invitation.id}
+                  onClick={() => cancel.mutate({ invitationId: invitation.id })}
+                >
+                  <IconX size={14} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
+          </Group>
+        </Panel>
+      ))}
+    </Stack>
   );
 }

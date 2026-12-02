@@ -20,6 +20,7 @@ import type { PrismaClient } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
 
 import { getWorkspaceMembership } from "~/server/services/access/resolvers/workspaceResolver";
+import { EMAIL_IN_PROVIDER } from "~/lib/emailIn/address";
 
 export interface CreateChannelLinkInput {
   userId: string;
@@ -78,6 +79,14 @@ export async function createChannelLink(
   db: PrismaClient,
   input: CreateChannelLinkInput,
 ) {
+  // Email-in addresses carry their own access rules (owner/admin, or project
+  // editor) and a server-minted token: `emailIn.*` makes them, never this.
+  if (input.provider === EMAIL_IN_PROVIDER) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Email-in addresses are managed in workspace and project settings",
+    });
+  }
   const membership = await getWorkspaceMembership(
     db,
     input.userId,
@@ -134,8 +143,10 @@ export async function listChannelLinks(
     });
   }
 
+  // Email-in links are left out: their externalId is the address token, and a
+  // project's address is for that project's insiders only (`emailIn.get`).
   return db.channelLink.findMany({
-    where: { workspaceId: args.workspaceId },
+    where: { workspaceId: args.workspaceId, provider: { not: EMAIL_IN_PROVIDER } },
     orderBy: { createdAt: "desc" },
   });
 }
@@ -151,9 +162,11 @@ export async function unlinkChannelLink(
 ) {
   const link = await db.channelLink.findUnique({
     where: { id: args.id },
-    select: { id: true, workspaceId: true },
+    select: { id: true, workspaceId: true, provider: true },
   });
-  if (!link) {
+  // An Email-in address is deleted through `emailIn.remove`, which applies its
+  // own access rule; report it as missing here rather than confirm it exists.
+  if (!link || link.provider === EMAIL_IN_PROVIDER) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Channel link not found" });
   }
 

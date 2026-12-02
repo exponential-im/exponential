@@ -21,6 +21,7 @@ import {
   DecisionApprovalsPanel,
   formatNameList,
 } from "~/app/_components/decisions/DecisionApprovalsPanel";
+import { DecisionHistory } from "~/app/_components/decisions/DecisionHistory";
 import { DecisionLinksPanel } from "~/app/_components/decisions/DecisionLinksPanel";
 import { DecisionScopePanel } from "~/app/_components/decisions/DecisionScopePanel";
 import { DecisionStatusMenu } from "~/app/_components/decisions/DecisionStatusMenu";
@@ -82,6 +83,7 @@ export function DecisionDetail({
 }) {
   const {
     data: decision,
+    dataUpdatedAt: decisionFetchedAt,
     isLoading,
     error,
   } = api.decision.get.useQuery(
@@ -416,6 +418,15 @@ export function DecisionDetail({
           <MarkdownRenderer content={decision.body} variant="prose" />
         </>
       ) : null}
+
+      <Divider my="lg" />
+      <DecisionHistory
+        workspaceId={workspaceId}
+        decisionId={decision.id}
+        fetchedAt={decisionFetchedAt}
+        createdAt={decision.createdAt}
+        createdByName={decision.createdBy.name}
+      />
     </>
   );
 }

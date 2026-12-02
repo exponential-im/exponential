@@ -172,6 +172,20 @@ person's agents (`cascadeOwnerRemovedFromProject`), demoting a person to viewer
 clamps their agents to viewer (`cascadeOwnerProjectRoleChanged`), and losing the workspace
 (`externalAgent.revokeWorkspace`, `cascadeOwnerRemovedFromWorkspace`) drops the
 agent's project memberships there (`revokeAgentProjectMembershipsInWorkspace`).
+**Guests** (project-only access): someone with a `ProjectMember` row in a
+project but no workspace or team membership gets the synthesized `guest`
+workspace role (`loadWorkspaceForUser`, `workspace.list`). A guest sees only
+the projects they are a member of, is kept to `/w/<slug>/projects` by
+`GuestRouteGuard`, and gets the workspace without its member roster or owner
+email (`trimWorkspaceForGuest`). People outside a workspace become guests by
+email through `projectInvitation.invite` (Members tab → "Invite by email"):
+an address with an account is added at once; any other gets a
+`ProjectInvitation` (role `editor` or `viewer`, never `admin`) and an email to
+`/project-invite/<token>`. Accepting requires the signed-in email to equal the
+invited one, ignoring case; the invitee can also decline it. Sign-up and
+sign-in auto-accept matching pending invitations (`acceptPendingInvitationsForUser`), and invite-only installs admit
+the address (`hasPendingInvitation`).
+
 A project refusal is worded by `projectAccessDeniedError`: it names the account
 (and its owner for an agent), the project and the missing access, so the person
 reading it in a terminal knows what to grant. Use it instead of a bare

@@ -248,6 +248,7 @@ model User {
   workspaceActivityEvents        WorkspaceActivityEvent[]
   // Inbound channel links created by this user
   channelLinksCreated            ChannelLink[]                   @relation("ChannelLinkCreatedBy")
+  inboundEmailsSent              InboundEmail[]                  @relation("InboundEmailSender")
   matrixPostsPosted              MatrixPostLog[]                 @relation("MatrixPostLogPostedBy")
   // Per-user favourites (polymorphic pins)
   favorites                      Favorite[]
@@ -286,6 +287,7 @@ model User {
   workflowPipelineRuns   WorkflowPipelineRun[]   @relation("WorkflowPipelineRunTriggeredBy")
   contentDrafts          ContentDraft[]          @relation("ContentDraftCreatedBy")
   teamInvitationsCreated TeamInvitation[]        @relation("TeamInvitationCreator")
+  projectInvitationsCreated ProjectInvitation[]  @relation("ProjectInvitationCreator")
   // PM Agent config
   pmAgentConfig          PMAgentConfig?
   // Deal Pipeline relations
@@ -725,6 +727,7 @@ model Workspace {
   weeklyNarratives WorkspaceWeeklyNarrative[]
   // Inbound channel links routed to this workspace (ADR-0023)
   channelLinks     ChannelLink[]
+  inboundEmails    InboundEmail[]
   // Ceremonies (ADR-0059)
   ceremonies          Ceremony[]
   ceremonyOccurrences CeremonyOccurrence[]
@@ -807,6 +810,7 @@ model ChannelLink {
   createdBy     User?           @relation("ChannelLinkCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   matrixPosts   MatrixPostLog[]
   outboundPosts OutboundPost[]
+  inboundEmails InboundEmail[]
 
   // One inbound row per conversation (ADR-0023's routing invariant), and one outbound
   // row per (room, kind): a room can carry decisions for one scope and meeting
@@ -822,6 +826,38 @@ model ChannelLink {
   @@index([projectId, direction, kind])
   @@index([workspaceId, direction, kind])
   @@index([serverIntegrationId])
+}
+
+/// One email accepted at an Email-in address (ChannelLink provider "email",
+/// D-0110..D-0112). The audit row and the idempotency key: Postmark retries a
+/// webhook that fails or times out, and the unique `messageId` turns the retry
+/// into a no-op. Rejected mail (unknown address, non-member, failed SPF/DKIM)
+/// is never stored, only reported. `processing` → `filed` | `failed`.
+model InboundEmail {
+  id              String   @id @default(cuid())
+  /// Postmark's MessageID for the inbound message.
+  messageId       String   @unique
+  channelLinkId   String?
+  workspaceId     String
+  senderUserId    String?
+  fromEmail       String
+  subject         String?
+  status          String   @default("processing")
+  knowledgePageId String?
+  attachmentCount Int      @default(0)
+  error           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  channelLink   ChannelLink?   @relation(fields: [channelLinkId], references: [id], onDelete: SetNull)
+  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sender        User?          @relation("InboundEmailSender", fields: [senderUserId], references: [id], onDelete: SetNull)
+  knowledgePage KnowledgePage? @relation(fields: [knowledgePageId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId])
+  @@index([channelLinkId])
+  @@index([senderUserId])
+  @@index([knowledgePageId])
 }
 
 /// One delivery of a producer's content to one outbound destination (a room or a
@@ -1538,6 +1574,7 @@ model Project {
   workspace             Workspace?                 @relation(fields: [workspaceId], references: [id])
   product               Product?                   @relation(fields: [productId], references: [id], onDelete: SetNull)
   projectMembers        ProjectMember[]
+  projectInvitations    ProjectInvitation[]
   slackConfig           SlackChannelConfig?
   channelLinks          ChannelLink[]
   transcriptionSessions TranscriptionSession[]
@@ -1863,6 +1900,30 @@ model TeamInvitation {
   @@index([token])
   @@index([email])
   @@index([teamId])
+  @@index([status])
+}
+
+/// An email invitation to one project, for someone outside its workspace (a
+/// guest). Accepting it creates a ProjectMember; that membership is what gives
+/// the guest the synthesized "guest" workspace role.
+model ProjectInvitation {
+  id          String    @id @default(cuid())
+  projectId   String
+  email       String
+  role        String    @default("editor") // "editor" | "viewer"
+  token       String    @unique
+  status      String    @default("pending") // "pending" | "accepted" | "declined" | "cancelled"
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+  acceptedAt  DateTime?
+  createdById String
+
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy User    @relation("ProjectInvitationCreator", fields: [createdById], references: [id])
+
+  @@unique([projectId, email])
+  @@index([email])
+  @@index([projectId])
   @@index([status])
 }
 
@@ -3857,6 +3918,10 @@ model KnowledgePage {
   linksFrom          PageLink[] @relation("PageLinkFrom")
   /// Pages whose `bodyDoc` links to this one.
   linksTo            PageLink[] @relation("PageLinkTo")
+  /// Files filed with this page (Email-in attachments); access follows the page.
+  documents          Document[]
+  /// The forwarded email this page was filed from, if any.
+  inboundEmails      InboundEmail[]
 
   @@index([workspaceId])
   @@index([projectId])
@@ -6260,14 +6325,20 @@ model Document {
   ingestionStatus String   @default("pending") // 'pending' | 'processing' | 'completed' | 'failed'
   chunkCount      Int      @default(0)
   ingestionError  String?
+  /// The Page this Document was filed with (Email-in, D-0112). Set, the
+  /// Document is visible only to people who can view that Page, in search and
+  /// in the document router; deleting the Page deletes it. Null: workspace-wide.
+  knowledgePageId String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  workspace  Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  uploadedBy User      @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
+  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  uploadedBy    User           @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
+  knowledgePage KnowledgePage? @relation(fields: [knowledgePageId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId])
   @@index([uploadedById])
+  @@index([knowledgePageId])
   @@index([sourceType])
   @@index([ingestionStatus])
 }

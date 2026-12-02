@@ -122,6 +122,11 @@ interface SendEmailParams {
   workspaceId?: string;
   /** Postmark Attachments array — e.g. an iCalendar invite. */
   attachments?: EmailAttachment[];
+  /**
+   * Extra MIME headers, e.g. `In-Reply-To` so a reply threads under the
+   * message it answers. Postmark only; the SMTP fallback leaves them off.
+   */
+  headers?: { Name: string; Value: string }[];
 }
 
 /**
@@ -142,7 +147,7 @@ export function isEmailDeliveryDisabled(): boolean {
  * env Postmark, then env SMTP — so Postmark wins when both are configured —
  * else "not configured". `EMAIL_DELIVERY_DISABLED` beats them all.
  */
-async function sendEmail({ to, subject, htmlBody, textBody, workspaceId, attachments }: SendEmailParams): Promise<void> {
+async function sendEmail({ to, subject, htmlBody, textBody, workspaceId, attachments, headers }: SendEmailParams): Promise<void> {
   if (isEmailDeliveryDisabled()) {
     throw new Error("Email delivery is disabled (EMAIL_DELIVERY_DISABLED)");
   }
@@ -182,6 +187,9 @@ async function sendEmail({ to, subject, htmlBody, textBody, workspaceId, attachm
       TextBody: textBody,
       MessageStream: "outbound",
       ...(attachments && attachments.length > 0 ? { Attachments: attachments } : {}),
+      ...(headers && headers.length > 0
+        ? { Headers: headers.map((h) => ({ Name: h.Name, Value: h.Value.replace(/[\r\n\0]/g, " ") })) }
+        : {}),
     }),
   });
 
@@ -849,6 +857,112 @@ If you weren't expecting to be added to this workspace, you can ignore this emai
 }
 
 /**
+ * Invite someone to a single project (a guest, ADR-0049's "project-only"
+ * access). Sent both to a new address, where the link lands on
+ * /project-invite/<token>, and to an existing account added by email.
+ */
+export async function sendProjectInvitationEmail(params: {
+  to: string;
+  projectName: string;
+  workspaceName: string;
+  inviterName: string;
+  role: string;
+  ctaUrl: string;
+}): Promise<void> {
+  const { to, projectName, workspaceName, inviterName, role, ctaUrl } = params;
+  const brandColor = EMAIL_BRAND_COLOR;
+  const appName = PRODUCT_NAME;
+  // Project, workspace and inviter names are user-written; escape them all.
+  const safeTo = escapeHtml(to);
+  const safeProjectName = escapeHtml(projectName);
+  const safeWorkspaceName = escapeHtml(workspaceName);
+  const safeInviterName = escapeHtml(inviterName);
+  const safeRole = escapeHtml(role);
+  const safeCtaUrl = escapeHtml(ctaUrl);
+
+  const htmlBody = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <meta name="supported-color-schemes" content="light">
+  <title>${safeInviterName} invited you to ${safeProjectName} on ${appName}</title>
+</head>
+<body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; background-color: #f9fafb;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="min-width: 100%; background-color: #f9fafb;">
+    <tr>
+      <td align="center" style="padding: 40px 20px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width: 480px; background-color: #ffffff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);">
+          <tr>
+            <td style="padding: 32px 32px 24px; text-align: center;">
+              <h1 style="margin: 0; font-size: 20px; font-weight: 600; color: #111827;">
+                You're invited to ${safeProjectName}
+              </h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 0 32px;">
+              <p style="margin: 0 0 24px; font-size: 15px; line-height: 1.6; color: #4b5563;">
+                <strong>${safeInviterName}</strong> invited you to the <strong>${safeProjectName}</strong> project in ${safeWorkspaceName} on ${appName}, as ${safeRole === "viewer" ? "a viewer" : "an editor"}. You'll see this project only.
+              </p>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td align="center" style="padding: 8px 0 24px;">
+                    <a href="${safeCtaUrl}" target="_blank" style="display: inline-block; padding: 14px 32px; background-color: ${brandColor}; color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 600; border-radius: 6px;">
+                      Open Project
+                    </a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin: 0 0 24px; font-size: 13px; line-height: 1.6; color: #6b7280;">
+                Sign in or create an account as <strong>${safeTo}</strong> — the invitation only works for that address.
+              </p>
+              <p style="margin: 0 0 8px; font-size: 13px; color: #6b7280;">
+                Or copy and paste this link into your browser:
+              </p>
+              <p style="margin: 0 0 24px; font-size: 12px; color: #9ca3af; word-break: break-all;">
+                ${safeCtaUrl}
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 24px 32px 32px;">
+              <p style="margin: 0; font-size: 13px; color: #9ca3af; border-top: 1px solid #e5e7eb; padding-top: 24px;">
+                If you weren't expecting this invitation, you can ignore this email.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+`.trim();
+
+  const textBody = `
+You're invited to ${projectName}
+
+${inviterName} invited you to the ${projectName} project in ${workspaceName} on ${appName}, as ${role === "viewer" ? "a viewer" : "an editor"}. You'll see this project only.
+
+Open the project: ${ctaUrl}
+
+Sign in or create an account as ${to} — the invitation only works for that address.
+
+If you weren't expecting this invitation, you can ignore this email.
+`.trim();
+
+  await sendEmail({
+    to,
+    subject: `${inviterName} invited you to ${projectName} on ${appName}`,
+    htmlBody,
+    textBody,
+  });
+}
+
+/**
  * Generate the notification footer HTML shared by assignment and mention emails
  *
  * `workspaceName` is attacker-writable text and the two settings URLs land in
@@ -1230,6 +1344,72 @@ export async function sendNotificationEmail(
     htmlBody,
     textBody,
     workspaceId: params.workspaceId,
+  });
+}
+
+export interface EmailInReceiptParams {
+  to: string;
+  /** The forwarded email's subject; the reply is "Re: <subject>". */
+  originalSubject: string;
+  /** The forwarded email's Message-ID header, so the reply threads under it. */
+  originalMessageId?: string | null;
+  pageTitle: string;
+  pageUrl: string;
+  /** "CLEAR" or "CLEAR / Project name". */
+  placeName: string;
+  attachmentNames: string[];
+  workspaceId: string;
+}
+
+/**
+ * The reply Email-in sends after filing a forwarded email (ticket plum.owl):
+ * what was filed, where, and a link. Built on `buildNotificationEmail`, which
+ * escapes every user-written string (subject, file names) for the HTML body.
+ */
+export function buildEmailInReceiptEmail(params: EmailInReceiptParams): {
+  subject: string;
+  htmlBody: string;
+  textBody: string;
+} {
+  const count = params.attachmentNames.length;
+  const files = count === 0 ? "" : count === 1 ? " and 1 attachment" : ` and ${count} attachments`;
+  const lines = [`Filed in ${params.placeName}${files}.`];
+  const markdownLines = [`Filed in **${params.placeName}**${files}: [${params.pageTitle}](${params.pageUrl})`];
+  if (count > 0) {
+    lines.push("", ...params.attachmentNames.map((name) => `- ${name}`));
+    markdownLines.push("", ...params.attachmentNames.map((name) => `- ${name}`));
+  }
+  lines.push("", `Open it: ${params.pageUrl}`);
+  const built = buildNotificationEmail({
+    to: params.to,
+    title: `Filed: ${params.pageTitle}`,
+    message: lines.join("\n"),
+    markdown: markdownLines.join("\n"),
+    actionUrl: params.pageUrl,
+  });
+  const original = params.originalSubject.trim();
+  return {
+    ...built,
+    subject: original ? (/^re:/i.test(original) ? original : `Re: ${original}`) : built.subject,
+  };
+}
+
+/** Send the Email-in reply, threaded under the forwarded message when its id is known. */
+export async function sendEmailInReceiptEmail(params: EmailInReceiptParams): Promise<void> {
+  const { subject, htmlBody, textBody } = buildEmailInReceiptEmail(params);
+  const messageId = params.originalMessageId?.trim();
+  await sendEmail({
+    to: params.to,
+    subject,
+    htmlBody,
+    textBody,
+    workspaceId: params.workspaceId,
+    headers: messageId
+      ? [
+          { Name: "In-Reply-To", Value: messageId },
+          { Name: "References", Value: messageId },
+        ]
+      : undefined,
   });
 }
 

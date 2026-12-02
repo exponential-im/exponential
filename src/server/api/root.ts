@@ -16,12 +16,14 @@ import { workflowRouter } from "./routers/workflow";
 import { transcriptionRouter } from "./routers/transcription";
 import { githubRouter } from "./routers/github";
 import { channelLinkRouter } from "./routers/channelLink";
+import { emailInRouter } from "./routers/emailIn";
 import { noteRouter } from "./routers/note";
 import { exerciseRouter } from "./routers/exercise";
 import { mastraRouter } from "./routers/mastra";
 import { integrationRouter } from "./routers/integration";
 import { integrationPermissionRouter } from "./routers/integrationPermission";
 import { teamRouter } from "./routers/team";
+import { projectInvitationRouter } from "./routers/projectInvitation";
 import { slackRouter } from "./routers/slack";
 import { aiInteractionRouter } from "./routers/aiInteraction";
 import { calendarRouter } from "./routers/calendar";
@@ -129,12 +131,14 @@ export const appRouter = createTRPCRouter({
   transcription: transcriptionRouter,
   github: githubRouter,
   channelLink: channelLinkRouter,
+  emailIn: emailInRouter,
   note: noteRouter,
   exercise: exerciseRouter,
   mastra: mastraRouter,
   integration: integrationRouter,
   integrationPermission: integrationPermissionRouter,
   team: teamRouter,
+  projectInvitation: projectInvitationRouter,
   slack: slackRouter,
   aiInteraction: aiInteractionRouter,
   calendar: calendarRouter,

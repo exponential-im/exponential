@@ -4,7 +4,7 @@ description: Track where your time goes with a timer, let an agent propose the r
 icon: IconClock
 order: 5
 sidebarTitle: Time tracking
-updated: 2026-09-28
+updated: 2026-12-02
 ---
 
 Time tracking shows where your days actually went: per action, per project and per product. Time reaches Exponential in two ways. **You record it** — a timer from the Chrome extension, or an entry from the CLI — and it is always treated as correct. Or **an agent proposes it** — an [external agent](/docs/developers/external-agents) logs time on your behalf, for example from yesterday's AI coding conversations — and it shows on your Time page straight away but counts for nothing until you confirm it. Most people use both: the agent fills in the work it can see, and you time the calls, whiteboard sessions and reading it can't.
@@ -13,15 +13,45 @@ Time tracking shows where your days actually went: per action, per project and p
 
 ## Where to find it
 
-Open [Time](/time) — it is in the sidebar just below **Today**. The header shows your totals for **Today** and this **Week**. Use the **Day** / **Week** switch to change view, and the workspace menu (**All workspaces** by default) to narrow it to one workspace.
+Open [Time](/time) — it is in the sidebar just below **Today**. Use the **Day** / **Week** / **Month** / **Year** switch to change view, and the workspace menu (**All workspaces** by default) to narrow it to one workspace.
+
+In Week, Month and Year, the header shows the total as **calendar time**, with **session time** next to it:
+
+- **Calendar time** counts each minute once, however many sessions ran in parallel. It is the number to give a client.
+- **Session time** is the plain total of your entries. With several AI sessions running at once it can be many times your calendar time.
+
+With one workspace selected, every figure is that workspace's **share** of your calendar time. The workspaces always add up to your total, never more. Choose how a minute shared by several sessions is divided with the split menu:
+
+| Split | What happens to a shared minute |
+|---|---|
+| **Split by session** | Divided evenly between the sessions. Two CLEAR sessions and one Exponential session give CLEAR two thirds. |
+| **Split by workspace** | Divided evenly between the workspaces, however many sessions each had open. In the same example CLEAR and Exponential get half each. |
+| **Primary workspace** | Pick the workspace you bill first. Whenever it is in the minute, it gets the whole minute; minutes it isn't in are split by workspace. |
+
+Your choice, and your primary workspace, are remembered in this browser.
+
+Turn on **Confirmed only** to count only time you have confirmed. The header tells you how many days still have time to confirm.
 
 ## How to read the Week view
 
-The week view lists your time entries grouped by day, most recent first, with three reports underneath:
+The week view lists your time entries grouped by day, most recent first. Each day shows its calendar time; hover it to see the session time. Pick any other range with the date picker. Underneath are the reports, all in calendar time, so each one adds up to the total:
 
+- **By workspace** — each workspace's share (only with **All workspaces**)
 - **By project** — hours per project
 - **By action (top 10)** — the actions that took the most time
 - **Daily totals** — hours per day across the range
+
+## How to read the Month view
+
+The month view is built for billing: pick a month with the arrows or the month picker, and you get every day of it with its calendar time, a subtotal per week, and the same reports as the week view. Click a day to open it in the Day view. The month is in the page address, so a link opens the same month.
+
+## How to read the Year view
+
+The year view lists every month with its calendar time (hover for session time) and how many of its days still have time to confirm. Pick the year with the arrows. The reports underneath cover the whole year, with **Monthly totals** in place of daily ones. Click a month to open it in the Month view.
+
+## How to export your time
+
+In the Week, Month or Year view, select **Export CSV**. You get one row per day and action, with its workspace, product, project and ticket, its calendar minutes and its session minutes. The calendar minutes add up to the total in the header. To send a client their hours, select their workspace, turn on **Confirmed only**, and export the month.
 
 Click any entry to edit it. You can change when it **Started** and **Ended**, **Reassign** it to a different action, or delete it.
 

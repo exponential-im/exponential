@@ -1,3 +1,5 @@
+import { MAX_RANGE_BOUNDARIES } from "~/server/services/timeEntry/rangeReport";
+import { isValidDay, isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "~/lib/time/rangeBoundaries";
 import { z } from "zod";
 
 import { TRPCError } from "@trpc/server";
@@ -372,6 +374,54 @@ export const timeEntryRouter = createTRPCRouter({
         dayStart: input.date,
         dayEnd: new Date(input.date.getTime() + 24 * 60 * 60 * 1000),
         workspaceId: input.workspaceId ?? null,
+      });
+    }),
+
+  /**
+   * Week, custom-range and Month totals as calendar time (ticket 1033
+   * icy.mango): each minute counted once, overlaps split evenly. `boundaries`
+   * are the day starts in the caller's timezone plus the end of the last day,
+   * so day i is `[boundaries[i], boundaries[i+1])`. With `workspaceId`, every
+   * figure is that workspace's share. An agent key reads its OWNER's time.
+   */
+  rangeReport: apiKeyMiddleware
+    .input(
+      z
+        .object({
+          // First and last day (inclusive) in the caller's timezone; the server
+          // turns them into local midnights, so a year stays a short GET URL.
+          from: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+          to: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+          timeZone: z.string().refine(isValidTimeZone, { message: "Unknown time zone" }),
+          workspaceId: z.string().nullish(),
+          confirmedOnly: z.boolean().optional(),
+          // How a minute shared by several entries is divided (dayReport.ts).
+          split: z
+            .object({
+              mode: z.enum(["session", "workspace", "primary"]),
+              primaryWorkspaceId: z.string().nullish(),
+            })
+            .optional(),
+        })
+        // Up to ~13 months: a year for a client report, with slack for a
+        // range picked from mid-month to mid-month.
+        .refine((v) => v.from <= v.to, { message: "from must not be after to", path: ["to"] }),
+    )
+    .query(async ({ ctx, input }) => {
+      // Checked on the two dates, before any boundary is built: a span of
+      // centuries is refused without looping over it.
+      if (rangeDayCount(input.from, input.to) + 1 > MAX_RANGE_BOUNDARIES) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Range too long: at most about 13 months" });
+      }
+      const boundaries = zonedDayBoundaries(input.from, input.to, input.timeZone);
+      const principal = await resolveTimeEntryPrincipal(ctx);
+      const service = new TimeEntryService(ctx.db);
+      return service.rangeReport({
+        userId: principal.ownerUserId,
+        boundaries,
+        workspaceId: input.workspaceId ?? null,
+        confirmedOnly: input.confirmedOnly ?? false,
+        split: input.split,
       });
     }),
 

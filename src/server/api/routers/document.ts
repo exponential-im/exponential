@@ -23,11 +23,15 @@ import {
   keyForDocument,
 } from "~/lib/s3";
 import { extractText } from "~/lib/document-parser";
+import { isOwnBlobUrl } from "~/server/services/emailIn/attachmentIngest";
+import { deleteAttachmentFile } from "~/server/services/emailIn/pageAttachments";
+import { ensurePageAccess, loadPageForAccess } from "~/server/services/pages/access";
 import { getKnowledgeService } from "~/server/services/KnowledgeService";
 import { DocumentSource } from "~/server/services/embedding/sources/DocumentSource";
 import {
   assertWorkspaceMembership,
   assertWorkspaceWriteRole,
+  buildKnowledgePageAccessWhere,
 } from "~/server/services/access";
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -57,12 +61,29 @@ const PRESIGNED_URL_TTL_SECONDS = 3600;
  * Throws NOT_FOUND otherwise (we deliberately use NOT_FOUND for both
  * "doesn't exist" and "wrong workspace" to avoid leaking existence).
  */
+/**
+ * Documents a user may see in a workspace: the workspace-wide ones, and those
+ * filed with a Page (Email-in attachments, D-0112) only when they can view
+ * that Page.
+ */
+function documentAccessWhere(userId: string): Prisma.DocumentWhereInput {
+  return {
+    OR: [
+      { knowledgePageId: null },
+      { knowledgePage: buildKnowledgePageAccessWhere(userId) },
+    ],
+  };
+}
+
 async function getDocumentInWorkspace(
   db: typeof dbInstance,
   documentId: string,
   workspaceId: string,
+  userId: string,
 ) {
-  const doc = await db.document.findUnique({ where: { id: documentId } });
+  const doc = await db.document.findFirst({
+    where: { AND: [{ id: documentId }, documentAccessWhere(userId)] },
+  });
   if (!doc || doc.workspaceId !== workspaceId) {
     throw new TRPCError({
       code: "NOT_FOUND",
@@ -132,6 +153,7 @@ export const documentRouter = createTRPCRouter({
       const limit = input.limit ?? DEFAULT_LIST_LIMIT;
 
       const where: Prisma.DocumentWhereInput = {
+        AND: [documentAccessWhere(userId)],
         workspaceId: input.workspaceId,
         ...(input.sourceType ? { sourceType: input.sourceType } : {}),
         ...(input.ingestionStatus
@@ -170,7 +192,7 @@ export const documentRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
       await assertWorkspaceMembership(ctx.db, userId, input.workspaceId);
-      return getDocumentInWorkspace(ctx.db, input.id, input.workspaceId);
+      return getDocumentInWorkspace(ctx.db, input.id, input.workspaceId, userId);
     }),
 
   // ──────────────────────────────────────────────────────────────────
@@ -192,7 +214,14 @@ export const documentRouter = createTRPCRouter({
         ctx.db,
         input.id,
         input.workspaceId,
+        userId,
       );
+      // Email-in attachments live on Vercel Blob, not S3: their stored URL is
+      // the download link.
+      if (!doc.s3Key && doc.sourceType === "email_attachment" && isOwnBlobUrl(doc.sourceUri)) {
+        // A Blob URL does not expire, so don't claim it does.
+        return { url: doc.sourceUri!, expiresAt: null };
+      }
       if (!doc.s3Key) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
@@ -389,6 +418,7 @@ export const documentRouter = createTRPCRouter({
         ctx.db,
         input.id,
         input.workspaceId,
+        userId,
       );
 
       // 1. Delete S3 object (if any). Tolerate failures so a stale row
@@ -403,6 +433,18 @@ export const documentRouter = createTRPCRouter({
           );
         }
       }
+
+      // A Document filed under a Page belongs to that Page: removing it
+      // changes the Page, so it takes edit access to the Page, not view.
+      if (doc.knowledgePageId) {
+        const page = await loadPageForAccess(ctx.db, doc.knowledgePageId);
+        await ensurePageAccess(ctx.db, userId, page, "edit");
+      }
+
+      // An Email-in attachment lives on Vercel Blob at a public URL instead.
+      // Only a page-tied Document, past the edit check above, may delete one:
+      // any member can create an unattached Document naming any Blob URL.
+      if (doc.knowledgePageId) await deleteAttachmentFile(doc);
 
       // 2. Delete KnowledgeChunk rows for this document.
       //    Scoped by sourceType + sourceId (workspaceId is on chunks but

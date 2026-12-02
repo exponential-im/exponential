@@ -7,7 +7,7 @@ import { getSignUpMode } from "~/server/services/instance/instanceSettings";
  * account: existing users are never refused here.
  *
  * - `open` (the default, and exponential.im): yes.
- * - `invite-only`: only with a pending, unexpired workspace or team invitation
+ * - `invite-only`: only with a pending, unexpired workspace, team or project invitation
  *   for that address — accepting it is what `onUserCreated` then does.
  */
 export async function mayCreateAccount(
@@ -21,7 +21,7 @@ export async function mayCreateAccount(
 }
 
 /**
- * A pending, unexpired workspace or team invitation for this address. Case-
+ * A pending, unexpired workspace, team or project invitation for this address. Case-
  * insensitive: Auth.js lowercases the sign-in address, but an invitation keeps
  * whatever case the inviter typed.
  */
@@ -31,9 +31,10 @@ export async function hasPendingInvitation(db: PrismaClient, email: string, now:
     status: "pending",
     expiresAt: { gt: now },
   };
-  const [workspaceInvite, teamInvite] = await Promise.all([
+  const [workspaceInvite, teamInvite, projectInvite] = await Promise.all([
     db.workspaceInvitation.findFirst({ where, select: { id: true } }),
     db.teamInvitation.findFirst({ where, select: { id: true } }),
+    db.projectInvitation.findFirst({ where, select: { id: true } }),
   ]);
-  return workspaceInvite !== null || teamInvite !== null;
+  return workspaceInvite !== null || teamInvite !== null || projectInvite !== null;
 }
