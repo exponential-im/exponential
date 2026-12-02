@@ -230,6 +230,36 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     expect(owner.id).toBeTruthy();
   });
 
+  it("takes over a claim whose request died, reusing the Page it had created", async () => {
+    const { owner, address, workspace } = await workspaceWithAddress();
+    const body = inboundPayload({
+      to: address,
+      from: owner.email!,
+      messageId: "postmark-message-2",
+      attachments: [
+        { Name: "a.pdf", Content: Buffer.from("%PDF-1.4").toString("base64"), ContentType: "application/pdf" },
+      ],
+    });
+    expect(await (await post(body)).json()).toEqual({ status: "filed" });
+    const page = await db.knowledgePage.findFirstOrThrow({ where: { workspaceId: workspace.id } });
+
+    // As if the first request died after creating the Page: the claim is stuck
+    // in processing with no Documents.
+    await db.document.deleteMany({ where: { knowledgePageId: page.id } });
+    await db.$executeRaw`UPDATE "InboundEmail" SET status = 'processing', "updatedAt" = now() - interval '1 minute' WHERE "messageId" = 'postmark-message-2'`;
+
+    // Inside the lease: still a duplicate.
+    expect(await (await post(body)).json()).toEqual({ status: "duplicate" });
+
+    await db.$executeRaw`UPDATE "InboundEmail" SET "updatedAt" = now() - interval '10 minutes' WHERE "messageId" = 'postmark-message-2'`;
+    expect(await (await post(body)).json()).toEqual({ status: "filed" });
+
+    expect(await db.knowledgePage.count({ where: { workspaceId: workspace.id } })).toBe(1);
+    expect(await db.document.count({ where: { knowledgePageId: page.id } })).toBe(1);
+    const paths = storeFile.mock.calls.map(([path]) => path);
+    expect(new Set(paths).size).toBe(1);
+  });
+
   it("keeps the project's address from members outside a restricted project", async () => {
     const { workspace, project } = await workspaceWithAddress({ project: { isRestricted: true } });
     const outsider = await createUser(db);

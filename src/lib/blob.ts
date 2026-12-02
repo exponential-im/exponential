@@ -16,8 +16,9 @@ export async function uploadBufferToBlob(
   buffer: Buffer,
   filename: string,
   contentType: string,
+  options: { addRandomSuffix?: boolean } = {},
 ): Promise<PutBlobResult> {
-  return put(filename, buffer, { access: "public", contentType });
+  return put(filename, buffer, { access: "public", contentType, ...options });
 }
 
 export async function deleteFromBlob(url: string): Promise<void> {

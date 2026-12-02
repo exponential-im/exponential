@@ -16,6 +16,7 @@
  *
  * Email content is data. Nothing in it is ever run or followed.
  */
+import { createHmac } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { Prisma } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
@@ -37,12 +38,18 @@ import { htmlToMarkdown } from "~/lib/content/contentFormat";
 import { TEXT_LIMITS } from "~/lib/text-limits";
 import { getWorkspaceMembership } from "~/server/services/access";
 import { resolveChannelLink } from "~/server/services/channelLinkService";
+import { pageWebUrl } from "~/server/services/pages/pageUrl";
 import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServer";
 
 /** Largest single attachment filed. Postmark caps a whole inbound message at 35 MB. */
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 /** Most attachments filed from one email. */
 export const MAX_ATTACHMENTS = 20;
+/**
+ * A claim still `processing` after this long belongs to a request that died
+ * (the webhook's maxDuration is 60 s), so a retry may take it over.
+ */
+export const PROCESSING_LEASE_MS = 5 * 60 * 1000;
 
 /** Types `extractText` can read; anything else is stored but not searchable. */
 const EXTRACTABLE_MIMES = new Set([
@@ -80,6 +87,10 @@ export interface StoredFile {
 
 /** Side effects, injected so tests run without Vercel Blob or Postmark. */
 export interface InboundDeps {
+  /**
+   * Store a file at exactly `path`, overwriting what is there, so a retry of
+   * the same email stores its files at the same URLs.
+   */
   storeFile: (path: string, bytes: Buffer, contentType: string) => Promise<StoredFile>;
   createPage: (
     sender: { id: string; email: string; name: string | null },
@@ -159,8 +170,10 @@ async function resolveAddress(db: PrismaClient, payload: PostmarkInbound) {
 }
 
 /**
- * Claim the message for processing. A retry of a message already filed (or
- * in flight) is a duplicate; a retry of one that failed is reprocessed.
+ * Claim the message for processing. A retry of a message already filed, or
+ * still in flight, is a duplicate. A retry of one that failed, or whose claim
+ * outlived its lease because the request died, is reprocessed; it carries the
+ * Page that attempt created, if any, so the retry reuses it.
  */
 async function claimMessage(
   db: PrismaClient,
@@ -172,22 +185,30 @@ async function claimMessage(
     fromEmail: string;
     subject: string | null;
   },
-): Promise<{ id: string } | { duplicateOf: string }> {
+): Promise<{ id: string; knowledgePageId: string | null } | { duplicateOf: string }> {
   const existing = await db.inboundEmail.findUnique({
     where: { messageId: data.messageId },
-    select: { id: true, status: true },
+    select: { id: true, status: true, knowledgePageId: true },
   });
   if (existing) {
-    if (existing.status !== "failed") return { duplicateOf: existing.id };
+    // Retaking a claim refreshes updatedAt, which restarts the lease.
     const claimed = await db.inboundEmail.updateMany({
-      where: { id: existing.id, status: "failed" },
+      where: {
+        id: existing.id,
+        OR: [
+          { status: "failed" },
+          { status: "processing", updatedAt: { lt: new Date(Date.now() - PROCESSING_LEASE_MS) } },
+        ],
+      },
       data: { status: "processing", error: null },
     });
-    return claimed.count === 1 ? { id: existing.id } : { duplicateOf: existing.id };
+    return claimed.count === 1
+      ? { id: existing.id, knowledgePageId: existing.knowledgePageId }
+      : { duplicateOf: existing.id };
   }
   try {
     const row = await db.inboundEmail.create({ data, select: { id: true } });
-    return row;
+    return { id: row.id, knowledgePageId: null };
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
       const row = await db.inboundEmail.findUnique({
@@ -247,6 +268,7 @@ export async function handleInboundEmail(
   try {
     return await fileEmail(db, payload, deps, {
       inboundEmailId: claim.id,
+      existingPageId: claim.knowledgePageId,
       link,
       sender: { id: sender.id, email: sender.email, name: sender.name },
       subject,
@@ -274,12 +296,15 @@ async function fileEmail(
   deps: InboundDeps,
   ctx: {
     inboundEmailId: string;
+    /** The Page an earlier, failed attempt at this email created. */
+    existingPageId: string | null;
     link: { id: string; workspaceId: string; projectId: string | null };
     sender: { id: string; email: string; name: string | null };
     subject: string;
   },
 ): Promise<InboundOutcome> {
-  const { inboundEmailId, link, sender, subject } = ctx;
+  const { inboundEmailId, existingPageId, link, sender, subject } = ctx;
+  const folder = emailFolder(link.workspaceId, inboundEmailId);
 
   // Store the files first: the Page body links to them.
   const candidates = fileableAttachments(payload);
@@ -299,7 +324,7 @@ async function fileEmail(
     }
     const mimeType = attachment.ContentType.split(";")[0]!.trim().toLowerCase();
     const file = await deps.storeFile(
-      `email-in/${link.workspaceId}/${inboundEmailId}/${stored.length + 1}-${safeFileName(attachment.Name)}`,
+      `${folder}/${stored.length + 1}-${safeFileName(attachment.Name)}`,
       bytes,
       mimeType || "application/octet-stream",
     );
@@ -339,20 +364,42 @@ async function fileEmail(
   );
   const body = `${header}\n\n---\n\n${bodyText || "_(empty body)_"}\n${attachmentSection}`;
 
-  const page = await deps.createPage(sender, {
-    workspaceId: link.workspaceId,
-    projectId: link.projectId,
-    title,
-    body,
-    source: `Email from ${sender.email}${sentAt ? `, ${sentAt.toISOString().slice(0, 10)}` : ""}`.slice(0, 500),
-    asOf: sentAt,
-    note: "Filed from a forwarded email (Email-in)",
-  });
+  // A retry reuses the Page an earlier attempt created. Its body links the same
+  // file URLs, because the paths are the same and storeFile overwrites.
+  const reused = existingPageId
+    ? await db.knowledgePage.findFirst({
+        where: { id: existingPageId, workspaceId: link.workspaceId },
+        select: { id: true, workspace: { select: { slug: true } } },
+      })
+    : null;
+  const page = reused
+    ? { id: reused.id, url: reused.workspace ? pageWebUrl(reused.workspace.slug, reused.id) : null }
+    : await deps.createPage(sender, {
+        workspaceId: link.workspaceId,
+        projectId: link.projectId,
+        title,
+        body,
+        source: `Email from ${sender.email}${sentAt ? `, ${sentAt.toISOString().slice(0, 10)}` : ""}`.slice(0, 500),
+        asOf: sentAt,
+        note: "Filed from a forwarded email (Email-in)",
+      });
+  if (!reused) {
+    // Recorded before anything else can fail, so a retry finds it.
+    await db.inboundEmail.update({
+      where: { id: inboundEmailId },
+      data: { knowledgePageId: page.id },
+    });
+  }
 
-  const documentIds: string[] = [];
-  for (const file of stored) {
-    const document = await db.document.create({
-      data: {
+  // The Documents and the filed status land together or not at all. Any
+  // Documents for this Page are replaced, so a retry never doubles them.
+  const written = await db.$transaction([
+    db.document.deleteMany({
+      where: { knowledgePageId: page.id, sourceType: "email_attachment" },
+    }),
+    ...stored.map((file) =>
+      db.document.create({
+        data: {
         workspaceId: link.workspaceId,
         uploadedById: sender.id,
         knowledgePageId: page.id,
@@ -366,16 +413,16 @@ async function fileEmail(
         // cannot read is stored for download only.
         ingestionStatus: file.extractable ? "pending" : "failed",
         ingestionError: file.extractable ? null : `Text extraction does not support ${file.mimeType}`,
-      },
-      select: { id: true },
-    });
-    documentIds.push(document.id);
-  }
-
-  await db.inboundEmail.update({
-    where: { id: inboundEmailId },
-    data: { status: "filed", knowledgePageId: page.id, attachmentCount: documentIds.length, error: null },
-  });
+        },
+        select: { id: true },
+      }),
+    ),
+    db.inboundEmail.update({
+      where: { id: inboundEmailId },
+      data: { status: "filed", knowledgePageId: page.id, attachmentCount: stored.length, error: null },
+    }),
+  ]);
+  const documentIds = (written.slice(1, 1 + stored.length) as { id: string }[]).map((d) => d.id);
 
   const pageUrl = page.url ?? "";
   let replied = false;
@@ -406,4 +453,16 @@ async function fileEmail(
   }
 
   return { status: "filed", inboundEmailId, pageId: page.id, pageUrl, documentIds, replied };
+}
+
+/**
+ * Where an email's files are stored. The same email always maps to the same
+ * folder, so a retry overwrites its own files instead of adding copies. The
+ * HMAC segment keeps the public URL unguessable, which the random suffix Blob
+ * would otherwise add did.
+ */
+function emailFolder(workspaceId: string, inboundEmailId: string): string {
+  const key = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET ?? "";
+  const secret = createHmac("sha256", key).update(`email-in:${inboundEmailId}`).digest("hex").slice(0, 24);
+  return `email-in/${workspaceId}/${inboundEmailId}-${secret}`;
 }

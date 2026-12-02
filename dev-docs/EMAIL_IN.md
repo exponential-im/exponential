@@ -27,10 +27,14 @@ D-0112 (body becomes a Page, attachments are Documents tied to it).
    because Postmark prepends its own. A failure is dropped with **no reply**
    and reported (`area: emailIn.rejected`, no ticket filed).
 4. **Filing.** `InboundEmail` (unique on Postmark's `MessageID`) makes a
-   retry a no-op. Attachments go to Vercel Blob, then the Page is created
-   through `page.create` as the sender (its placement checks apply), then one
-   `Document` per attachment with `knowledgePageId` set and
-   `ingestionStatus: pending`.
+   retry of a filed email a no-op. Attachments go to Vercel Blob at a fixed
+   path per email, then the Page is created through `page.create` as the
+   sender (its placement checks apply) and its id is recorded on the row, then
+   one `Document` per attachment (`knowledgePageId` set, `ingestionStatus:
+   pending`) is written in the same transaction that marks the row filed. A
+   retry after a failure, or after a claim stuck in `processing` for over five
+   minutes (the request died), reuses that Page and overwrites the same files,
+   so it never files the email twice.
 5. **Reply.** `sendEmailInReceiptEmail` answers on the original subject,
    threaded with `In-Reply-To`, listing what was filed and linking the Page.
 6. **Search.** The Page is embedded like any Page. Attachments are extracted
@@ -61,5 +65,5 @@ Email content is data. V1 never runs or follows anything written in an email.
   images (signature logos) are skipped. Text is extracted from PDF, DOCX,
   plain text, Markdown, CSV and HTML; other types are stored but not
   searchable.
-- Attachment files are public Blob URLs with a random suffix, as Page images
-  are. Anyone holding the link can download the file.
+- Attachment files are public Blob URLs under an HMAC-derived folder name
+  (keyed on `AUTH_SECRET`), so they cannot be guessed. Anyone holding the link can download the file.

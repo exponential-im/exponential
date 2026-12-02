@@ -42,7 +42,8 @@ const createCaller = createCallerFactory(appRouter);
 
 const deps: InboundDeps = {
   storeFile: async (path, bytes, contentType) => {
-    const blob = await uploadBufferToBlob(bytes, path, contentType);
+    // A fixed path (the service makes it unguessable), so a retry overwrites.
+    const blob = await uploadBufferToBlob(bytes, path, contentType, { addRandomSuffix: false });
     return { url: blob.url };
   },
   // Created as the sender, so `page.create`'s placement checks, revision and
