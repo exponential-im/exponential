@@ -24,6 +24,7 @@ import {
 } from "~/lib/s3";
 import { extractText } from "~/lib/document-parser";
 import { isOwnBlobUrl } from "~/server/services/emailIn/attachmentIngest";
+import { deleteAttachmentFile } from "~/server/services/emailIn/pageAttachments";
 import { getKnowledgeService } from "~/server/services/KnowledgeService";
 import { DocumentSource } from "~/server/services/embedding/sources/DocumentSource";
 import {
@@ -433,6 +434,9 @@ export const documentRouter = createTRPCRouter({
           );
         }
       }
+
+      // An Email-in attachment lives on Vercel Blob at a public URL instead.
+      await deleteAttachmentFile(doc);
 
       // 2. Delete KnowledgeChunk rows for this document.
       //    Scoped by sourceType + sourceId (workspaceId is on chunks but

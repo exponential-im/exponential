@@ -27,7 +27,10 @@ vi.mock("~/server/services/EmailService", async (importOriginal) => ({
   sendEmailInReceiptEmail: (params: unknown) => sendReply(params),
 }));
 vi.mock("~/server/services/embedding/EmbeddingTriggerService", () => ({
-  getEmbeddingTriggerService: () => ({ triggerPageEmbedding: () => undefined }),
+  getEmbeddingTriggerService: () => ({
+    triggerPageEmbedding: () => undefined,
+    clearPageChunks: async () => undefined,
+  }),
 }));
 
 const { POST } = await import("../email/route");
@@ -278,6 +281,52 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     expect(await response.json()).toEqual({ status: "filed" });
     expect(await db.knowledgePage.count({ where: { workspaceId: workspace.id } })).toBe(1);
     expect(await db.knowledgePage.count({ where: { workspaceId: other.workspace.id } })).toBe(0);
+  });
+
+  it("deletes an attachment's file and chunks with its Document or its Page", async () => {
+    const { owner, address, workspace } = await workspaceWithAddress();
+    const pdf = { Content: Buffer.from("%PDF-1.4").toString("base64"), ContentType: "application/pdf" };
+    expect(
+      await (
+        await post(
+          inboundPayload({
+            to: address,
+            from: owner.email!,
+            attachments: [
+              { Name: "a.pdf", ...pdf },
+              { Name: "b.pdf", ...pdf },
+            ],
+          }),
+        )
+      ).json(),
+    ).toEqual({ status: "filed" });
+    const page = await db.knowledgePage.findFirstOrThrow({ where: { workspaceId: workspace.id } });
+    const [first, second] = await db.document.findMany({
+      where: { knowledgePageId: page.id },
+      orderBy: { title: "asc" },
+    });
+    for (const doc of [first!, second!]) {
+      await db.knowledgeChunk.create({
+        data: {
+          sourceType: "document",
+          sourceId: doc.id,
+          workspaceId: workspace.id,
+          userId: owner.id,
+          chunkIndex: 0,
+          content: "x",
+        },
+      });
+    }
+    const caller = createTestCaller(owner.id);
+
+    await caller.document.delete({ workspaceId: workspace.id, id: first!.id });
+    expect(deleteFile).toHaveBeenCalledWith(first!.sourceUri);
+    expect(await db.knowledgeChunk.count({ where: { sourceId: first!.id } })).toBe(0);
+
+    await caller.page.delete({ id: page.id });
+    expect(deleteFile).toHaveBeenCalledWith(second!.sourceUri);
+    expect(await db.document.count({ where: { id: second!.id } })).toBe(0);
+    expect(await db.knowledgeChunk.count({ where: { sourceId: second!.id } })).toBe(0);
   });
 
   it("drops a viewer's email and deletes the files it had stored", async () => {

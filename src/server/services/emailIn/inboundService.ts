@@ -420,7 +420,14 @@ async function fileEmail(
 
   // The Documents and the filed status land together or not at all. Any
   // Documents for this Page are replaced, so a retry never doubles them.
+  const replaced = await db.document.findMany({
+    where: { knowledgePageId: page.id, sourceType: "email_attachment" },
+    select: { id: true },
+  });
   const written = await db.$transaction([
+    db.knowledgeChunk.deleteMany({
+      where: { sourceType: "document", sourceId: { in: replaced.map((d) => d.id) } },
+    }),
     db.document.deleteMany({
       where: { knowledgePageId: page.id, sourceType: "email_attachment" },
     }),
@@ -449,7 +456,7 @@ async function fileEmail(
       data: { status: "filed", knowledgePageId: page.id, attachmentCount: stored.length, error: null },
     }),
   ]);
-  const documentIds = (written.slice(1, 1 + stored.length) as { id: string }[]).map((d) => d.id);
+  const documentIds = (written.slice(2, 2 + stored.length) as { id: string }[]).map((d) => d.id);
 
   const pageUrl = page.url ?? "";
   let replied = false;

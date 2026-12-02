@@ -90,6 +90,7 @@ import {
 } from "~/server/services/access";
 import { emitNotification } from "~/server/services/notifications/emit/emitNotification";
 import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
+import { deletePageDocuments } from "~/server/services/emailIn/pageAttachments";
 
 /**
  * Canonical ProseMirror document shape for a Page body (ADR-0024). Same loose
@@ -2845,6 +2846,9 @@ export const pageRouter = createTRPCRouter({
       const page = await loadPageForAccess(ctx.db, input.id);
       assertNotRow(page, "deleting");
       await ensurePageAccess(ctx.db, ctx.session.user.id, page, "edit");
+      // Email-in attachments filed under the Page: their public files and
+      // chunks go too, not only the rows the foreign key would cascade.
+      await deletePageDocuments(ctx.db, input.id);
       await ctx.db.knowledgePage.delete({ where: { id: input.id } });
       // Drop the Page's chunks from the Knowledge index so search can't return
       // a deleted page.
