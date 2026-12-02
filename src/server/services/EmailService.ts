@@ -122,6 +122,11 @@ interface SendEmailParams {
   workspaceId?: string;
   /** Postmark Attachments array — e.g. an iCalendar invite. */
   attachments?: EmailAttachment[];
+  /**
+   * Extra MIME headers, e.g. `In-Reply-To` so a reply threads under the
+   * message it answers. Postmark only; the SMTP fallback leaves them off.
+   */
+  headers?: { Name: string; Value: string }[];
 }
 
 /**
@@ -142,7 +147,7 @@ export function isEmailDeliveryDisabled(): boolean {
  * env Postmark, then env SMTP — so Postmark wins when both are configured —
  * else "not configured". `EMAIL_DELIVERY_DISABLED` beats them all.
  */
-async function sendEmail({ to, subject, htmlBody, textBody, workspaceId, attachments }: SendEmailParams): Promise<void> {
+async function sendEmail({ to, subject, htmlBody, textBody, workspaceId, attachments, headers }: SendEmailParams): Promise<void> {
   if (isEmailDeliveryDisabled()) {
     throw new Error("Email delivery is disabled (EMAIL_DELIVERY_DISABLED)");
   }
@@ -182,6 +187,9 @@ async function sendEmail({ to, subject, htmlBody, textBody, workspaceId, attachm
       TextBody: textBody,
       MessageStream: "outbound",
       ...(attachments && attachments.length > 0 ? { Attachments: attachments } : {}),
+      ...(headers && headers.length > 0
+        ? { Headers: headers.map((h) => ({ Name: h.Name, Value: h.Value.replace(/[\r\n\0]/g, " ") })) }
+        : {}),
     }),
   });
 
@@ -1230,6 +1238,72 @@ export async function sendNotificationEmail(
     htmlBody,
     textBody,
     workspaceId: params.workspaceId,
+  });
+}
+
+export interface EmailInReceiptParams {
+  to: string;
+  /** The forwarded email's subject; the reply is "Re: <subject>". */
+  originalSubject: string;
+  /** The forwarded email's Message-ID header, so the reply threads under it. */
+  originalMessageId?: string | null;
+  pageTitle: string;
+  pageUrl: string;
+  /** "CLEAR" or "CLEAR / Project name". */
+  placeName: string;
+  attachmentNames: string[];
+  workspaceId: string;
+}
+
+/**
+ * The reply Email-in sends after filing a forwarded email (ticket plum.owl):
+ * what was filed, where, and a link. Built on `buildNotificationEmail`, which
+ * escapes every user-written string (subject, file names) for the HTML body.
+ */
+export function buildEmailInReceiptEmail(params: EmailInReceiptParams): {
+  subject: string;
+  htmlBody: string;
+  textBody: string;
+} {
+  const count = params.attachmentNames.length;
+  const files = count === 0 ? "" : count === 1 ? " and 1 attachment" : ` and ${count} attachments`;
+  const lines = [`Filed in ${params.placeName}${files}.`];
+  const markdownLines = [`Filed in **${params.placeName}**${files}: [${params.pageTitle}](${params.pageUrl})`];
+  if (count > 0) {
+    lines.push("", ...params.attachmentNames.map((name) => `- ${name}`));
+    markdownLines.push("", ...params.attachmentNames.map((name) => `- ${name}`));
+  }
+  lines.push("", `Open it: ${params.pageUrl}`);
+  const built = buildNotificationEmail({
+    to: params.to,
+    title: `Filed: ${params.pageTitle}`,
+    message: lines.join("\n"),
+    markdown: markdownLines.join("\n"),
+    actionUrl: params.pageUrl,
+  });
+  const original = params.originalSubject.trim();
+  return {
+    ...built,
+    subject: original ? (/^re:/i.test(original) ? original : `Re: ${original}`) : built.subject,
+  };
+}
+
+/** Send the Email-in reply, threaded under the forwarded message when its id is known. */
+export async function sendEmailInReceiptEmail(params: EmailInReceiptParams): Promise<void> {
+  const { subject, htmlBody, textBody } = buildEmailInReceiptEmail(params);
+  const messageId = params.originalMessageId?.trim();
+  await sendEmail({
+    to: params.to,
+    subject,
+    htmlBody,
+    textBody,
+    workspaceId: params.workspaceId,
+    headers: messageId
+      ? [
+          { Name: "In-Reply-To", Value: messageId },
+          { Name: "References", Value: messageId },
+        ]
+      : undefined,
   });
 }
 

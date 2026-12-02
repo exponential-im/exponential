@@ -328,7 +328,7 @@ describe("document router (mocked)", () => {
       dbMock.workspaceUser.findUnique.mockResolvedValue(
         membership(callerId, workspaceId),
       );
-      dbMock.document.findUnique.mockResolvedValue(
+      dbMock.document.findFirst.mockResolvedValue(
         fakeDoc({ id: "doc-1", workspaceId }),
       );
 
@@ -345,7 +345,7 @@ describe("document router (mocked)", () => {
       dbMock.workspaceUser.findUnique.mockResolvedValue(
         membership(callerId, workspaceId),
       );
-      dbMock.document.findUnique.mockResolvedValue(
+      dbMock.document.findFirst.mockResolvedValue(
         fakeDoc({ id: "doc-1", workspaceId: "other-ws" }),
       );
 
@@ -373,7 +373,7 @@ describe("document router (mocked)", () => {
       dbMock.workspaceUser.findUnique.mockResolvedValue(
         membership(callerId, workspaceId),
       );
-      dbMock.document.findUnique.mockResolvedValue(
+      dbMock.document.findFirst.mockResolvedValue(
         fakeDoc({ id: "doc-1", workspaceId, s3Key: "documents/doc-1/x.pdf" }),
       );
 
@@ -395,7 +395,7 @@ describe("document router (mocked)", () => {
       dbMock.workspaceUser.findUnique.mockResolvedValue(
         membership(callerId, workspaceId),
       );
-      dbMock.document.findUnique.mockResolvedValue(
+      dbMock.document.findFirst.mockResolvedValue(
         fakeDoc({ id: "doc-1", workspaceId, s3Key: null }),
       );
 
@@ -597,7 +597,7 @@ describe("document router (mocked)", () => {
       dbMock.workspaceUser.findUnique.mockResolvedValue(
         membership(callerId, workspaceId),
       );
-      dbMock.document.findUnique.mockResolvedValue(
+      dbMock.document.findFirst.mockResolvedValue(
         fakeDoc({ id: "doc-1", workspaceId, s3Key: "documents/doc-1/x.txt" }),
       );
       dbMock.knowledgeChunk.deleteMany.mockResolvedValue({ count: 4 });
@@ -625,7 +625,7 @@ describe("document router (mocked)", () => {
       dbMock.workspaceUser.findUnique.mockResolvedValue(
         membership(callerId, workspaceId),
       );
-      dbMock.document.findUnique.mockResolvedValue(
+      dbMock.document.findFirst.mockResolvedValue(
         fakeDoc({ id: "doc-1", workspaceId, s3Key: null }),
       );
       dbMock.knowledgeChunk.deleteMany.mockResolvedValue({ count: 0 });
@@ -691,7 +691,7 @@ describe("document router (mocked)", () => {
     });
 
     it("cannot delete a document", async () => {
-      dbMock.document.findUnique.mockResolvedValue(
+      dbMock.document.findFirst.mockResolvedValue(
         fakeDoc({ id: "doc-1", workspaceId, s3Key: "documents/doc-1/x.txt" }),
       );
       const caller = createMockCaller({ userId: callerId, db: dbMock });

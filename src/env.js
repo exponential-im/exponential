@@ -49,6 +49,13 @@ export const env = createEnv({
     // AUTH_POSTMARK_FROM, then noreply@exponential.im; SMTP never falls back
     // to exponential.im.
     EMAIL_FROM: z.string().optional(),
+    // Email-in (D-0110, D-0111): the domain addresses live on (default
+    // in.exponential.im; its MX points at inbound.postmarkapp.com) and the HTTP
+    // basic-auth pair in Postmark's inbound webhook URL. Without the pair the
+    // webhook refuses every request.
+    EMAIL_INBOUND_DOMAIN: z.string().optional(),
+    EMAIL_INBOUND_WEBHOOK_USER: z.string().optional(),
+    EMAIL_INBOUND_WEBHOOK_PASSWORD: z.string().optional(),
     // Opt-in: with no email transport configured, write the instance admin's
     // Sign-in codes to the server log ("true" or "1"); nobody else gets a code
     // (ADR-0081). Anyone who can read the log can sign in as the admin.
@@ -161,6 +168,9 @@ export const env = createEnv({
     SMTP_PASSWORD: process.env.SMTP_PASSWORD,
     SMTP_SECURE: process.env.SMTP_SECURE,
     EMAIL_FROM: process.env.EMAIL_FROM,
+    EMAIL_INBOUND_DOMAIN: process.env.EMAIL_INBOUND_DOMAIN,
+    EMAIL_INBOUND_WEBHOOK_USER: process.env.EMAIL_INBOUND_WEBHOOK_USER,
+    EMAIL_INBOUND_WEBHOOK_PASSWORD: process.env.EMAIL_INBOUND_WEBHOOK_PASSWORD,
     AUTH_LOG_SIGN_IN_CODES: process.env.AUTH_LOG_SIGN_IN_CODES,
     CRON_SECRET: process.env.CRON_SECRET,
     BILLING_MODE: process.env.BILLING_MODE,

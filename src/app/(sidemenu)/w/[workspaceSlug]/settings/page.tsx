@@ -30,6 +30,7 @@ import {
   IconUsers,
   IconRocket,
   IconMail,
+  IconMailForward,
   IconPlugConnected,
   IconSun,
   IconCalendarCheck,
@@ -99,6 +100,7 @@ import { WorkspaceLabelRulesSettings } from '~/app/_components/settings/Workspac
 import { PillarIcon } from '~/app/_components/pillars/PillarIcon';
 import { AiFeaturesSettings } from '~/app/_components/settings/AiFeaturesSettings';
 import { BillingSettings } from '~/app/_components/settings/BillingSettings';
+import { EmailInAddressSettings } from '~/app/_components/settings/EmailInAddressSettings';
 
 const SECTION_IDS = [
   'general',
@@ -1496,6 +1498,16 @@ export default function WorkspaceSettingsPage() {
                 )}
               </Stack>
             </SettingsSection>
+
+            {workspaceId && (
+              <SettingsSection
+                icon={IconMailForward}
+                title="Email-in address"
+                description="An address of your own for this workspace: email sent to it is filed here as a page and becomes searchable."
+              >
+                <EmailInAddressSettings workspaceId={workspaceId} />
+              </SettingsSection>
+            )}
 
             {workspaceId && (
               <SettingsSection
