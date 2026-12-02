@@ -331,6 +331,29 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     expect(await db.knowledgeChunk.count({ where: { sourceId: second!.id } })).toBe(0);
   });
 
+  it("deletes the files already stored when a later upload fails", async () => {
+    const { owner, address, workspace } = await workspaceWithAddress();
+    storeFile
+      .mockImplementationOnce(async (path: string) => ({ url: `https://store.public.blob.vercel-storage.com/${path}` }))
+      .mockImplementationOnce(async () => {
+        throw new Error("Blob is down");
+      });
+    const pdf = { Content: Buffer.from("%PDF-1.4").toString("base64"), ContentType: "application/pdf" };
+    const response = await post(
+      inboundPayload({
+        to: address,
+        from: owner.email!,
+        attachments: [
+          { Name: "a.pdf", ...pdf },
+          { Name: "b.pdf", ...pdf },
+        ],
+      }),
+    );
+    expect(response.status).toBe(500);
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(await db.knowledgePage.count({ where: { workspaceId: workspace.id } })).toBe(0);
+  });
+
   it("drops a viewer's email and deletes the files it had stored", async () => {
     const { address, workspace } = await workspaceWithAddress();
     const viewer = await createUser(db);

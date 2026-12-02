@@ -345,6 +345,8 @@ async function fileEmail(
     extractable: boolean;
   }[] = [];
   const skipped: string[] = [];
+  // Converted before any file is stored, so a parse failure leaves nothing behind.
+  const rawBodyText = inboundBodyText(payload, htmlToMarkdown);
   for (const attachment of candidates) {
     const bytes = Buffer.from(attachment.Content, "base64");
     if (stored.length >= MAX_ATTACHMENTS || bytes.byteLength > MAX_ATTACHMENT_BYTES) {
@@ -352,11 +354,18 @@ async function fileEmail(
       continue;
     }
     const mimeType = attachment.ContentType.split(";")[0]!.trim().toLowerCase();
-    const file = await deps.storeFile(
-      `${folder}/${stored.length + 1}-${safeFileName(attachment.Name)}`,
-      bytes,
-      mimeType || "application/octet-stream",
-    );
+    let file: StoredFile;
+    try {
+      file = await deps.storeFile(
+        `${folder}/${stored.length + 1}-${safeFileName(attachment.Name)}`,
+        bytes,
+        mimeType || "application/octet-stream",
+      );
+    } catch (error) {
+      // The files stored so far have no Page to link them.
+      await deleteStoredFiles(deps, stored, inboundEmailId);
+      throw error;
+    }
     stored.push({
       name: attachment.Name,
       mimeType,
@@ -387,7 +396,7 @@ async function fileEmail(
           ...skipped.map((name) => `- ${escapeLabel(name)} (not filed: too large or too many)`),
         ].join("\n");
   const fixed = `${header}\n\n---\n\n\n${attachmentSection}`;
-  const bodyText = inboundBodyText(payload, htmlToMarkdown).slice(
+  const bodyText = rawBodyText.slice(
     0,
     TEXT_LIMITS.HUGE - fixed.length - 100,
   );

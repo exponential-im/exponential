@@ -218,10 +218,8 @@ export const documentRouter = createTRPCRouter({
       // Email-in attachments live on Vercel Blob, not S3: their stored URL is
       // the download link.
       if (!doc.s3Key && doc.sourceType === "email_attachment" && isOwnBlobUrl(doc.sourceUri)) {
-        return {
-          url: doc.sourceUri!,
-          expiresAt: new Date(Date.now() + PRESIGNED_URL_TTL_SECONDS * 1000),
-        };
+        // A Blob URL does not expire, so don't claim it does.
+        return { url: doc.sourceUri!, expiresAt: null };
       }
       if (!doc.s3Key) {
         throw new TRPCError({
