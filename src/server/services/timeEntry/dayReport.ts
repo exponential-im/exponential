@@ -125,6 +125,26 @@ export interface DayReport {
 
 export const UNASSIGNED_LABEL = "Unassigned";
 
+/**
+ * How a minute covered by several entries is shared out (decision 2026-12-02).
+ * Attention minutes are the same in every mode; only who gets the minute
+ * changes, and the shares always sum to it.
+ *  - `session`: evenly between the entries covering it (the default).
+ *  - `workspace`: evenly between the workspaces active in it, then evenly
+ *    between each workspace's entries — three CLEAR sessions and one
+ *    Exponential session give each workspace half.
+ *  - `primary`: when `primaryWorkspaceId` is active in the minute, it takes
+ *    the whole minute; otherwise as `workspace`.
+ */
+export type TimeSplitMode = "session" | "workspace" | "primary";
+
+export interface TimeSplit {
+  mode: TimeSplitMode;
+  primaryWorkspaceId?: string | null;
+}
+
+export const DEFAULT_TIME_SPLIT: TimeSplit = { mode: "session" };
+
 function clampToWindow(
   entry: { startedAt: Date; endedAt: Date | null },
   dayStart: Date,
@@ -148,6 +168,7 @@ export function computeDayReport(
   now: Date = new Date(),
   /** Entries before the day, only to judge a Timer that began before it (never counted). */
   context: Array<{ id: string; actionId: string; source: string; startedAt: Date; endedAt: Date | null }> = [],
+  timeSplit: TimeSplit = DEFAULT_TIME_SPLIT,
 ): DayReport {
   const productName = new Map(products.map((p) => [p.id, p.name]));
   const forgotten = flagForgottenTimers(rows);
@@ -214,11 +235,38 @@ export function computeDayReport(
   for (let m = 0; m < totalMinutes; m++) if (cover[m]! > 0) attentionMinutes++;
 
   const split = new Map<string, number>();
-  for (const e of human) {
-    const w = windows.get(e.id)!;
-    let credit = 0;
-    for (let m = w.startMin; m < Math.min(w.endMin, totalMinutes); m++) credit += 1 / cover[m]!;
-    split.set(e.id, credit);
+  if (timeSplit.mode === "session") {
+    for (const e of human) {
+      const w = windows.get(e.id)!;
+      let credit = 0;
+      for (let m = w.startMin; m < Math.min(w.endMin, totalMinutes); m++) credit += 1 / cover[m]!;
+      split.set(e.id, credit);
+    }
+  } else {
+    // Per minute: how many entries each workspace has covering it.
+    const byMinute = new Array<Map<string | null, number> | undefined>(totalMinutes);
+    for (const e of human) {
+      const w = windows.get(e.id)!;
+      for (let m = w.startMin; m < Math.min(w.endMin, totalMinutes); m++) {
+        const counts = (byMinute[m] ??= new Map());
+        counts.set(e.workspaceId, (counts.get(e.workspaceId) ?? 0) + 1);
+      }
+    }
+    const primary = timeSplit.mode === "primary" ? (timeSplit.primaryWorkspaceId ?? null) : null;
+    for (const e of human) {
+      const w = windows.get(e.id)!;
+      let credit = 0;
+      for (let m = w.startMin; m < Math.min(w.endMin, totalMinutes); m++) {
+        const counts = byMinute[m]!;
+        const own = counts.get(e.workspaceId)!;
+        if (primary !== null && counts.has(primary)) {
+          if (e.workspaceId === primary) credit += 1 / own;
+        } else {
+          credit += 1 / (counts.size * own);
+        }
+      }
+      split.set(e.id, credit);
+    }
   }
 
   const productRows = new Map<string | null, DayReportProductRow>();

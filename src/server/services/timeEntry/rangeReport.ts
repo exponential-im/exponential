@@ -16,8 +16,10 @@
 
 import {
   computeDayReport,
+  DEFAULT_TIME_SPLIT,
   type DayReportEntryInput,
   type DayReportProduct,
+  type TimeSplit,
 } from "./dayReport";
 
 /** Longest range one report covers: 400 day boundaries, about 13 months. */
@@ -65,6 +67,7 @@ export interface RangeReport {
   rangeEnd: Date;
   workspaceId: string | null;
   confirmedOnly: boolean;
+  split: TimeSplit;
   attentionMinutes: number;
   sessionMinutes: number;
   agentRunMinutes: number;
@@ -81,6 +84,8 @@ export interface RangeReportOptions {
   workspaceId?: string | null;
   /** Count only CONFIRMED entries (what a client is shown). */
   confirmedOnly?: boolean;
+  /** How minutes shared by several entries are divided (`dayReport.ts`). */
+  split?: TimeSplit;
   now?: Date;
 }
 
@@ -94,6 +99,7 @@ export function computeRangeReport(
   const workspaceId = options.workspaceId ?? null;
   const confirmedOnly = options.confirmedOnly ?? false;
   const now = options.now ?? new Date();
+  const split = options.split ?? DEFAULT_TIME_SPLIT;
   const counted = confirmedOnly ? rows.filter((r) => r.status === "CONFIRMED") : rows;
   const inScope = (ws: string | null) => workspaceId === null || ws === workspaceId;
 
@@ -123,7 +129,7 @@ export function computeRangeReport(
               r.endedAt !== null &&
               r.endedAt > earliestManual,
           );
-    const report = computeDayReport(dayRows, products, dayStart, dayEnd, now, context);
+    const report = computeDayReport(dayRows, products, dayStart, dayEnd, now, context, split);
 
     let attention = 0;
     let session = 0;
@@ -195,6 +201,7 @@ export function computeRangeReport(
     rangeEnd: boundaries[boundaries.length - 1]!,
     workspaceId,
     confirmedOnly,
+    split,
     attentionMinutes: days.reduce((s, d) => s + d.attentionMinutes, 0),
     sessionMinutes: days.reduce((s, d) => s + d.sessionMinutes, 0),
     agentRunMinutes: days.reduce((s, d) => s + d.agentRunMinutes, 0),

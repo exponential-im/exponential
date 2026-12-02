@@ -20,7 +20,15 @@ In Week and Month, the header shows the total as **calendar time**, with **sessi
 - **Calendar time** counts each minute once, however many sessions ran in parallel. It is the number to give a client.
 - **Session time** is the plain total of your entries. With several AI sessions running at once it can be many times your calendar time.
 
-With one workspace selected, every figure is that workspace's **share**: a minute you spent in two workspaces at once is split between them, so the workspaces add up to your total and never more.
+With one workspace selected, every figure is that workspace's **share** of your calendar time. The workspaces always add up to your total, never more. Choose how a minute shared by several sessions is divided with the split menu:
+
+| Split | What happens to a shared minute |
+|---|---|
+| **Split by session** | Divided evenly between the sessions. Two CLEAR sessions and one Exponential session give CLEAR two thirds. |
+| **Split by workspace** | Divided evenly between the workspaces, however many sessions each had open. In the same example CLEAR and Exponential get half each. |
+| **Primary workspace** | Pick the workspace you bill first. Whenever it is in the minute, it gets the whole minute; minutes it isn't in are split by workspace. |
+
+Your choice, and your primary workspace, are remembered in this browser.
 
 Turn on **Confirmed only** to count only time you have confirmed. The header tells you how many days still have time to confirm.
 

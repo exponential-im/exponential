@@ -19,7 +19,16 @@ import { toPlainText } from "~/lib/content/plainText";
 import { rangeReportCsv } from "~/lib/time/rangeCsv";
 import { RollupTooltip } from "./TimeDayView";
 
-type ReportInput = Pick<RangeReport, "days" | "byAction" | "byProject" | "byWorkspace" | "workspaceId">;
+type ReportInput = Pick<
+  RangeReport,
+  "days" | "byAction" | "byProject" | "byWorkspace" | "workspaceId" | "split"
+>;
+
+const SPLIT_CAPTION: Record<RangeReport["split"]["mode"], string> = {
+  session: "overlapping sessions split evenly",
+  workspace: "overlapping workspaces split evenly",
+  primary: "overlaps billed to your primary workspace",
+};
 
 interface TimeReportsProps {
   report: ReportInput;
@@ -94,7 +103,7 @@ export function TimeReports({ report, workspaceNames, exportName }: TimeReportsP
     <Stack gap="md">
       <Group justify="space-between">
         <Text size="xs" c="dimmed">
-          Calendar time: overlapping sessions split evenly, so each card adds up to the total.
+          Calendar time: {SPLIT_CAPTION[report.split.mode]}, so each card adds up to the total.
         </Text>
         <Button
           size="xs"
