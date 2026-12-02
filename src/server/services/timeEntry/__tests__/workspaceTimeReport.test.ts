@@ -90,6 +90,28 @@ describe("computeWorkspaceTimeReport", () => {
     expect(r).toMatchObject({ minutes: 105, confirmedMinutes: 60, proposedMinutes: 45 });
   });
 
+  it("never lets one person's proposal elsewhere cancel a teammate's pending time", () => {
+    const r = report([
+      // Ana: confirmed here, overlapping a proposal in another workspace
+      entry(ana.id, d(28, 9), d(28, 10), WS),
+      entry(ana.id, d(28, 9), d(28, 10), OTHER, { status: "PROPOSED" }),
+      // Ben: an hour proposed here
+      entry(ben.id, d(28, 9), d(28, 10), WS, { status: "PROPOSED" }),
+    ]);
+    const anaRow = r.people.find((p) => p.userId === ana.id);
+    expect(anaRow).toMatchObject({ minutes: 30, confirmedMinutes: 30 });
+    expect(r).toMatchObject({ minutes: 90, confirmedMinutes: 30, proposedMinutes: 60 });
+  });
+
+  it("gives no row to someone whose only time here is agent-run, but counts it", () => {
+    const r = report([
+      entry(ana.id, d(28, 9), d(28, 10), WS),
+      entry(ben.id, d(28, 13), d(28, 14), WS, { source: "agent-run" }),
+    ]);
+    expect(r.people.map((p) => p.name)).toEqual(["Ana"]);
+    expect(r.agentRunMinutes).toBe(60);
+  });
+
   it("keeps agent-run time beside the total, never in it", () => {
     const r = report([
       entry(ana.id, d(28, 9), d(28, 10), WS),

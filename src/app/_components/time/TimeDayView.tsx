@@ -370,13 +370,17 @@ function LaneTimeline({
                   const label = `${format(new Date(e.startedAt), "h:mm a")} – ${
                     e.endedAt ? format(new Date(e.endedAt), "h:mm a") : "now"
                   } · ${toPlainText(e.action.name)}${e.note ? ` · ${e.note}` : ""}`;
+                  // Read-only (an admin's Team time view) passes no handler:
+                  // an inert bar, not a button that does nothing.
+                  const Bar = onEntryClick ? "button" : "div";
                   return (
                     <Tooltip key={e.id} label={label} withArrow>
-                      <button
-                        type="button"
+                      <Bar
+                        {...(onEntryClick
+                          ? { type: "button" as const, onClick: () => onEntryClick(toCalendarEntry(e, userId)) }
+                          : {})}
                         data-status={e.status}
                         aria-label={label}
-                        onClick={onEntryClick ? () => onEntryClick(toCalendarEntry(e, userId)) : undefined}
                         className={`absolute top-0.5 h-6 overflow-hidden rounded border px-1 text-left text-[10px] leading-6 text-text-primary ${
                           e.isAgentRun
                             ? "border-border-secondary bg-surface-hover"
@@ -393,7 +397,7 @@ function LaneTimeline({
                             proposed
                           </Badge>
                         )}
-                      </button>
+                      </Bar>
                     </Tooltip>
                   );
                 })}

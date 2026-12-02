@@ -30,9 +30,16 @@ let db: PrismaClient;
 // worker's `beforeAll` would delete them mid-run.
 test.describe.configure({ mode: "serial" });
 
-/** Today at `h:m`, local time: inside "This week" whatever day the run is on. */
+/**
+ * One instant for the whole run: the seeded entries and the browser's clock
+ * both come from it, so a run that crosses midnight (or Sunday into Monday)
+ * can't leave the seed outside the overview's "This week".
+ */
+const RUN_DAY = new Date();
+
+/** The run's day at `h:m`, local time. */
 function today(h: number, m = 0): Date {
-  const d = new Date();
+  const d = new Date(RUN_DAY);
   d.setHours(h, m, 0, 0);
   return d;
 }
@@ -80,6 +87,12 @@ test.beforeAll(async () => {
       entry(ENTRY_IDS[2]!, TEAMMATE_ID, today(13), today(13, 30), "PROPOSED"),
     ],
   });
+});
+
+// Late on the run's day: after every seeded entry, still the same day and week.
+// Fakes Date only; timers keep running.
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(today(23));
 });
 
 test.afterAll(async () => {

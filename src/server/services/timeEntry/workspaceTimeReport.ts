@@ -82,11 +82,17 @@ export function computeWorkspaceTimeReport(input: WorkspaceTimeReportInput): Wor
 
   const projects = new Map<string | null, RangeReportGroupRow>();
   const people: WorkspaceTimePerson[] = [];
+  // Agent-run time of people with no time of their own still counts toward
+  // the team's agent-run line; they just don't get a row.
+  let agentOnlyMinutes = 0;
 
   for (const user of input.users) {
     const rows = rowsByUser.get(user.id) ?? [];
     const all = computeRangeReport(rows, products, boundaries, { workspaceId, split, now });
-    if (all.attentionMinutes === 0 && all.sessionMinutes === 0 && all.agentRunMinutes === 0) continue;
+    if (all.attentionMinutes === 0 && all.sessionMinutes === 0) {
+      agentOnlyMinutes += all.agentRunMinutes;
+      continue;
+    }
     const confirmed = computeRangeReport(rows, products, boundaries, {
       workspaceId,
       split,
@@ -112,7 +118,11 @@ export function computeWorkspaceTimeReport(input: WorkspaceTimeReportInput): Wor
       image: user.image,
       handle: user.handle,
       minutes: all.attentionMinutes,
-      confirmedMinutes: confirmed.attentionMinutes,
+      // Leaving PROPOSED rows out re-splits overlaps, so a confirmed entry
+      // here that shared minutes with a proposal elsewhere grows. Clamp, so
+      // one person's confirmed time never exceeds their total and their
+      // other-workspace proposals can't cancel a teammate's pending time.
+      confirmedMinutes: Math.min(confirmed.attentionMinutes, all.attentionMinutes),
       sessionMinutes: all.sessionMinutes,
       agentRunMinutes: all.agentRunMinutes,
       daysWithProposed: all.daysWithProposed,
@@ -129,14 +139,16 @@ export function computeWorkspaceTimeReport(input: WorkspaceTimeReportInput): Wor
 
   const minutes = people.reduce((s, p) => s + p.minutes, 0);
   const confirmedMinutes = people.reduce((s, p) => s + p.confirmedMinutes, 0);
+  // Each person's confirmedMinutes <= minutes, so this is the sum of their
+  // own pending time.
 
   return {
     rangeStart: boundaries[0]!,
     rangeEnd: boundaries[boundaries.length - 1]!,
     minutes,
     confirmedMinutes,
-    proposedMinutes: Math.max(0, minutes - confirmedMinutes),
-    agentRunMinutes: people.reduce((s, p) => s + p.agentRunMinutes, 0),
+    proposedMinutes: minutes - confirmedMinutes,
+    agentRunMinutes: people.reduce((s, p) => s + p.agentRunMinutes, agentOnlyMinutes),
     memberCount: input.memberCount,
     people,
     projects: [...projects.values()]

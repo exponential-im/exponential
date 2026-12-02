@@ -15,6 +15,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { IconChevronRight, IconClock, IconLock } from "@tabler/icons-react";
+import { useLocalStorage } from "@mantine/hooks";
 import { addDays, formatDistanceToNow } from "date-fns";
 
 import { api } from "~/trpc/react";
@@ -22,6 +23,7 @@ import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { useDocumentTitle } from "~/hooks/useDocumentTitle";
 import { Panel, SectionHeader, EmptyState } from "~/app/_components/ui";
 import { formatMinutes, rangeBoundaries } from "~/lib/time/rangeBoundaries";
+import type { TimeSplitMode } from "~/server/services/timeEntry/dayReport";
 import { retryUnlessRefused } from "./retryUnlessRefused";
 import {
   WORKSPACE_TIME_RANGES,
@@ -46,11 +48,15 @@ export function WorkspaceTimeOverview() {
   const range = useMemo(() => workspaceTimeRange(rangeKey, new Date()), [rangeKey]);
   const boundaries = useMemo(() => rangeBoundaries(range.start, addDays(range.end, -1)), [range]);
 
+  // The Time page's overlap split, read from the same key as a person's page
+  // (TimePageContent), so a row's number and the page it opens agree.
+  const [splitMode] = useLocalStorage<TimeSplitMode>({ key: "time.split.mode", defaultValue: "session" });
+
   // The section map names `/w/<slug>/time` after `/time` ("Time").
   useDocumentTitle("Team time");
   const canView = userRole === "owner" || userRole === "admin";
   const { data: report, isLoading, error } = api.timeEntry.workspaceReport.useQuery(
-    { workspaceId: workspaceId ?? "", boundaries },
+    { workspaceId: workspaceId ?? "", boundaries, split: { mode: splitMode } },
     { enabled: !!workspaceId && canView, retry: retryUnlessRefused },
   );
 
@@ -110,7 +116,7 @@ export function WorkspaceTimeOverview() {
             <StatCard
               label="Total time"
               value={formatMinutes(report.minutes)}
-              hint="Calendar time: each person's minutes counted once, however many sessions they ran in parallel. As on the Time page."
+              hint="Calendar time: each person's minutes counted once, however many sessions they ran in parallel, split between workspaces the way your Time page is set to."
             />
             <StatCard
               label="People"
