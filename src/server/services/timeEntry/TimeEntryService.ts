@@ -36,6 +36,7 @@ import {
 } from "./reconcile";
 import { FORGOTTEN_QUIET_MINUTES, judgeForgottenTimer, type SpanEntry } from "~/lib/time/forgottenTimer";
 import { computeDayReport, type DayReport } from "./dayReport";
+import { computeRangeReport, type RangeReport } from "./rangeReport";
 import { computeProjectTimeReport, type ProjectTimeReport } from "./projectTimeReport";
 
 export type TimeEntryWithAction = Prisma.TimeEntryGetPayload<{
@@ -820,6 +821,63 @@ export class TimeEntryService {
           });
 
     return computeDayReport(rows, products, input.dayStart, input.dayEnd, new Date(), context);
+  }
+
+  /**
+   * A range's report for the owner (`rangeReport.ts`): the day report's sweep
+   * over each day `[boundaries[i], boundaries[i+1])`, totals as calendar time.
+   * Loads ALL the owner's entries in the range, whatever `workspaceId`, because
+   * a workspace's figure is its share of minutes it may have shared with
+   * another. One `findMany` plus one product name lookup.
+   */
+  async rangeReport(input: {
+    userId: string;
+    boundaries: Date[];
+    workspaceId?: string | null;
+    confirmedOnly?: boolean;
+  }): Promise<RangeReport> {
+    const rangeStart = input.boundaries[0]!;
+    const rangeEnd = input.boundaries[input.boundaries.length - 1]!;
+    const rows = await this.db.timeEntry.findMany({
+      where: {
+        userId: input.userId,
+        startedAt: { lt: rangeEnd },
+        OR: [{ endedAt: null }, { endedAt: { gt: rangeStart } }],
+      },
+      orderBy: { startedAt: "asc" },
+      include: {
+        action: {
+          select: {
+            id: true,
+            name: true,
+            projectId: true,
+            ticketId: true,
+            project: { select: { id: true, name: true, productId: true } },
+            ticket: {
+              select: { id: true, number: true, shortId: true, title: true, productId: true },
+            },
+          },
+        },
+      },
+    });
+
+    const productIds = new Set<string>();
+    for (const row of rows) {
+      const id = row.action.ticket?.productId ?? row.action.project?.productId;
+      if (id) productIds.add(id);
+    }
+    const products =
+      productIds.size > 0
+        ? await this.db.product.findMany({
+            where: { id: { in: [...productIds] } },
+            select: { id: true, name: true },
+          })
+        : [];
+
+    return computeRangeReport(rows, products, input.boundaries, {
+      workspaceId: input.workspaceId ?? null,
+      confirmedOnly: input.confirmedOnly ?? false,
+    });
   }
 
   /**

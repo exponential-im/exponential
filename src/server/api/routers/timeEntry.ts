@@ -376,6 +376,37 @@ export const timeEntryRouter = createTRPCRouter({
     }),
 
   /**
+   * Week, custom-range and Month totals as calendar time (ticket 1033
+   * icy.mango): each minute counted once, overlaps split evenly. `boundaries`
+   * are the day starts in the caller's timezone plus the end of the last day,
+   * so day i is `[boundaries[i], boundaries[i+1])`. With `workspaceId`, every
+   * figure is that workspace's share. An agent key reads its OWNER's time.
+   */
+  rangeReport: apiKeyMiddleware
+    .input(
+      z
+        .object({
+          boundaries: z.array(z.coerce.date()).min(2).max(63),
+          workspaceId: z.string().nullish(),
+          confirmedOnly: z.boolean().optional(),
+        })
+        .refine(
+          (v) => v.boundaries.every((b, i) => i === 0 || v.boundaries[i - 1]! < b),
+          { message: "boundaries must be strictly increasing", path: ["boundaries"] },
+        ),
+    )
+    .query(async ({ ctx, input }) => {
+      const principal = await resolveTimeEntryPrincipal(ctx);
+      const service = new TimeEntryService(ctx.db);
+      return service.rangeReport({
+        userId: principal.ownerUserId,
+        boundaries: input.boundaries,
+        workspaceId: input.workspaceId ?? null,
+        confirmedOnly: input.confirmedOnly ?? false,
+      });
+    }),
+
+  /**
    * Remember where a conversation title belongs (Daily worklog V4): the next
    * Action upserted with this exact title and no Project or Ticket lands
    * there without a click. One rule per person and title; saving again
