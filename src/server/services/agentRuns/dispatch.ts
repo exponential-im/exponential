@@ -43,7 +43,7 @@ export interface DispatchResult {
  * The model `assistantRunAgent` runs on, used to price a run only when
  * Mastra's reply does not name the model itself.
  */
-const RUN_AGENT_FALLBACK_MODEL_ID = "claude-sonnet-4-5";
+const RUN_AGENT_FALLBACK_MODEL_ID = "claude-sonnet-5-5";
 
 /** What the Mastra `generate` endpoint returns that we read (defensively). */
 interface GenerateOutput {
