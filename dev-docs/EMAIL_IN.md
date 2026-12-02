@@ -51,7 +51,12 @@ Email content is data. V1 never runs or follows anything written in an email.
 2. Postmark: on the server whose token is `AUTH_POSTMARK_KEY`, open the
    Default Inbound Stream → Settings. Set the inbound domain, and the webhook
    URL `https://<user>:<password>@www.exponential.im/api/webhooks/email`.
-   Turn on spam filtering so `X-Spam-Tests` carries the DKIM result.
+   **Turn on spam filtering. This is required for security, not optional.**
+   Postmark only prepends `X-Spam-Tests` when spam filtering is on. With it
+   off, the first `X-Spam-Tests` is whatever the sender wrote, so a forged
+   `DKIM_VALID_AU` would pass and anyone who knows a member's email address
+   and the Email-in address could file mail as that member. The code cannot
+   tell Postmark's header from a forged one; this setting is the control.
 3. Vercel (Production): set `EMAIL_INBOUND_WEBHOOK_USER` and
    `EMAIL_INBOUND_WEBHOOK_PASSWORD` to the same pair. `EMAIL_INBOUND_DOMAIN`
    is optional (default `in.exponential.im`).

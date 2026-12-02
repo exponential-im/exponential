@@ -23,6 +23,7 @@ import {
   keyForDocument,
 } from "~/lib/s3";
 import { extractText } from "~/lib/document-parser";
+import { isOwnBlobUrl } from "~/server/services/emailIn/attachmentIngest";
 import { getKnowledgeService } from "~/server/services/KnowledgeService";
 import { DocumentSource } from "~/server/services/embedding/sources/DocumentSource";
 import {
@@ -213,6 +214,14 @@ export const documentRouter = createTRPCRouter({
         input.workspaceId,
         userId,
       );
+      // Email-in attachments live on Vercel Blob, not S3: their stored URL is
+      // the download link.
+      if (!doc.s3Key && doc.sourceType === "email_attachment" && isOwnBlobUrl(doc.sourceUri)) {
+        return {
+          url: doc.sourceUri!,
+          expiresAt: new Date(Date.now() + PRESIGNED_URL_TTL_SECONDS * 1000),
+        };
+      }
       if (!doc.s3Key) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",

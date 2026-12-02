@@ -16,8 +16,10 @@ import {
 const storeFile = vi.fn(async (path: string) => ({
   url: `https://store.public.blob.vercel-storage.com/${path}`,
 }));
+const deleteFile = vi.fn(async (_url: string) => undefined);
 vi.mock("~/lib/blob", () => ({
   uploadBufferToBlob: (_bytes: Buffer, path: string) => storeFile(path),
+  deleteFromBlob: (url: string) => deleteFile(url),
 }));
 const sendReply = vi.fn(async () => undefined);
 vi.mock("~/server/services/EmailService", async (importOriginal) => ({
@@ -86,6 +88,7 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     vi.stubEnv("EMAIL_INBOUND_WEBHOOK_PASSWORD", PASSWORD);
     vi.stubEnv("EMAIL_INBOUND_DOMAIN", DOMAIN);
     storeFile.mockClear();
+    deleteFile.mockClear();
     sendReply.mockClear();
   });
 
@@ -222,6 +225,11 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     // a workspace member outside the project does not.
     const senderDocs = await createTestCaller(sender.id).document.list({ workspaceId: workspace.id });
     expect(senderDocs.documents.map((d) => d.id)).toContain(document.id);
+    const download = await createTestCaller(sender.id).document.getDownloadUrl({
+      workspaceId: workspace.id,
+      id: document.id,
+    });
+    expect(download.url).toBe(document.sourceUri);
     const outsiderDocs = await createTestCaller(outsider.id).document.list({ workspaceId: workspace.id });
     expect(outsiderDocs.documents.map((d) => d.id)).not.toContain(document.id);
     await expect(
@@ -258,6 +266,38 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     expect(await db.document.count({ where: { knowledgePageId: page.id } })).toBe(1);
     const paths = storeFile.mock.calls.map(([path]) => path);
     expect(new Set(paths).size).toBe(1);
+  });
+
+  it("drops a viewer's email and deletes the files it had stored", async () => {
+    const { address, workspace } = await workspaceWithAddress();
+    const viewer = await createUser(db);
+    await addWorkspaceMember(db, workspace.id, viewer.id, "viewer");
+    const response = await post(
+      inboundPayload({
+        to: address,
+        from: viewer.email!,
+        attachments: [
+          { Name: "a.pdf", Content: Buffer.from("%PDF-1.4").toString("base64"), ContentType: "application/pdf" },
+        ],
+      }),
+    );
+    expect(await response.json()).toEqual({ status: "rejected" });
+    expect(await db.knowledgePage.count({ where: { workspaceId: workspace.id } })).toBe(0);
+    expect(storeFile).toHaveBeenCalledTimes(1);
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(sendReply).not.toHaveBeenCalled();
+  });
+
+  it("gives a scope one address even when two creates race", async () => {
+    const owner = await createUser(db);
+    const workspace = await createWorkspace(db, { ownerId: owner.id });
+    const caller = createTestCaller(owner.id);
+    const [a, b] = await Promise.all([
+      caller.emailIn.create({ workspaceId: workspace.id }),
+      caller.emailIn.create({ workspaceId: workspace.id }),
+    ]);
+    expect(a.address!.email).toBe(b.address!.email);
+    expect(await db.channelLink.count({ where: { workspaceId: workspace.id, provider: "email" } })).toBe(1);
   });
 
   it("keeps the project's address from members outside a restricted project", async () => {

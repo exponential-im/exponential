@@ -15,7 +15,7 @@
  * sender to be a member of the workspace with SPF and DKIM passing.
  */
 import { randomBytes } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
 
 import {
@@ -104,7 +104,7 @@ async function assertCanManage(db: PrismaClient, userId: string, scope: EmailInS
   }
 }
 
-function findScopeLink(db: PrismaClient, scope: EmailInScope) {
+function findScopeLink(db: PrismaClient | Prisma.TransactionClient, scope: EmailInScope) {
   return db.channelLink.findFirst({
     where: {
       provider: EMAIL_IN_PROVIDER,
@@ -149,22 +149,29 @@ export async function createEmailInAddress(
   scope: EmailInScope,
 ): Promise<EmailInAddressView> {
   await assertCanManage(db, userId, scope);
-  const existing = await findScopeLink(db, scope);
-  if (existing) return toView(existing, true);
-
   const project = scope.projectId
     ? await db.project.findUnique({ where: { id: scope.projectId }, select: { name: true } })
     : null;
-  const link = await db.channelLink.create({
-    data: {
-      provider: EMAIL_IN_PROVIDER,
-      externalId: newToken(),
-      direction: INBOUND,
-      workspaceId: scope.workspaceId,
-      projectId: scope.projectId ?? null,
-      displayName: project ? `Email-in: ${project.name}` : "Email-in: workspace",
-      createdById: userId,
-    },
+
+  // At most one address per scope. A transaction-scoped advisory lock on the
+  // scope serializes concurrent creates (two admins, two tabs), so the second
+  // finds the first's address instead of minting another.
+  const lockKey = `email-in:${scope.workspaceId}:${scope.projectId ?? ""}`;
+  const link = await db.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+    const existing = await findScopeLink(tx, scope);
+    if (existing) return existing;
+    return tx.channelLink.create({
+      data: {
+        provider: EMAIL_IN_PROVIDER,
+        externalId: newToken(),
+        direction: INBOUND,
+        workspaceId: scope.workspaceId,
+        projectId: scope.projectId ?? null,
+        displayName: project ? `Email-in: ${project.name}` : "Email-in: workspace",
+        createdById: userId,
+      },
+    });
   });
   return toView(link, true);
 }

@@ -92,6 +92,8 @@ export interface InboundDeps {
    * the same email stores its files at the same URLs.
    */
   storeFile: (path: string, bytes: Buffer, contentType: string) => Promise<StoredFile>;
+  /** Delete a stored file; used when no Page was filed to link it. */
+  deleteFile: (url: string) => Promise<void>;
   createPage: (
     sender: { id: string; email: string; name: string | null },
     input: {
@@ -372,9 +374,12 @@ async function fileEmail(
         select: { id: true, workspace: { select: { slug: true } } },
       })
     : null;
-  const page = reused
-    ? { id: reused.id, url: reused.workspace ? pageWebUrl(reused.workspace.slug, reused.id) : null }
-    : await deps.createPage(sender, {
+  let page: { id: string; url: string | null };
+  if (reused) {
+    page = { id: reused.id, url: reused.workspace ? pageWebUrl(reused.workspace.slug, reused.id) : null };
+  } else {
+    try {
+      page = await deps.createPage(sender, {
         workspaceId: link.workspaceId,
         projectId: link.projectId,
         title,
@@ -383,6 +388,13 @@ async function fileEmail(
         asOf: sentAt,
         note: "Filed from a forwarded email (Email-in)",
       });
+    } catch (error) {
+      // No Page links the files, so don't leave them on Blob. A retry stores
+      // them again at the same paths.
+      await deleteStoredFiles(deps, stored, inboundEmailId);
+      throw error;
+    }
+  }
   if (!reused) {
     // Recorded before anything else can fail, so a retry finds it.
     await db.inboundEmail.update({
@@ -465,4 +477,19 @@ function emailFolder(workspaceId: string, inboundEmailId: string): string {
   const key = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET ?? "";
   const secret = createHmac("sha256", key).update(`email-in:${inboundEmailId}`).digest("hex").slice(0, 24);
   return `email-in/${workspaceId}/${inboundEmailId}-${secret}`;
+}
+
+async function deleteStoredFiles(
+  deps: InboundDeps,
+  stored: { url: string }[],
+  inboundEmailId: string,
+): Promise<void> {
+  const results = await Promise.allSettled(stored.map((file) => deps.deleteFile(file.url)));
+  const failed = results.filter((r) => r.status === "rejected").length;
+  if (failed > 0) {
+    reportHandledErrorServer(new Error(`Could not delete ${failed} Email-in file(s)`), {
+      area: "emailIn.cleanup",
+      context: { inboundEmailId },
+    });
+  }
 }

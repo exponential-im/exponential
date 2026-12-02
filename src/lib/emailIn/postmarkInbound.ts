@@ -88,6 +88,10 @@ function domainOf(email: string): string {
  * prepends its own, and anything the sender wrote sits below it. A header
  * Postmark does not add (`Authentication-Results`) is never trusted, because
  * a sender could write one claiming any result.
+ *
+ * This depends on spam filtering being ON for the Postmark inbound stream:
+ * Postmark adds `X-Spam-Tests` only then. With it off, the first copy is the
+ * sender's own and can be forged. See dev-docs/EMAIL_IN.md, Setup step 2.
  */
 export function checkSenderAuthentication(payload: PostmarkInbound): SenderAuthentication {
   const reasons: string[] = [];

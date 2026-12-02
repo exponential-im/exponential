@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
 
-import { uploadBufferToBlob } from "~/lib/blob";
+import { deleteFromBlob, uploadBufferToBlob } from "~/lib/blob";
 import { postmarkInboundSchema } from "~/lib/emailIn/postmarkInbound";
 import { appRouter } from "~/server/api/root";
 import { createCallerFactory } from "~/server/api/trpc";
@@ -46,6 +46,7 @@ const deps: InboundDeps = {
     const blob = await uploadBufferToBlob(bytes, path, contentType, { addRandomSuffix: false });
     return { url: blob.url };
   },
+  deleteFile: deleteFromBlob,
   // Created as the sender, so `page.create`'s placement checks, revision and
   // activity records, and search indexing all apply as if they had made it.
   createPage: async (sender, input) => {
