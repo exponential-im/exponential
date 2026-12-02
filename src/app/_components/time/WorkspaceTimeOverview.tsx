@@ -16,13 +16,13 @@ import {
 } from "@mantine/core";
 import { IconChevronRight, IconClock, IconLock } from "@tabler/icons-react";
 import { useLocalStorage } from "@mantine/hooks";
-import { addDays, formatDistanceToNow } from "date-fns";
+import { addDays, format, formatDistanceToNow } from "date-fns";
 
 import { api } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { useDocumentTitle } from "~/hooks/useDocumentTitle";
 import { Panel, SectionHeader, EmptyState } from "~/app/_components/ui";
-import { formatMinutes, rangeBoundaries } from "~/lib/time/rangeBoundaries";
+import { formatMinutes } from "~/lib/time/rangeBoundaries";
 import type { TimeSplitMode } from "~/server/services/timeEntry/dayReport";
 import { retryUnlessRefused } from "./retryUnlessRefused";
 import {
@@ -46,7 +46,10 @@ export function WorkspaceTimeOverview() {
   const [rangeKey, setRangeKey] = useState<WorkspaceTimeRangeKey>("this-week");
   // Computed once per choice, so the query key is stable between renders.
   const range = useMemo(() => workspaceTimeRange(rangeKey, new Date()), [rangeKey]);
-  const boundaries = useMemo(() => rangeBoundaries(range.start, addDays(range.end, -1)), [range]);
+  // First and last day in the browser's zone, as `rangeReport` takes them.
+  const timeZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
+  const from = format(range.start, "yyyy-MM-dd");
+  const to = format(addDays(range.end, -1), "yyyy-MM-dd");
 
   // The Time page's overlap split, read from the same key as a person's page
   // (TimePageContent), so a row's number and the page it opens agree.
@@ -56,7 +59,7 @@ export function WorkspaceTimeOverview() {
   useDocumentTitle("Team time");
   const canView = userRole === "owner" || userRole === "admin";
   const { data: report, isLoading, error } = api.timeEntry.workspaceReport.useQuery(
-    { workspaceId: workspaceId ?? "", boundaries, split: { mode: splitMode } },
+    { workspaceId: workspaceId ?? "", from, to, timeZone, split: { mode: splitMode } },
     { enabled: !!workspaceId && canView, retry: retryUnlessRefused },
   );
 

@@ -1,4 +1,5 @@
 import { MAX_RANGE_BOUNDARIES } from "~/server/services/timeEntry/rangeReport";
+import { isValidDay, isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "~/lib/time/rangeBoundaries";
 import { z } from "zod";
 
 import { TRPCError } from "@trpc/server";
@@ -131,14 +132,28 @@ async function resolveWorkspaceTimeSubject(
 /** A `/people/<segment>`-style reference: a user id or a Person page handle. */
 const personRefInput = z.string().min(1).max(200);
 
-/** Local day starts, as `rangeReport` takes them (day i is `[b[i], b[i+1])`). */
-const rangeBoundariesInput = z.array(z.coerce.date()).min(2).max(MAX_RANGE_BOUNDARIES);
+/**
+ * A range as `rangeReport` takes it: first and last day (inclusive) in the
+ * caller's time zone, turned into local midnights on the server.
+ */
+const dayRangeFields = {
+  from: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+  to: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+  timeZone: z.string().refine(isValidTimeZone, { message: "Unknown time zone" }),
+};
+
+/** Day boundaries for a `dayRangeFields` range, refusing one too long before building it. */
+function dayRangeBoundaries(input: { from: string; to: string; timeZone: string }): Date[] {
+  if (input.from > input.to) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "from must not be after to" });
+  }
+  if (rangeDayCount(input.from, input.to) + 1 > MAX_RANGE_BOUNDARIES) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: "Range too long: at most about 13 months" });
+  }
+  return zonedDayBoundaries(input.from, input.to, input.timeZone);
+}
 
 const splitModeInput = z.object({ mode: z.enum(["session", "workspace", "primary"]) });
-
-function isIncreasing(dates: Date[]): boolean {
-  return dates.every((d, i) => i === 0 || dates[i - 1]! < d);
-}
 
 /**
  * The split an owner or admin reads someone's time with. "Primary" can only
@@ -452,9 +467,11 @@ export const timeEntryRouter = createTRPCRouter({
     .input(
       z
         .object({
-          // Up to ~13 months: a year for a client report, with slack for a
-          // range picked from mid-month to mid-month.
-          boundaries: z.array(z.coerce.date()).min(2).max(MAX_RANGE_BOUNDARIES),
+          // First and last day (inclusive) in the caller's timezone; the server
+          // turns them into local midnights, so a year stays a short GET URL.
+          from: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+          to: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+          timeZone: z.string().refine(isValidTimeZone, { message: "Unknown time zone" }),
           workspaceId: z.string().nullish(),
           confirmedOnly: z.boolean().optional(),
           // How a minute shared by several entries is divided (dayReport.ts).
@@ -465,17 +482,22 @@ export const timeEntryRouter = createTRPCRouter({
             })
             .optional(),
         })
-        .refine(
-          (v) => v.boundaries.every((b, i) => i === 0 || v.boundaries[i - 1]! < b),
-          { message: "boundaries must be strictly increasing", path: ["boundaries"] },
-        ),
+        // Up to ~13 months: a year for a client report, with slack for a
+        // range picked from mid-month to mid-month.
+        .refine((v) => v.from <= v.to, { message: "from must not be after to", path: ["to"] }),
     )
     .query(async ({ ctx, input }) => {
+      // Checked on the two dates, before any boundary is built: a span of
+      // centuries is refused without looping over it.
+      if (rangeDayCount(input.from, input.to) + 1 > MAX_RANGE_BOUNDARIES) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Range too long: at most about 13 months" });
+      }
+      const boundaries = zonedDayBoundaries(input.from, input.to, input.timeZone);
       const principal = await resolveTimeEntryPrincipal(ctx);
       const service = new TimeEntryService(ctx.db);
       return service.rangeReport({
         userId: principal.ownerUserId,
-        boundaries: input.boundaries,
+        boundaries,
         workspaceId: input.workspaceId ?? null,
         confirmedOnly: input.confirmedOnly ?? false,
         split: input.split,
@@ -653,27 +675,23 @@ export const timeEntryRouter = createTRPCRouter({
   /**
    * Workspace Time: each person's time in the workspace over a range, as
    * their own `/time` totals it, and the team's sum. Owners and admins only.
-   * `boundaries` are local day starts, as for `rangeReport`.
+   * The range is given as for `rangeReport`.
    */
   workspaceReport: apiKeyMiddleware
     .input(
-      z
-        .object({
-          workspaceId: z.string(),
-          boundaries: rangeBoundariesInput,
-          split: splitModeInput.optional(),
-        })
-        .refine((v) => isIncreasing(v.boundaries), {
-          message: "boundaries must be strictly increasing",
-          path: ["boundaries"],
-        }),
+      z.object({
+        workspaceId: z.string(),
+        ...dayRangeFields,
+        split: splitModeInput.optional(),
+      }),
     )
     .query(async ({ ctx, input }) => {
+      const boundaries = dayRangeBoundaries(input);
       await assertWorkspaceRole(ctx.db, ctx.userId, input.workspaceId, WORKSPACE_TIME_ROLES);
       const service = new TimeEntryService(ctx.db);
       return service.workspaceRangeReport({
         workspaceId: input.workspaceId,
-        boundaries: input.boundaries,
+        boundaries,
         split: workspaceSplit(input.split, input.workspaceId),
       });
     }),
@@ -686,25 +704,21 @@ export const timeEntryRouter = createTRPCRouter({
    */
   memberRangeReport: apiKeyMiddleware
     .input(
-      z
-        .object({
-          workspaceId: z.string(),
-          person: personRefInput,
-          boundaries: rangeBoundariesInput,
-          confirmedOnly: z.boolean().optional(),
-          split: splitModeInput.optional(),
-        })
-        .refine((v) => isIncreasing(v.boundaries), {
-          message: "boundaries must be strictly increasing",
-          path: ["boundaries"],
-        }),
+      z.object({
+        workspaceId: z.string(),
+        person: personRefInput,
+        ...dayRangeFields,
+        confirmedOnly: z.boolean().optional(),
+        split: splitModeInput.optional(),
+      }),
     )
     .query(async ({ ctx, input }) => {
+      const boundaries = dayRangeBoundaries(input);
       const subject = await resolveWorkspaceTimeSubject(ctx, input.workspaceId, input.person);
       const service = new TimeEntryService(ctx.db);
       const report = await service.rangeReport({
         userId: subject.id,
-        boundaries: input.boundaries,
+        boundaries,
         workspaceId: input.workspaceId,
         confirmedOnly: input.confirmedOnly ?? false,
         split: workspaceSplit(input.split, input.workspaceId),

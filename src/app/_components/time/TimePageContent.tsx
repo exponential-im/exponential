@@ -31,6 +31,9 @@ import {
   startOfDay,
   startOfMonth,
   startOfWeek,
+  startOfYear,
+  endOfYear,
+  addYears,
 } from "date-fns";
 
 import { api } from "~/trpc/react";
@@ -40,7 +43,8 @@ import { TimeDayView } from "./TimeDayView";
 import { AutoConfirmToggle } from "./AutoConfirmToggle";
 import { retryUnlessRefused } from "./retryUnlessRefused";
 import { TimeMonthView } from "./TimeMonthView";
-import { formatMinutes, rangeBoundaries } from "~/lib/time/rangeBoundaries";
+import { TimeYearView } from "./TimeYearView";
+import { formatMinutes } from "~/lib/time/rangeBoundaries";
 import type { TimeSplitMode } from "~/server/services/timeEntry/dayReport";
 import type { CalendarTimeEntry } from "~/app/_components/calendar/types";
 import { toPlainText } from "~/lib/content/plainText";
@@ -53,7 +57,7 @@ const EMPTY_ENTRIES: CalendarTimeEntry[] = [];
 
 const formatMins = formatMinutes;
 
-type TimeView = "day" | "week" | "month";
+type TimeView = "day" | "week" | "month" | "year";
 
 const SPLIT_OPTIONS: Array<{ value: TimeSplitMode; label: string; description: string }> = [
   {
@@ -75,16 +79,23 @@ const SPLIT_OPTIONS: Array<{ value: TimeSplitMode; label: string; description: s
   },
 ];
 
-/** `?view=month&month=2026-11` → the view and month a shared link opens on. */
-function readUrlState(): { view: TimeView; month: Date } {
-  const fallback = { view: "week" as TimeView, month: startOfMonth(new Date()) };
+const VIEWS: TimeView[] = ["day", "week", "month", "year"];
+
+/**
+ * `?view=month&month=2026-11` / `?view=year&year=2026` → the view, month and
+ * year a shared link opens on.
+ */
+function readUrlState(): { view: TimeView; month: Date; year: Date } {
   const params = new URLSearchParams(window.location.search);
   const view = params.get("view");
   const month = params.get("month");
-  const parsed = month ? parse(month, "yyyy-MM", new Date()) : null;
+  const year = params.get("year");
+  const parsedMonth = month ? parse(month, "yyyy-MM", new Date()) : null;
+  const parsedYear = year ? parse(year, "yyyy", new Date()) : null;
   return {
-    view: view === "day" || view === "month" || view === "week" ? view : fallback.view,
-    month: parsed && isValid(parsed) ? startOfMonth(parsed) : fallback.month,
+    view: VIEWS.find((v) => v === view) ?? "week",
+    month: parsedMonth && isValid(parsedMonth) ? startOfMonth(parsedMonth) : startOfMonth(new Date()),
+    year: parsedYear && isValid(parsedYear) ? startOfYear(parsedYear) : startOfYear(new Date()),
   };
 }
 
@@ -144,6 +155,7 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
   // always shown. Both open the same TimeEntryModal.
   const [view, setView] = useState<TimeView>("week");
   const [month, setMonth] = useState<Date>(() => startOfMonth(new Date()));
+  const [year, setYear] = useState<Date>(() => startOfYear(new Date()));
   const [urlRead, setUrlRead] = useState(false);
   const [day, setDay] = useState<Date>(() => startOfDay(new Date()));
   const [confirmedOnly, setConfirmedOnly] = useState(false);
@@ -164,6 +176,7 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
     const fromUrl = readUrlState();
     setView(fromUrl.view);
     setMonth(fromUrl.month);
+    setYear(fromUrl.year);
     setUrlRead(true);
   }, []);
 
@@ -175,8 +188,10 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
     params.set("view", view);
     if (view === "month") params.set("month", format(month, "yyyy-MM"));
     else params.delete("month");
+    if (view === "year") params.set("year", format(year, "yyyy"));
+    else params.delete("year");
     window.history.replaceState(window.history.state, "", `${window.location.pathname}?${params.toString()}`);
-  }, [view, month, urlRead]);
+  }, [view, month, year, urlRead]);
 
   const startDate = range[0] ?? startOfWeek(new Date(), { weekStartsOn: 1 });
   const endDate = endOfDay(range[1] ?? endOfWeek(new Date(), { weekStartsOn: 1 }));
@@ -221,17 +236,20 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
   const { data: entriesData, isLoading } = readOnly ? memberEntries : ownEntries;
   const entries: CalendarTimeEntry[] = entriesData ?? EMPTY_ENTRIES;
 
-  // Calendar time for the range the tab shows (Week/range or Month).
-  const reportStart = view === "month" ? month : startDate;
-  const reportEnd = view === "month" ? endOfMonth(month) : endDate;
-  const boundaries = useMemo(
-    () => rangeBoundaries(reportStart, reportEnd),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by value, not identity
-    [reportStart.getTime(), reportEnd.getTime()],
-  );
+  // Calendar time for the range the tab shows (Week/range, Month or Year).
+  const reportStart = view === "year" ? year : view === "month" ? month : startDate;
+  const reportEnd = view === "year" ? endOfYear(year) : view === "month" ? endOfMonth(month) : endDate;
+  // The browser's zone: the server turns the two dates into its midnights.
+  const timeZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
+  const reportRange = {
+    from: format(reportStart, "yyyy-MM-dd"),
+    to: format(reportEnd, "yyyy-MM-dd"),
+    timeZone,
+  };
+
   const ownReport = api.timeEntry.rangeReport.useQuery(
     {
-      boundaries,
+      ...reportRange,
       workspaceId: workspaceId ?? undefined,
       confirmedOnly,
       split: { mode: splitMode, primaryWorkspaceId: splitMode === "primary" ? primary : null },
@@ -239,7 +257,7 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
     { enabled: view !== "day" && !readOnly },
   );
   const memberReport = api.timeEntry.memberRangeReport.useQuery(
-    { ...memberRef, boundaries, confirmedOnly, split: { mode: splitMode } },
+    { ...memberRef, ...reportRange, confirmedOnly, split: { mode: splitMode } },
     { enabled: view !== "day" && readOnly, retry: retryUnlessRefused },
   );
   const {
@@ -346,7 +364,12 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
           )}
           {view !== "day" && !reportError && (
             <Text size="sm" c="dimmed" mt={4} data-testid="range-totals">
-              {view === "month" ? format(month, "MMMM yyyy") : "Range"}:{" "}
+              {view === "year"
+                ? format(year, "yyyy")
+                : view === "month"
+                  ? format(month, "MMMM yyyy")
+                  : "Range"}
+              :{" "}
               <Tooltip
                 label="Calendar time: each minute counted once, however many sessions ran in parallel"
                 withArrow
@@ -427,6 +450,7 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
               { label: "Day", value: "day" },
               { label: "Week", value: "week" },
               { label: "Month", value: "month" },
+              { label: "Year", value: "year" },
             ]}
             size="sm"
           />
@@ -444,7 +468,27 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
               DatePickerInput whose `type` flips between "default" and
               "range", which trips Mantine's own type-change guard (a console
               error, and a value reset for an uncontrolled picker). */}
-          {view === "month" ? (
+          {view === "year" ? (
+            <Group key="year" gap={4} wrap="nowrap">
+              <ActionIcon
+                variant="default"
+                aria-label="Previous year"
+                onClick={() => setYear((y) => addYears(y, -1))}
+              >
+                <IconChevronLeft size={16} />
+              </ActionIcon>
+              <Text size="sm" fw={500} w={56} ta="center" data-testid="year-label">
+                {format(year, "yyyy")}
+              </Text>
+              <ActionIcon
+                variant="default"
+                aria-label="Next year"
+                onClick={() => setYear((y) => addYears(y, 1))}
+              >
+                <IconChevronRight size={16} />
+              </ActionIcon>
+            </Group>
+          ) : view === "month" ? (
             <Group key="month" gap={4} wrap="nowrap">
               <ActionIcon
                 variant="default"
@@ -492,7 +536,16 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
         </Group>
       </Group>
 
-      {view === "month" ? (
+      {view === "year" ? (
+        <TimeYearView
+          report={rangeReport}
+          isLoading={reportLoading}
+          onMonthClick={(m) => {
+            setMonth(startOfMonth(m));
+            setView("month");
+          }}
+        />
+      ) : view === "month" ? (
         <TimeMonthView
           report={rangeReport}
           isLoading={reportLoading}
@@ -655,6 +708,7 @@ export function TimePageContent({ subject, initialRange }: TimePageContentProps 
         <TimeReports
           report={rangeReport}
           workspaceNames={workspaceNames}
+          bucket={view === "year" ? "month" : "day"}
           exportName={`time-${subject ? `${profile?.handle ?? profile?.name ?? "person"}-` : ""}${format(reportStart, "yyyy-MM-dd")}-${format(reportEnd, "yyyy-MM-dd")}${
             workspaceId ? `-${workspaceNames.get(workspaceId) ?? "workspace"}` : ""
           }${confirmedOnly ? "-confirmed" : ""}`}

@@ -85,7 +85,8 @@ const WS_ID = "ws-1";
 const OTHER_WS_ID = "ws-2";
 
 const d = (day: number, h = 0) => new Date(Date.UTC(2026, 10, day, h));
-const BOUNDARIES = [d(30), new Date(Date.UTC(2026, 11, 1))]; // one day: 30 Nov
+// One day, 30 Nov (UTC midnights), given as `rangeReport` takes a range.
+const RANGE = { from: "2026-11-30", to: "2026-11-30", timeZone: "UTC" };
 
 function callerAs(db: DeepMockProxy<PrismaClient>, userId = ADMIN_ID) {
   return createMockCaller({ userId, db: db as unknown as PrismaClient });
@@ -145,7 +146,7 @@ describe("Team time — owners and admins only", () => {
       arrangeSubject(db);
       const caller = callerAs(db);
       await expect(
-        caller.timeEntry.workspaceReport({ workspaceId: WS_ID, boundaries: BOUNDARIES }),
+        caller.timeEntry.workspaceReport({ workspaceId: WS_ID, ...RANGE }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
       await expect(
         caller.timeEntry.memberProfile({ workspaceId: WS_ID, person: "sam" }),
@@ -162,11 +163,24 @@ describe("Team time — owners and admins only", () => {
         caller.timeEntry.memberDayReport({ workspaceId: WS_ID, person: "sam", date: d(30) }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
       await expect(
-        caller.timeEntry.memberRangeReport({ workspaceId: WS_ID, person: "sam", boundaries: BOUNDARIES }),
+        caller.timeEntry.memberRangeReport({ workspaceId: WS_ID, person: "sam", ...RANGE }),
       ).rejects.toMatchObject({ code: "FORBIDDEN" });
       expect(db.timeEntry.findMany).not.toHaveBeenCalled();
     });
   }
+
+  it("refuses a range over the cap before reading anything", async () => {
+    arrangeRole(db, "owner");
+    await expect(
+      callerAs(db).timeEntry.workspaceReport({
+        workspaceId: WS_ID,
+        from: "2000-01-01",
+        to: "2026-11-30",
+        timeZone: "UTC",
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(db.timeEntry.findMany).not.toHaveBeenCalled();
+  });
 
   for (const role of ["owner", "admin"]) {
     it(`lets ${role} read the team report`, async () => {
@@ -176,7 +190,7 @@ describe("Team time — owners and admins only", () => {
 
       const report = await callerAs(db).timeEntry.workspaceReport({
         workspaceId: WS_ID,
-        boundaries: BOUNDARIES,
+        ...RANGE,
       });
 
       expect(report).toMatchObject({ minutes: 0, memberCount: 4, people: [] });
@@ -273,7 +287,7 @@ describe("Team time — the person", () => {
     const report = await callerAs(db).timeEntry.memberRangeReport({
       workspaceId: WS_ID,
       person: "sam",
-      boundaries: BOUNDARIES,
+      ...RANGE,
       split: { mode: "primary" },
     });
 
