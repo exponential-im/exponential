@@ -23,7 +23,9 @@ export const maxDuration = 60;
  * credentials refuse every request.
  *
  * Status codes are for Postmark: 200 means "done, don't retry" (filed, a
- * duplicate, or rejected on purpose); 5xx means "retry later". A rejected email
+ * duplicate, or rejected on purpose); 5xx means "retry later", including an
+ * email another request is still filing, so a request that dies mid-filing
+ * never leaves Postmark believing it was delivered. A rejected email
  * gets no reply, so the address cannot be used to bounce spam.
  *
  * Vercel caps a request body at 4.5 MB, so an email whose attachments are
@@ -97,6 +99,12 @@ export async function POST(request: NextRequest) {
 
   try {
     const outcome = await handleInboundEmail(db, parsed.data, deps);
+    if (outcome.status === "in_flight") {
+      return NextResponse.json(
+        { status: outcome.status },
+        { status: 503, headers: { "Retry-After": "120" } },
+      );
+    }
     return NextResponse.json({ status: outcome.status });
   } catch (error) {
     reportHandledErrorServer(error, {

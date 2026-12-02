@@ -34,8 +34,9 @@ D-0112 (body becomes a Page, attachments are Documents tied to it).
    sender (its placement checks apply) and its id is recorded on the row, then
    one `Document` per attachment (`knowledgePageId` set, `ingestionStatus:
    pending`) is written in the same transaction that marks the row filed. A
-   retry after a failure, or after a claim stuck in `processing` for over five
-   minutes (the request died), reuses that Page and overwrites the same files,
+   retry while another request is still filing the email gets a 503, so
+   Postmark keeps retrying. A retry after a failure, or after a claim stuck in
+   `processing` for over two minutes (the request died), reuses that Page and overwrites the same files,
    so it never files the email twice.
 5. **Reply.** `sendEmailInReceiptEmail` answers on the original subject,
    threaded with `In-Reply-To`, listing what was filed and linking the Page.

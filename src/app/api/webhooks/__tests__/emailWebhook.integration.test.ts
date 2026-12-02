@@ -259,8 +259,10 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     await db.document.deleteMany({ where: { knowledgePageId: page.id } });
     await db.$executeRaw`UPDATE "InboundEmail" SET status = 'processing', "updatedAt" = now() - interval '1 minute' WHERE "messageId" = 'postmark-message-2'`;
 
-    // Inside the lease: still a duplicate.
-    expect(await (await post(body)).json()).toEqual({ status: "duplicate" });
+    // Inside the lease: not acknowledged, so Postmark retries later.
+    const inFlight = await post(body);
+    expect(inFlight.status).toBe(503);
+    expect(await inFlight.json()).toEqual({ status: "in_flight" });
 
     await db.$executeRaw`UPDATE "InboundEmail" SET "updatedAt" = now() - interval '10 minutes' WHERE "messageId" = 'postmark-message-2'`;
     expect(await (await post(body)).json()).toEqual({ status: "filed" });

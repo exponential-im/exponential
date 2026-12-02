@@ -49,7 +49,7 @@ export const MAX_ATTACHMENTS = 20;
  * A claim still `processing` after this long belongs to a request that died
  * (the webhook's maxDuration is 60 s), so a retry may take it over.
  */
-export const PROCESSING_LEASE_MS = 5 * 60 * 1000;
+export const PROCESSING_LEASE_MS = 2 * 60 * 1000;
 
 /** Types `extractText` can read; anything else is stored but not searchable. */
 const EXTRACTABLE_MIMES = new Set([
@@ -72,6 +72,12 @@ export type InboundRejection =
 export type InboundOutcome =
   | { status: "rejected"; reason: InboundRejection }
   | { status: "duplicate"; inboundEmailId: string }
+  /**
+   * Another request is filing this email right now. Not acknowledged, so
+   * Postmark retries: if that request dies, a later retry takes over once the
+   * lease runs out, instead of the email being lost.
+   */
+  | { status: "in_flight"; inboundEmailId: string }
   | {
       status: "filed";
       inboundEmailId: string;
@@ -177,8 +183,8 @@ async function resolveAddresses(db: PrismaClient, payload: PostmarkInbound) {
 }
 
 /**
- * Claim the message for processing. A retry of a message already filed, or
- * still in flight, is a duplicate. A retry of one that failed, or whose claim
+ * Claim the message for processing. A retry of a message already filed is a
+ * duplicate; one still being filed is in flight. A retry of one that failed, or whose claim
  * outlived its lease because the request died, is reprocessed; it carries the
  * Page that attempt created, if any, so the retry reuses it.
  */
@@ -192,7 +198,10 @@ async function claimMessage(
     fromEmail: string;
     subject: string | null;
   },
-): Promise<{ id: string; knowledgePageId: string | null } | { duplicateOf: string }> {
+): Promise<
+  | { id: string; knowledgePageId: string | null }
+  | { duplicateOf: string; inFlight: boolean }
+> {
   const existing = await db.inboundEmail.findUnique({
     where: { messageId: data.messageId },
     select: { id: true, status: true, knowledgePageId: true },
@@ -211,7 +220,7 @@ async function claimMessage(
     });
     return claimed.count === 1
       ? { id: existing.id, knowledgePageId: existing.knowledgePageId }
-      : { duplicateOf: existing.id };
+      : { duplicateOf: existing.id, inFlight: existing.status !== "filed" };
   }
   try {
     const row = await db.inboundEmail.create({ data, select: { id: true } });
@@ -222,7 +231,8 @@ async function claimMessage(
         where: { messageId: data.messageId },
         select: { id: true },
       });
-      return { duplicateOf: row?.id ?? "" };
+      // Another request created the row a moment ago and is filing it.
+      return { duplicateOf: row?.id ?? "", inFlight: true };
     }
     throw error;
   }
@@ -279,7 +289,9 @@ export async function handleInboundEmail(
     subject: subject || null,
   });
   if ("duplicateOf" in claim) {
-    return { status: "duplicate", inboundEmailId: claim.duplicateOf };
+    return claim.inFlight
+      ? { status: "in_flight", inboundEmailId: claim.duplicateOf }
+      : { status: "duplicate", inboundEmailId: claim.duplicateOf };
   }
 
   try {
