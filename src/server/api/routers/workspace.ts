@@ -172,11 +172,24 @@ async function loadWorkspaceForUser(
   if (guestProjectMember) {
     return {
       status: "ok" as const,
-      workspace: { ...workspace, currentUserRole: "guest" as const },
+      workspace: { ...trimWorkspaceForGuest(workspace), currentUserRole: "guest" as const },
     };
   }
 
   return { status: "forbidden" as const };
+}
+
+/**
+ * What a guest (project-only access) may see of a workspace they are not in:
+ * no member roster, and no owner email. A guest is often someone outside the
+ * organisation invited to one project, so the people list stays private.
+ */
+export function trimWorkspaceForGuest<
+  W extends { members: unknown[]; owner?: { email: string | null } | null },
+>(workspace: W): W {
+  const trimmed: W = { ...workspace, members: [] };
+  if (workspace.owner) trimmed.owner = { ...workspace.owner, email: null };
+  return trimmed;
 }
 
 /**
@@ -359,7 +372,7 @@ export const workspaceRouter = createTRPCRouter({
 
       const { teams: _teams, projects: _projects, ...workspaceData } = workspace;
       return {
-        ...workspaceData,
+        ...(currentUserRole === "guest" ? trimWorkspaceForGuest(workspaceData) : workspaceData),
         currentUserRole,
         /** Can create or modify content here (member or above). */
         canAddContent: canEditWorkspaceContent(currentUserRole as WorkspaceRole | null),

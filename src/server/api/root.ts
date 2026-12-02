@@ -23,6 +23,7 @@ import { mastraRouter } from "./routers/mastra";
 import { integrationRouter } from "./routers/integration";
 import { integrationPermissionRouter } from "./routers/integrationPermission";
 import { teamRouter } from "./routers/team";
+import { projectInvitationRouter } from "./routers/projectInvitation";
 import { slackRouter } from "./routers/slack";
 import { aiInteractionRouter } from "./routers/aiInteraction";
 import { calendarRouter } from "./routers/calendar";
@@ -137,6 +138,7 @@ export const appRouter = createTRPCRouter({
   integration: integrationRouter,
   integrationPermission: integrationPermissionRouter,
   team: teamRouter,
+  projectInvitation: projectInvitationRouter,
   slack: slackRouter,
   aiInteraction: aiInteractionRouter,
   calendar: calendarRouter,

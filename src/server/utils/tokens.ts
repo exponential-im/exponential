@@ -27,3 +27,11 @@ export function generateInviteUrl(token: string): string {
 export function generateTeamInviteUrl(token: string): string {
   return `${getPublicBaseUrlFromEnv()}/team-invite/${token}`;
 }
+
+/**
+ * Generate a project invite URL with the given token
+ * @param token - The project invitation token
+ */
+export function generateProjectInviteUrl(token: string): string {
+  return `${getPublicBaseUrlFromEnv()}/project-invite/${token}`;
+}

@@ -1,8 +1,9 @@
 import type { PrismaClient } from "@prisma/client";
 import { recordActivity } from "~/server/services/activity/recordActivity";
+import { acceptProjectInvitation } from "~/server/services/projectInvitations";
 
 /**
- * Auto-accept any pending workspace and team invitations matching this user's
+ * Auto-accept any pending workspace, team and project invitations matching this user's
  * email. Covers the case where an invitee signs up (or signs in) via a route
  * other than the invite accept page — e.g. OAuth, direct magic link, or a
  * magic link whose callbackUrl no longer points at /invite/<token>.
@@ -117,6 +118,34 @@ export async function acceptPendingInvitationsForUser(
           `[Auth] Failed to auto-accept team invitation ${invitation.id}:`,
           error
         );
+      }
+    }
+
+    // Project invitations (guests): membership of one project, no workspace
+    // row. The guest reaches the workspace through that ProjectMember.
+    const pendingProjectInvites = await db.projectInvitation.findMany({
+      where: { email: { equals: email, mode: "insensitive" }, status: "pending", expiresAt: { gt: now } },
+    });
+
+    if (pendingProjectInvites.length > 0) {
+      const user = await db.user.findUnique({
+        where: { id: userId },
+        select: { name: true },
+      });
+      for (const invitation of pendingProjectInvites) {
+        try {
+          await acceptProjectInvitation(
+            db,
+            invitation,
+            { id: userId, name: user?.name ?? null, email },
+            now,
+          );
+        } catch (error) {
+          console.error(
+            `[Auth] Failed to auto-accept project invitation ${invitation.id}:`,
+            error
+          );
+        }
       }
     }
   } catch (error) {
