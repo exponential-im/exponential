@@ -14,11 +14,14 @@ const shots = only.length ? DOC_SHOTS.filter((s) => only.includes(s.file)) : DOC
 
 function resolvePath(shot: DocShot): string {
   const fixture = loadFixture();
-  const okrYear = new URL(fixture.okrUrl, "http://localhost").searchParams.get("year") ?? "";
+  const okrYear = new URL(fixture.okrUrl, "http://localhost").searchParams.get("year");
+  if (shot.path.includes("{okrYear}") && !okrYear) {
+    throw new Error(`docs:screenshots: fixture.okrUrl has no year, so ${shot.file} would show the empty current quarter`);
+  }
   return shot.path
     .replace("{ws}", fixture.workspaceSlug)
     .replace("{product}", fixture.productSlug)
-    .replace("{okrYear}", okrYear);
+    .replace("{okrYear}", okrYear ?? "");
 }
 
 for (const scheme of ["dark", "light"] as const) {
