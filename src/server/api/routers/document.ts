@@ -28,6 +28,7 @@ import { DocumentSource } from "~/server/services/embedding/sources/DocumentSour
 import {
   assertWorkspaceMembership,
   assertWorkspaceWriteRole,
+  buildKnowledgePageAccessWhere,
 } from "~/server/services/access";
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -57,12 +58,29 @@ const PRESIGNED_URL_TTL_SECONDS = 3600;
  * Throws NOT_FOUND otherwise (we deliberately use NOT_FOUND for both
  * "doesn't exist" and "wrong workspace" to avoid leaking existence).
  */
+/**
+ * Documents a user may see in a workspace: the workspace-wide ones, and those
+ * filed with a Page (Email-in attachments, D-0112) only when they can view
+ * that Page.
+ */
+function documentAccessWhere(userId: string): Prisma.DocumentWhereInput {
+  return {
+    OR: [
+      { knowledgePageId: null },
+      { knowledgePage: buildKnowledgePageAccessWhere(userId) },
+    ],
+  };
+}
+
 async function getDocumentInWorkspace(
   db: typeof dbInstance,
   documentId: string,
   workspaceId: string,
+  userId: string,
 ) {
-  const doc = await db.document.findUnique({ where: { id: documentId } });
+  const doc = await db.document.findFirst({
+    where: { AND: [{ id: documentId }, documentAccessWhere(userId)] },
+  });
   if (!doc || doc.workspaceId !== workspaceId) {
     throw new TRPCError({
       code: "NOT_FOUND",
@@ -132,6 +150,7 @@ export const documentRouter = createTRPCRouter({
       const limit = input.limit ?? DEFAULT_LIST_LIMIT;
 
       const where: Prisma.DocumentWhereInput = {
+        AND: [documentAccessWhere(userId)],
         workspaceId: input.workspaceId,
         ...(input.sourceType ? { sourceType: input.sourceType } : {}),
         ...(input.ingestionStatus
@@ -170,7 +189,7 @@ export const documentRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const userId = ctx.session.user.id;
       await assertWorkspaceMembership(ctx.db, userId, input.workspaceId);
-      return getDocumentInWorkspace(ctx.db, input.id, input.workspaceId);
+      return getDocumentInWorkspace(ctx.db, input.id, input.workspaceId, userId);
     }),
 
   // ──────────────────────────────────────────────────────────────────
@@ -192,6 +211,7 @@ export const documentRouter = createTRPCRouter({
         ctx.db,
         input.id,
         input.workspaceId,
+        userId,
       );
       if (!doc.s3Key) {
         throw new TRPCError({
@@ -389,6 +409,7 @@ export const documentRouter = createTRPCRouter({
         ctx.db,
         input.id,
         input.workspaceId,
+        userId,
       );
 
       // 1. Delete S3 object (if any). Tolerate failures so a stale row

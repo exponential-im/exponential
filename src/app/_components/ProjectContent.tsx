@@ -6,6 +6,8 @@ import { Actions } from "./Actions";
 import ProjectDetails from "./ProjectDetails";
 //import Chat from "./Chat";
 import { Team } from "./Team";
+import { Panel } from '~/app/_components/ui';
+import { EmailInAddressSettings } from '~/app/_components/settings/EmailInAddressSettings';
 import { MatrixRoomBinding } from "~/app/_components/matrix/MatrixRoomBinding";
 import { ProjectTimeline } from "./ProjectTimeline";
 import { ProjectGoalsPanel } from "~/app/_components/initiatives/ProjectGoalsPanel";
@@ -29,6 +31,7 @@ import { useDocumentTitle } from "~/hooks/useDocumentTitle";
 import {
   IconLayoutKanban,
   IconSettings,
+  IconMailForward,
   // IconClipboardList,
   IconTargetArrow,
   IconClock,
@@ -926,6 +929,21 @@ export function ProjectContent({
               </Stack>
             </Card>
           </Stack>
+
+          {/* Email-in address (D-0111) */}
+          {workspaceId && resolvedProjectId && (
+            <Stack gap="xs">
+              <Group gap="xs" align="center">
+                <IconMailForward size={16} className="text-brand-primary" />
+                <Text size="sm" fw={600} className="text-brand-primary">
+                  EMAIL-IN ADDRESS
+                </Text>
+              </Group>
+              <Panel variant="muted" padding="md" radius="lg">
+                <EmailInAddressSettings workspaceId={workspaceId} projectId={resolvedProjectId} />
+              </Panel>
+            </Stack>
+          )}
 
           {/* Team Members */}
           <Team projectId={resolvedProjectId} />

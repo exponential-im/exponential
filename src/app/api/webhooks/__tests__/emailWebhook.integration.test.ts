@@ -1,0 +1,243 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+
+import { getTestDb } from "~/test/test-db";
+import { createTestCaller } from "~/test/trpc-helpers";
+import {
+  addProjectMember,
+  addWorkspaceMember,
+  createProject,
+  createUser,
+  createWorkspace,
+} from "~/test/factories";
+
+// Side effects outside the database: Blob storage, the reply email, and the
+// page embedding the page.create call schedules.
+const storeFile = vi.fn(async (path: string) => ({
+  url: `https://store.public.blob.vercel-storage.com/${path}`,
+}));
+vi.mock("~/lib/blob", () => ({
+  uploadBufferToBlob: (_bytes: Buffer, path: string) => storeFile(path),
+}));
+const sendReply = vi.fn(async () => undefined);
+vi.mock("~/server/services/EmailService", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/server/services/EmailService")>()),
+  sendEmailInReceiptEmail: (params: unknown) => sendReply(params),
+}));
+vi.mock("~/server/services/embedding/EmbeddingTriggerService", () => ({
+  getEmbeddingTriggerService: () => ({ triggerPageEmbedding: () => undefined }),
+}));
+
+const { POST } = await import("../email/route");
+
+const USER = "postmark";
+const PASSWORD = "s3cret";
+const DOMAIN = "in.example.test";
+
+function basicAuth(user = USER, password = PASSWORD) {
+  return `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+}
+
+const PASSING_HEADERS = [
+  { Name: "Received-SPF", Value: "Pass (sender SPF authorized)" },
+  { Name: "X-Spam-Tests", Value: "DKIM_SIGNED,DKIM_VALID,DKIM_VALID_AU,SPF_PASS" },
+  { Name: "Message-ID", Value: "<original@mail.example.com>" },
+];
+
+function inboundPayload(opts: {
+  to: string;
+  from: string;
+  messageId?: string;
+  headers?: { Name: string; Value: string }[];
+  attachments?: { Name: string; Content: string; ContentType: string }[];
+}) {
+  return {
+    MessageID: opts.messageId ?? `msg-${Math.random().toString(36).slice(2)}`,
+    FromFull: { Email: opts.from, Name: "Sender" },
+    ToFull: [{ Email: opts.to }],
+    CcFull: [],
+    Subject: "Fwd: Situation report",
+    Date: "Tue, 2 Dec 2026 10:00:00 +0000",
+    TextBody: "---------- Forwarded message ---------\nThe numbers are in.",
+    Headers: opts.headers ?? PASSING_HEADERS,
+    Attachments: opts.attachments ?? [],
+  };
+}
+
+function post(body: unknown, authorization: string | null = basicAuth()) {
+  return POST(
+    new NextRequest("https://app.test/api/webhooks/email", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(authorization ? { authorization } : {}),
+      },
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+describe("POST /api/webhooks/email (Email-in)", () => {
+  let db: ReturnType<typeof getTestDb>;
+
+  beforeEach(() => {
+    db = getTestDb();
+    vi.stubEnv("EMAIL_INBOUND_WEBHOOK_USER", USER);
+    vi.stubEnv("EMAIL_INBOUND_WEBHOOK_PASSWORD", PASSWORD);
+    vi.stubEnv("EMAIL_INBOUND_DOMAIN", DOMAIN);
+    storeFile.mockClear();
+    sendReply.mockClear();
+  });
+
+  async function workspaceWithAddress(opts: { project?: { isRestricted: boolean } } = {}) {
+    const owner = await createUser(db);
+    const workspace = await createWorkspace(db, { ownerId: owner.id });
+    const project = opts.project
+      ? await createProject(db, {
+          createdById: owner.id,
+          workspaceId: workspace.id,
+          isRestricted: opts.project.isRestricted,
+        })
+      : null;
+    const view = await createTestCaller(owner.id).emailIn.create({
+      workspaceId: workspace.id,
+      projectId: project?.id ?? null,
+    });
+    return { owner, workspace, project, address: view.address!.email };
+  }
+
+  it("refuses a request without the webhook credentials", async () => {
+    const { owner, address } = await workspaceWithAddress();
+    const body = inboundPayload({ to: address, from: owner.email! });
+    expect((await post(body, null)).status).toBe(401);
+    expect((await post(body, basicAuth(USER, "wrong"))).status).toBe(401);
+    expect(await db.knowledgePage.count({ where: { createdById: owner.id } })).toBe(0);
+  });
+
+  it("drops mail to an unknown address without replying", async () => {
+    const { owner } = await workspaceWithAddress();
+    const response = await post(
+      inboundPayload({ to: `abcdefghjkmnpqrstuvwxyz23@${DOMAIN}`, from: owner.email! }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "rejected" });
+    expect(await db.inboundEmail.count()).toBe(0);
+    expect(sendReply).not.toHaveBeenCalled();
+  });
+
+  it("drops mail from someone who is not a member of the workspace", async () => {
+    const { address, workspace } = await workspaceWithAddress();
+    const stranger = await createUser(db);
+    const response = await post(inboundPayload({ to: address, from: stranger.email! }));
+    expect(await response.json()).toEqual({ status: "rejected" });
+    expect(await db.knowledgePage.count({ where: { workspaceId: workspace.id } })).toBe(0);
+    expect(storeFile).not.toHaveBeenCalled();
+    expect(sendReply).not.toHaveBeenCalled();
+  });
+
+  it("drops a member's mail when DKIM does not pass", async () => {
+    const { owner, address, workspace } = await workspaceWithAddress();
+    const response = await post(
+      inboundPayload({
+        to: address,
+        from: owner.email!,
+        headers: [{ Name: "Received-SPF", Value: "Pass" }],
+      }),
+    );
+    expect(await response.json()).toEqual({ status: "rejected" });
+    expect(await db.knowledgePage.count({ where: { workspaceId: workspace.id } })).toBe(0);
+    expect(sendReply).not.toHaveBeenCalled();
+  });
+
+  it("drops mail to a rotated address", async () => {
+    const { owner, address, workspace } = await workspaceWithAddress();
+    await createTestCaller(owner.id).emailIn.rotate({ workspaceId: workspace.id });
+    const response = await post(inboundPayload({ to: address, from: owner.email! }));
+    expect(await response.json()).toEqual({ status: "rejected" });
+  });
+
+  it("files a member's email and its PDF in the project, replies once, and ignores a retry", async () => {
+    const { owner, address, workspace, project } = await workspaceWithAddress({
+      project: { isRestricted: true },
+    });
+    const sender = await createUser(db);
+    await addWorkspaceMember(db, workspace.id, sender.id, "member");
+    await addProjectMember(db, project!.id, sender.id, "editor");
+    const outsider = await createUser(db);
+    await addWorkspaceMember(db, workspace.id, outsider.id, "member");
+
+    const body = inboundPayload({
+      to: `"CLEAR" <${address.toUpperCase()}>`,
+      from: sender.email!.toUpperCase(),
+      messageId: "postmark-message-1",
+      attachments: [
+        {
+          Name: "report.pdf",
+          Content: Buffer.from("%PDF-1.4 fake").toString("base64"),
+          ContentType: "application/pdf",
+        },
+      ],
+    });
+    const response = await post(body);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "filed" });
+
+    const page = await db.knowledgePage.findFirstOrThrow({ where: { workspaceId: workspace.id } });
+    expect(page).toMatchObject({
+      projectId: project!.id,
+      createdById: sender.id,
+      title: "Fwd: Situation report",
+    });
+    expect(page.body).toContain("The numbers are in.");
+    expect(page.body).toContain("[report.pdf](https://store.public.blob.vercel-storage.com/");
+
+    const document = await db.document.findFirstOrThrow({ where: { knowledgePageId: page.id } });
+    expect(document).toMatchObject({
+      workspaceId: workspace.id,
+      uploadedById: sender.id,
+      sourceType: "email_attachment",
+      mimeType: "application/pdf",
+      ingestionStatus: "pending",
+    });
+
+    const inbound = await db.inboundEmail.findUniqueOrThrow({ where: { messageId: "postmark-message-1" } });
+    expect(inbound).toMatchObject({ status: "filed", knowledgePageId: page.id, attachmentCount: 1 });
+
+    expect(sendReply).toHaveBeenCalledTimes(1);
+    expect(sendReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: sender.email,
+        pageUrl: expect.stringContaining(`/pages/${page.id}`),
+        attachmentNames: ["report.pdf"],
+        originalMessageId: "<original@mail.example.com>",
+      }),
+    );
+
+    // Postmark retries the same message: nothing new is filed or sent.
+    expect(await (await post(body)).json()).toEqual({ status: "duplicate" });
+    expect(await db.knowledgePage.count({ where: { workspaceId: workspace.id } })).toBe(1);
+    expect(sendReply).toHaveBeenCalledTimes(1);
+
+    // The attachment follows the restricted project's Page: the sender sees it,
+    // a workspace member outside the project does not.
+    const senderDocs = await createTestCaller(sender.id).document.list({ workspaceId: workspace.id });
+    expect(senderDocs.documents.map((d) => d.id)).toContain(document.id);
+    const outsiderDocs = await createTestCaller(outsider.id).document.list({ workspaceId: workspace.id });
+    expect(outsiderDocs.documents.map((d) => d.id)).not.toContain(document.id);
+    await expect(
+      createTestCaller(outsider.id).document.getById({ workspaceId: workspace.id, id: document.id }),
+    ).rejects.toThrow();
+    expect(owner.id).toBeTruthy();
+  });
+
+  it("keeps the project's address from members outside a restricted project", async () => {
+    const { workspace, project } = await workspaceWithAddress({ project: { isRestricted: true } });
+    const outsider = await createUser(db);
+    await addWorkspaceMember(db, workspace.id, outsider.id, "member");
+    await expect(
+      createTestCaller(outsider.id).emailIn.get({ workspaceId: workspace.id, projectId: project!.id }),
+    ).rejects.toThrow();
+    const links = await createTestCaller(outsider.id).channelLink.list({ workspaceId: workspace.id });
+    expect(links).toHaveLength(0);
+  });
+});

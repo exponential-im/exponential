@@ -633,7 +633,8 @@ export class KnowledgeService {
    *      per-utterance speaker filter — proper per-speaker filtering requires
    *      Fireflies-aware chunking that populates `KnowledgeChunk.speakerEmail`,
    *      which is out of scope for this PR.
-   *   - `pageViewerId` — keep `page` chunks only for Pages this user can view;
+   *   - `pageViewerId` — keep `page` chunks only for Pages this user can view,
+   *      and `document` chunks tied to a Page (Email-in) only for those Pages;
    *      omitted, page chunks are dropped (fail closed)
    *   - `transcriptionViewerId` — keep `transcription` chunks only for
    *      Meetings this user can view; omitted, they are dropped (fail closed).
@@ -721,18 +722,37 @@ export class KnowledgeService {
     // fails closed instead of leaking. Skipped when the search can't return
     // page chunks at all.
     const searchesPages = !sourceTypes?.length || sourceTypes.includes("page");
+    // Documents filed with a Page (Email-in attachments, D-0112) follow that
+    // Page's access, through the same viewable set.
+    const searchesDocuments =
+      !sourceTypes?.length || sourceTypes.includes("document");
+    const viewablePageIds =
+      pageViewerId && (searchesPages || searchesDocuments)
+        ? (
+            await this.db.knowledgePage.findMany({
+              where: {
+                AND: [{ workspaceId }, buildKnowledgePageAccessWhere(pageViewerId)],
+              },
+              select: { id: true },
+            })
+          ).map((p) => p.id)
+        : null;
     let pageAccessCondition = Prisma.empty;
-    if (searchesPages && !pageViewerId) {
+    if (searchesPages && !viewablePageIds) {
       pageAccessCondition = Prisma.sql`AND kc."sourceType" <> 'page'`;
-    } else if (searchesPages && pageViewerId) {
-      const viewable = await this.db.knowledgePage.findMany({
-        where: {
-          AND: [{ workspaceId }, buildKnowledgePageAccessWhere(pageViewerId)],
-        },
-        select: { id: true },
-      });
-      const viewableIds = viewable.map((p) => p.id);
-      pageAccessCondition = Prisma.sql`AND (kc."sourceType" <> 'page' OR kc."sourceId" = ANY(${viewableIds}::text[]))`;
+    } else if (searchesPages && viewablePageIds) {
+      pageAccessCondition = Prisma.sql`AND (kc."sourceType" <> 'page' OR kc."sourceId" = ANY(${viewablePageIds}::text[]))`;
+    }
+
+    // Document access: a live Document row (the chunks of a deleted one never
+    // match), and when it is tied to a Page, only for someone who can view
+    // that Page. With no page viewer, page-tied Documents are dropped (fail
+    // closed) and workspace-wide ones behave as before.
+    let documentAccessCondition = Prisma.empty;
+    if (searchesDocuments) {
+      documentAccessCondition = viewablePageIds
+        ? Prisma.sql`AND (kc."sourceType" <> 'document' OR (d.id IS NOT NULL AND (d."knowledgePageId" IS NULL OR d."knowledgePageId" = ANY(${viewablePageIds}::text[]))))`
+        : Prisma.sql`AND (kc."sourceType" <> 'document' OR (d.id IS NOT NULL AND d."knowledgePageId" IS NULL))`;
     }
 
     // Meeting access: same shape as pages. Restricted-project Meetings share
@@ -836,6 +856,7 @@ export class KnowledgeService {
         ${sourceIdCondition}
         ${participantCondition}
         ${pageAccessCondition}
+        ${documentAccessCondition}
         ${transcriptionAccessCondition}
         ${resourceAccessCondition}
       ORDER BY kc.embedding <=> ${embeddingStr}::vector
