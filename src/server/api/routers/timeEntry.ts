@@ -25,7 +25,9 @@ import {
   hasProjectAccess,
   isProjectInsider,
   getWorkspaceMembership,
+  assertWorkspaceRole,
 } from "~/server/services/access";
+import { resolvePersonSubjectId } from "~/server/services/person/handle";
 
 /**
  * Who a written entry belongs to (ADR-0061), from the verified principal
@@ -86,6 +88,69 @@ async function assertHumanPrincipal(ctx: ApiKeyCallerContext): Promise<void> {
       message: "Only a person can do this, signed in as themselves — agents (including Zoe) cannot",
     });
   }
+}
+
+/**
+ * Workspace Time (`/w/<slug>/time`) is for the workspace's owners and admins:
+ * other people's hours are organisational data, and these procedures read
+ * them across every Project in the workspace, not only ones the caller is in.
+ */
+const WORKSPACE_TIME_ROLES = ["owner", "admin"] as const;
+
+/**
+ * The person an owner or admin is looking at on `/w/<slug>/time/<person>`.
+ * `person` is a user id or a Person page handle (as on `/people/<person>`).
+ * Only someone who is a member of the workspace, or has logged time in it,
+ * resolves — anyone else is NOT_FOUND, whether or not they exist, so the page
+ * cannot be used to look people up. What is read for them is always narrowed
+ * to this workspace's entries.
+ */
+async function resolveWorkspaceTimeSubject(
+  ctx: ApiKeyCallerContext,
+  workspaceId: string,
+  person: string,
+): Promise<{ id: string; name: string | null; image: string | null; handle: string | null }> {
+  await assertWorkspaceRole(ctx.db, ctx.userId, workspaceId, WORKSPACE_TIME_ROLES);
+  const subjectId = await resolvePersonSubjectId(ctx.db, person);
+  const subject = await ctx.db.user.findFirst({
+    where: {
+      id: subjectId,
+      OR: [
+        { workspaceMemberships: { some: { workspaceId } } },
+        { timeEntries: { some: { workspaceId } } },
+      ],
+    },
+    select: { id: true, name: true, image: true, handle: true },
+  });
+  if (!subject) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "Person not found in this workspace" });
+  }
+  return subject;
+}
+
+/** A `/people/<segment>`-style reference: a user id or a Person page handle. */
+const personRefInput = z.string().min(1).max(200);
+
+/** Local day starts, as `rangeReport` takes them (day i is `[b[i], b[i+1])`). */
+const rangeBoundariesInput = z.array(z.coerce.date()).min(2).max(MAX_RANGE_BOUNDARIES);
+
+const splitModeInput = z.object({ mode: z.enum(["session", "workspace", "primary"]) });
+
+function isIncreasing(dates: Date[]): boolean {
+  return dates.every((d, i) => i === 0 || dates[i - 1]! < d);
+}
+
+/**
+ * The split an owner or admin reads someone's time with. "Primary" can only
+ * mean this workspace here: the person's own primary-workspace choice lives
+ * in their browser, and naming another workspace would read time outside it.
+ */
+function workspaceSplit(
+  split: { mode: "session" | "workspace" | "primary" } | undefined,
+  workspaceId: string,
+): { mode: "session" | "workspace" | "primary"; primaryWorkspaceId: string | null } | undefined {
+  if (!split) return undefined;
+  return { mode: split.mode, primaryWorkspaceId: split.mode === "primary" ? workspaceId : null };
 }
 
 const explicitEntryInput = z
@@ -582,6 +647,127 @@ export const timeEntryRouter = createTRPCRouter({
         startDate: input.startDate,
         endDate: input.endDate,
         workspaceId: input.workspaceId ?? null,
+      });
+    }),
+
+  /**
+   * Workspace Time: each person's time in the workspace over a range, as
+   * their own `/time` totals it, and the team's sum. Owners and admins only.
+   * `boundaries` are local day starts, as for `rangeReport`.
+   */
+  workspaceReport: apiKeyMiddleware
+    .input(
+      z
+        .object({
+          workspaceId: z.string(),
+          boundaries: rangeBoundariesInput,
+          split: splitModeInput.optional(),
+        })
+        .refine((v) => isIncreasing(v.boundaries), {
+          message: "boundaries must be strictly increasing",
+          path: ["boundaries"],
+        }),
+    )
+    .query(async ({ ctx, input }) => {
+      await assertWorkspaceRole(ctx.db, ctx.userId, input.workspaceId, WORKSPACE_TIME_ROLES);
+      const service = new TimeEntryService(ctx.db);
+      return service.workspaceRangeReport({
+        workspaceId: input.workspaceId,
+        boundaries: input.boundaries,
+        split: workspaceSplit(input.split, input.workspaceId),
+      });
+    }),
+
+  /**
+   * One member's `rangeReport` for this workspace — the totals, day rows and
+   * reports their `/time` shows with the workspace picked. Its
+   * `byWorkspace` is cut to this workspace: how the rest of their time is
+   * spread is not this workspace's business.
+   */
+  memberRangeReport: apiKeyMiddleware
+    .input(
+      z
+        .object({
+          workspaceId: z.string(),
+          person: personRefInput,
+          boundaries: rangeBoundariesInput,
+          confirmedOnly: z.boolean().optional(),
+          split: splitModeInput.optional(),
+        })
+        .refine((v) => isIncreasing(v.boundaries), {
+          message: "boundaries must be strictly increasing",
+          path: ["boundaries"],
+        }),
+    )
+    .query(async ({ ctx, input }) => {
+      const subject = await resolveWorkspaceTimeSubject(ctx, input.workspaceId, input.person);
+      const service = new TimeEntryService(ctx.db);
+      const report = await service.rangeReport({
+        userId: subject.id,
+        boundaries: input.boundaries,
+        workspaceId: input.workspaceId,
+        confirmedOnly: input.confirmedOnly ?? false,
+        split: workspaceSplit(input.split, input.workspaceId),
+      });
+      return {
+        ...report,
+        byWorkspace: report.byWorkspace.filter((w) => w.workspaceId === input.workspaceId),
+      };
+    }),
+
+  /** Who `/w/<slug>/time/<person>` is about: name and avatar for its header. */
+  memberProfile: apiKeyMiddleware
+    .input(z.object({ workspaceId: z.string(), person: personRefInput }))
+    .query(async ({ ctx, input }) => {
+      return resolveWorkspaceTimeSubject(ctx, input.workspaceId, input.person);
+    }),
+
+  /**
+   * One member's entries in this workspace — the list `/time` shows its owner,
+   * read by an owner or admin. Never another workspace's entries.
+   */
+  memberListByDateRange: apiKeyMiddleware
+    .input(
+      z
+        .object({
+          workspaceId: z.string(),
+          person: personRefInput,
+          startDate: z.date(),
+          endDate: z.date(),
+        })
+        .refine((v) => v.startDate < v.endDate, {
+          message: "startDate must be before endDate",
+          path: ["endDate"],
+        }),
+    )
+    .query(async ({ ctx, input }) => {
+      const subject = await resolveWorkspaceTimeSubject(ctx, input.workspaceId, input.person);
+      const service = new TimeEntryService(ctx.db);
+      return service.listByDateRange({
+        userId: subject.id,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        workspaceId: input.workspaceId,
+      });
+    }),
+
+  /** One member's day in this workspace — `dayReport`, read by an owner or admin. */
+  memberDayReport: apiKeyMiddleware
+    .input(
+      z.object({
+        workspaceId: z.string(),
+        person: personRefInput,
+        date: z.coerce.date(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const subject = await resolveWorkspaceTimeSubject(ctx, input.workspaceId, input.person);
+      const service = new TimeEntryService(ctx.db);
+      return service.dayReport({
+        userId: subject.id,
+        dayStart: input.date,
+        dayEnd: new Date(input.date.getTime() + 24 * 60 * 60 * 1000),
+        workspaceId: input.workspaceId,
       });
     }),
 

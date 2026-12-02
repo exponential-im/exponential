@@ -6,6 +6,7 @@ import {
   IconInbox,
   IconClock,
   IconHourglass,
+  IconClockHour4,
   IconTarget,
   IconStack2,
   IconLayoutGrid,
@@ -52,6 +53,7 @@ import {
   FAVOURITES_SECTION_ID,
   MENU_PICKER_HREF,
   NAV_ITEM_CONFIG,
+  isNavItemOffered,
   RECENTS_SECTION_ID,
   SECTION_LIMIT_OPTIONS,
   SHORTCUTS_SECTION_ID,
@@ -71,6 +73,7 @@ export const ITEM_ICONS: Record<string, Icon> = {
   projects: IconStack2,
   products: IconLayoutGrid,
   metrics: IconChartBar,
+  time: IconClockHour4,
   shipped: IconGitMerge,
   pages: IconFileText,
   crm: IconUsers,
@@ -663,14 +666,12 @@ export function NavLinks({ onCustomize }: { onCustomize?: () => void } = {}): Re
     updateSection(sectionId, { collapsed: !(section?.collapsed ?? false) });
   };
 
-  const isPluginEnabled = (plugin?: string) => !plugin || (enabledPlugins?.includes(plugin) ?? false);
+  const isOffered = (id: string) => isNavItemOffered(id, { enabledPlugins, role: userRole });
   const visibleItemsOf = (section: NavSection) =>
     section.items.filter((item) => {
       if (item.hidden) return false;
       if (isCustomNavItem(item)) return true;
-      const config = NAV_ITEM_CONFIG[item.id];
-      if (!config) return false;
-      return isPluginEnabled(config.requiresPlugin);
+      return isOffered(item.id);
     });
 
   /** Whether a section renders at all right now, so moves skip the ones that do not. */
@@ -731,9 +732,7 @@ export function NavLinks({ onCustomize }: { onCustomize?: () => void } = {}): Re
       .filter((item) => {
         if (isCustomNavItem(item)) return false;
         if (!section.hidden && !item.hidden) return false;
-        const config = NAV_ITEM_CONFIG[item.id];
-        if (!config) return false;
-        return !config.requiresPlugin || (enabledPlugins?.includes(config.requiresPlugin) ?? false);
+        return isOffered(item.id);
       })
       .map((item) => item.id),
   );

@@ -7,6 +7,7 @@ import {
   BUILT_IN_NAV_ITEM_IDS,
   NAV_ITEM_CONFIG,
   NAV_PRESETS,
+  isNavItemOffered,
   applyNavVisibility,
   parseNavLayout,
   visibleNavItemIds,
@@ -40,11 +41,12 @@ let saveChain: Promise<unknown> = Promise.resolve();
  * choose; a failed save puts both back.
  *
  * Items behind a plugin the current workspace has not switched on (Products,
- * Metrics) are not offered. Switching another item leaves their saved state
+ * Metrics), and owner-and-admin items (Team time) for anyone else, are not
+ * offered. Switching another item leaves their saved state
  * as it was; only choosing a use case, which sets the whole menu, changes it.
  */
 export function useMenuFeatures() {
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, userRole } = useWorkspace();
   const utils = api.useUtils();
   const { layout, isLoading: isLayoutLoading } = useWorkspaceNavLayout(workspaceId);
   const { data: enabledPlugins, isLoading: isPluginsLoading } =
@@ -69,10 +71,8 @@ export function useMenuFeatures() {
   const visibleIds = draft ?? visibleNavItemIds(layout);
   const visible = new Set(visibleIds);
 
-  const isOffered = (id: string): boolean => {
-    const plugin = NAV_ITEM_CONFIG[id]?.requiresPlugin;
-    return !plugin || (enabledPlugins?.includes(plugin) ?? false);
-  };
+  const isOffered = (id: string): boolean =>
+    isNavItemOffered(id, { enabledPlugins, role: userRole });
 
   const features: MenuFeature[] = BUILT_IN_NAV_ITEM_IDS.filter(isOffered).map((id) => ({
     id,

@@ -4,6 +4,7 @@ import {
   DEFAULT_NAV_LAYOUT,
   DEFAULT_VISIBLE_NAV_ITEM_IDS,
   NAV_ITEM_CONFIG,
+  isNavItemOffered,
   NAV_PRESETS,
   NAV_USE_CASES,
   SHORTCUTS_SECTION_ID,
@@ -195,10 +196,28 @@ describe("the short default menu", () => {
       "projects",
       "products",
       "pages",
+      "time",
       "meetings",
     ]);
     const hidden = BUILT_IN_NAV_ITEM_IDS.filter((id) => !DEFAULT_VISIBLE_NAV_ITEM_IDS.includes(id));
     expect(hidden).toEqual(["actions", "metrics", "shipped", "crm", "agents", "knowledge"]);
+  });
+
+  it("shows Team time only to the workspace's owners and admins", () => {
+    const plugins = { enabledPlugins: [] };
+    expect(isNavItemOffered("time", { ...plugins, role: "owner" })).toBe(true);
+    expect(isNavItemOffered("time", { ...plugins, role: "admin" })).toBe(true);
+    for (const role of ["member", "viewer", "guest", null]) {
+      expect(isNavItemOffered("time", { ...plugins, role }), String(role)).toBe(false);
+    }
+    expect(NAV_ITEM_CONFIG.time?.href("clear")).toBe("/w/clear/time");
+  });
+
+  it("offers a plugin's items only where the plugin is on", () => {
+    expect(isNavItemOffered("metrics", { enabledPlugins: [], role: "owner" })).toBe(false);
+    expect(isNavItemOffered("metrics", { enabledPlugins: ["product"], role: "member" })).toBe(true);
+    expect(isNavItemOffered("goals", { enabledPlugins: undefined, role: "viewer" })).toBe(true);
+    expect(isNavItemOffered("no-such-item", { enabledPlugins: [], role: "owner" })).toBe(false);
   });
 
   it("still lists every built-in item, so a switched-off one keeps its place", () => {

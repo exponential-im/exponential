@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   ActionIcon,
+  Avatar,
   Badge,
   Group,
   Paper,
@@ -36,12 +38,14 @@ import { TimeEntryModal } from "~/app/_components/TimeEntryModal";
 import { TimeReports } from "./TimeReports";
 import { TimeDayView } from "./TimeDayView";
 import { AutoConfirmToggle } from "./AutoConfirmToggle";
+import { retryUnlessRefused } from "./retryUnlessRefused";
 import { TimeMonthView } from "./TimeMonthView";
 import { formatMinutes, rangeBoundaries } from "~/lib/time/rangeBoundaries";
 import type { TimeSplitMode } from "~/server/services/timeEntry/dayReport";
 import type { CalendarTimeEntry } from "~/app/_components/calendar/types";
 import { toPlainText } from "~/lib/content/plainText";
 import { flagForgottenTimers } from "~/lib/time/forgottenTimer";
+import { useDocumentTitle } from "~/hooks/useDocumentTitle";
 
 // Stable reference so the `entries` memo doesn't re-run on every render when
 // the query is undefined (a fresh `[]` literal would change identity).
@@ -92,16 +96,41 @@ function entryMinutes(entry: { startedAt: Date; endedAt: Date | null }): number 
 }
 
 /**
+ * Someone else's time, read by a workspace owner or admin on Workspace Time
+ * (`/w/<slug>/time/<person>`): the same page narrowed to one workspace, and
+ * read-only — editing entries, confirming days and placing Actions are the
+ * person's own acts, so none of them is offered.
+ */
+export interface TimePageSubject {
+  workspaceId: string;
+  workspaceSlug: string;
+  workspaceName: string;
+  /** User id or Person page handle, as in the URL. */
+  person: string;
+}
+
+interface TimePageContentProps {
+  subject?: TimePageSubject;
+  /** First and last day (inclusive) the Week tab opens on; defaults to this week. */
+  initialRange?: [Date, Date] | null;
+}
+
+/**
  * User-global `/time` page: Day, Week (or any range) and Month tabs. Range and
  * Month totals are calendar time from `timeEntry.rangeReport` (each minute
  * counted once, tickets 1033 icy.mango / 1034 astral.bee), session time as the
  * secondary figure. Workspace filter (default: all) shows that workspace's
  * share. The tab and month live in the URL (`?view=month&month=2026-11`);
- * range and workspace are local state. Click a row → TimeEntryModal.
+ * range and workspace are local state. Click a row → TimeEntryModal. With a
+ * `subject` it is that person's time in one workspace (see
+ * {@link TimePageSubject}).
  */
-export function TimePageContent() {
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+export function TimePageContent({ subject, initialRange }: TimePageContentProps = {}) {
+  const readOnly = !!subject;
+  const [selectedWorkspaceId, setWorkspaceId] = useState<string | null>(null);
+  const workspaceId = subject?.workspaceId ?? selectedWorkspaceId;
   const [range, setRange] = useState<[Date | null, Date | null]>(() => {
+    if (initialRange) return initialRange;
     const now = new Date();
     return [
       startOfWeek(now, { weekStartsOn: 1 }),
@@ -152,17 +181,44 @@ export function TimePageContent() {
   const startDate = range[0] ?? startOfWeek(new Date(), { weekStartsOn: 1 });
   const endDate = endOfDay(range[1] ?? endOfWeek(new Date(), { weekStartsOn: 1 }));
 
-  const { data: workspaces } = api.workspace.list.useQuery();
+  const { data: ownWorkspaces } = api.workspace.list.useQuery(undefined, { enabled: !readOnly });
+  // Read-only, the only workspace in play is the subject's.
+  const subjectWorkspaceId = subject?.workspaceId;
+  const subjectWorkspaceName = subject?.workspaceName;
+  const workspaces = useMemo(
+    () =>
+      subjectWorkspaceId
+        ? [{ id: subjectWorkspaceId, name: subjectWorkspaceName ?? "Workspace" }]
+        : ownWorkspaces,
+    [subjectWorkspaceId, subjectWorkspaceName, ownWorkspaces],
+  );
   // A saved primary workspace the person has since left or deleted counts as
   // none, so the picker asks again instead of silently splitting by workspace.
-  const primary =
-    workspaces && !workspaces.some((w) => w.id === primaryWorkspaceId) ? null : primaryWorkspaceId;
+  // Read-only, "primary" can only mean this workspace (the server insists).
+  const primary = subject
+    ? subject.workspaceId
+    : workspaces && !workspaces.some((w) => w.id === primaryWorkspaceId)
+      ? null
+      : primaryWorkspaceId;
 
-  const { data: entriesData, isLoading } = api.timeEntry.listByDateRange.useQuery({
+  // Read-only, each query has a member twin that checks the viewer is an
+  // owner or admin of the workspace; exactly one of each pair runs.
+  const memberRef = { workspaceId: subject?.workspaceId ?? "", person: subject?.person ?? "" };
+  const { data: profile, error: profileError } = api.timeEntry.memberProfile.useQuery(memberRef, {
+    enabled: readOnly,
+    retry: retryUnlessRefused,
+  });
+  useDocumentTitle(profile ? `${profile.name ?? "Unnamed"} · Team time` : null);
+  const ownEntries = api.timeEntry.listByDateRange.useQuery({
     startDate,
     endDate,
     workspaceId: workspaceId ?? undefined,
-  }, { enabled: view === "week" });
+  }, { enabled: view === "week" && !readOnly });
+  const memberEntries = api.timeEntry.memberListByDateRange.useQuery(
+    { ...memberRef, startDate, endDate },
+    { enabled: view === "week" && readOnly, retry: retryUnlessRefused },
+  );
+  const { data: entriesData, isLoading } = readOnly ? memberEntries : ownEntries;
   const entries: CalendarTimeEntry[] = entriesData ?? EMPTY_ENTRIES;
 
   // Calendar time for the range the tab shows (Week/range or Month).
@@ -173,19 +229,24 @@ export function TimePageContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by value, not identity
     [reportStart.getTime(), reportEnd.getTime()],
   );
-  const {
-    data: rangeReport,
-    isLoading: reportLoading,
-    error: reportError,
-  } = api.timeEntry.rangeReport.useQuery(
+  const ownReport = api.timeEntry.rangeReport.useQuery(
     {
       boundaries,
       workspaceId: workspaceId ?? undefined,
       confirmedOnly,
       split: { mode: splitMode, primaryWorkspaceId: splitMode === "primary" ? primary : null },
     },
-    { enabled: view !== "day" },
+    { enabled: view !== "day" && !readOnly },
   );
+  const memberReport = api.timeEntry.memberRangeReport.useQuery(
+    { ...memberRef, boundaries, confirmedOnly, split: { mode: splitMode } },
+    { enabled: view !== "day" && readOnly, retry: retryUnlessRefused },
+  );
+  const {
+    data: rangeReport,
+    isLoading: reportLoading,
+    error: reportError,
+  } = readOnly ? memberReport : ownReport;
   const dayTotals = useMemo(() => {
     const m = new Map<string, { attention: number; session: number }>();
     for (const d of rangeReport?.days ?? []) {
@@ -230,15 +291,51 @@ export function TimePageContent() {
     [workspaces],
   );
 
+  if (subject && profileError) {
+    return (
+      <div className="flex h-full flex-col gap-4 p-4">
+        <BackToWorkspaceTime workspaceSlug={subject.workspaceSlug} />
+        <Paper p="xl" radius="md" className="border-border-primary bg-surface-secondary">
+          <Text c="dimmed" ta="center" data-testid="time-subject-error">
+            {profileError.data?.code === "NOT_FOUND"
+              ? "Nobody by that name has time in this workspace."
+              : profileError.message}
+          </Text>
+        </Paper>
+      </div>
+    );
+  }
+
+  const personName = profile?.name ?? "Unnamed";
+
   return (
     <div className="flex h-full flex-col gap-4 p-4">
+      {subject && <BackToWorkspaceTime workspaceSlug={subject.workspaceSlug} />}
       <Group justify="space-between" align="flex-start">
         <div>
           <div className="flex items-center gap-2">
-            <Title order={2} className="text-text-primary">
-              Time
-            </Title>
-            <DocsHelpLink pathname="/time" />
+            {subject ? (
+              <>
+                <Avatar src={profile?.image} radius="xl" size="md" alt="">
+                  {profile ? personName.charAt(0).toUpperCase() : null}
+                </Avatar>
+                <div>
+                  <Title order={2} className="text-text-primary" data-testid="time-subject-name">
+                    {profile ? personName : "…"}
+                  </Title>
+                  <Text size="xs" c="dimmed">
+                    Time in {subject.workspaceName} · read-only
+                  </Text>
+                </div>
+              </>
+            ) : (
+              <>
+                <Title order={2} className="text-text-primary">
+                  Time
+                </Title>
+                <DocsHelpLink pathname="/time" />
+              </>
+            )}
           </div>
           {view !== "day" && reportError && (
             <Text size="sm" c="red" mt={4} data-testid="range-error">
@@ -278,7 +375,7 @@ export function TimePageContent() {
           )}
         </div>
         <Group gap="sm">
-          <AutoConfirmToggle />
+          {!readOnly && <AutoConfirmToggle />}
           {view !== "day" && (
             <Tooltip
               label={SPLIT_OPTIONS.find((o) => o.value === splitMode)?.description}
@@ -297,7 +394,7 @@ export function TimePageContent() {
               />
             </Tooltip>
           )}
-          {view !== "day" && splitMode === "primary" && (
+          {view !== "day" && splitMode === "primary" && !readOnly && (
             <Select
               aria-label="Primary workspace"
               placeholder="Pick one"
@@ -333,14 +430,16 @@ export function TimePageContent() {
             ]}
             size="sm"
           />
-          <Select
-            placeholder="All workspaces"
-            value={workspaceId ?? ""}
-            onChange={(v) => setWorkspaceId(v ? v : null)}
-            data={workspaceOptions}
-            allowDeselect={false}
-            w={220}
-          />
+          {!readOnly && (
+            <Select
+              placeholder="All workspaces"
+              value={selectedWorkspaceId ?? ""}
+              onChange={(v) => setWorkspaceId(v ? v : null)}
+              data={workspaceOptions}
+              allowDeselect={false}
+              w={220}
+            />
+          )}
           {/* Keyed: without one React reconciles these two into a single
               DatePickerInput whose `type` flips between "default" and
               "range", which trips Mantine's own type-change guard (a console
@@ -406,10 +505,15 @@ export function TimePageContent() {
         <TimeDayView
           date={day}
           workspaceId={workspaceId}
-          onEntryClick={(e) => {
-            setSelectedEntry(e);
-            setModalOpened(true);
-          }}
+          subject={subject}
+          onEntryClick={
+            readOnly
+              ? undefined
+              : (e) => {
+                  setSelectedEntry(e);
+                  setModalOpened(true);
+                }
+          }
         />
       ) : (
       <Paper
@@ -453,18 +557,24 @@ export function TimePageContent() {
                       });
                       const isRunning = e.endedAt === null;
                       const isProposed = e.status === "PROPOSED";
+                      // Read-only, the same row but not a button: nothing to open.
+                      const Row = readOnly ? "div" : "button";
                       return (
-                        <button
+                        <Row
                           key={e.id}
-                          type="button"
+                          {...(readOnly ? {} : { type: "button" as const })}
                           data-status={e.status}
-                          className={`flex w-full items-center justify-between rounded border border-border-primary bg-background-primary px-3 py-2 text-left hover:bg-surface-hover ${
-                            isProposed ? "border-dashed" : ""
-                          }`}
-                          onClick={() => {
-                            setSelectedEntry(e);
-                            setModalOpened(true);
-                          }}
+                          className={`flex w-full items-center justify-between rounded border border-border-primary bg-background-primary px-3 py-2 text-left ${
+                            readOnly ? "" : "hover:bg-surface-hover"
+                          } ${isProposed ? "border-dashed" : ""}`}
+                          onClick={
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  setSelectedEntry(e);
+                                  setModalOpened(true);
+                                }
+                          }
                         >
                           <div className="min-w-0 flex-1">
                             {/* `component="div"`: Text is a <p> by default and
@@ -495,7 +605,11 @@ export function TimePageContent() {
                               )}
                               {forgotten.has(e.id) && (
                                 <Tooltip
-                                  label="Ends more than an hour after your last recorded activity that day. Left as you made it; edit it if the timer ran on."
+                                  label={
+                                    readOnly
+                                      ? "Ends more than an hour after their last recorded activity that day: a timer they may have left running."
+                                      : "Ends more than an hour after your last recorded activity that day. Left as you made it; edit it if the timer ran on."
+                                  }
                                   withArrow
                                   multiline
                                   w={280}
@@ -524,7 +638,7 @@ export function TimePageContent() {
                           <Text size="sm" className="font-mono" c="dimmed">
                             {formatMins(mins)}
                           </Text>
-                        </button>
+                        </Row>
                       );
                     })}
                   </Stack>
@@ -541,20 +655,34 @@ export function TimePageContent() {
         <TimeReports
           report={rangeReport}
           workspaceNames={workspaceNames}
-          exportName={`time-${format(reportStart, "yyyy-MM-dd")}-${format(reportEnd, "yyyy-MM-dd")}${
+          exportName={`time-${subject ? `${profile?.handle ?? profile?.name ?? "person"}-` : ""}${format(reportStart, "yyyy-MM-dd")}-${format(reportEnd, "yyyy-MM-dd")}${
             workspaceId ? `-${workspaceNames.get(workspaceId) ?? "workspace"}` : ""
           }${confirmedOnly ? "-confirmed" : ""}`}
         />
       )}
 
-      <TimeEntryModal
-        entry={selectedEntry}
-        opened={modalOpened}
-        onClose={() => {
-          setModalOpened(false);
-          setSelectedEntry(null);
-        }}
-      />
+      {!readOnly && (
+        <TimeEntryModal
+          entry={selectedEntry}
+          opened={modalOpened}
+          onClose={() => {
+            setModalOpened(false);
+            setSelectedEntry(null);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function BackToWorkspaceTime({ workspaceSlug }: { workspaceSlug: string }) {
+  return (
+    <Link
+      href={`/w/${workspaceSlug}/time`}
+      className="inline-flex w-fit items-center gap-1 text-sm text-text-secondary no-underline hover:text-text-primary"
+    >
+      <IconChevronLeft size={14} />
+      Team time
+    </Link>
   );
 }

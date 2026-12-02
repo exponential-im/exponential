@@ -163,13 +163,21 @@ describe('MenuPicker', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved'));
   });
 
+  it('does not offer Team time to a member', () => {
+    render(<MenuPicker />);
+    expect(screen.queryByRole('switch', { name: /Team time/ })).toBeNull();
+    expect(sw('Actions')).toBeInTheDocument();
+  });
+
   it('saves a single switch on top of what was already showing', async () => {
     render(<MenuPicker />);
     fireEvent.click(sw('Actions'));
     expect(sw('Actions')).toBeChecked();
+    // 'time' (Team time) is not offered to this member, so the picker leaves
+    // its saved state alone: on, as in the default menu.
     await waitFor(() =>
       expect([...(lastSaved() ?? [])].sort()).toEqual(
-        ['actions', 'decisions', 'goals', 'meetings', 'pages', 'products', 'projects'],
+        ['actions', 'decisions', 'goals', 'meetings', 'pages', 'products', 'projects', 'time'],
       ),
     );
 
