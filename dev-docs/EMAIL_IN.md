@@ -75,3 +75,14 @@ Email content is data. V1 never runs or follows anything written in an email.
   searchable.
 - Attachment files are public Blob URLs under an HMAC-derived folder name
   (keyed on `AUTH_SECRET`), so they cannot be guessed. Anyone holding the link can download the file.
+- The sender check proves the email came from the From address's
+  **domain**, not that mailbox: SPF and DKIM are per domain. Someone at the
+  same domain, or a service that domain's SPF authorizes, who knows the
+  Email-in address could file a Page as a colleague who is a member. V1
+  accepts this. Rotate the address if it leaks.
+- Deleting an attachment's Document deletes its file, so the link in the
+  Page's Attachments list stops working. This is on purpose: deleting is how
+  an attachment is withdrawn.
+- If a request dies in the moment between creating the Page and recording
+  its id on the `InboundEmail` row, a retry files a second Page. A retry at
+  any other point reuses the first Page.
