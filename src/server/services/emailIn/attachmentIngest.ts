@@ -25,6 +25,8 @@ export interface AttachmentIngestResult {
   checked: number;
   completed: number;
   failed: number;
+  /** Deleted by a user while this run was embedding them. */
+  deleted: number;
 }
 
 /** Whether `uri` is a file this app stored on Vercel Blob. */
@@ -69,7 +71,12 @@ export async function ingestPendingEmailAttachments(
     take: BATCH,
   });
 
-  const result: AttachmentIngestResult = { checked: pending.length, completed: 0, failed: 0 };
+  const result: AttachmentIngestResult = {
+    checked: pending.length,
+    completed: 0,
+    failed: 0,
+    deleted: 0,
+  };
   for (const document of pending) {
     // Claim it, so two overlapping runs never embed the same file.
     const claimed = await db.document.updateMany({
@@ -88,20 +95,35 @@ export async function ingestPendingEmailAttachments(
         DocumentSource.fromEntity(document, text),
       );
       if (!outcome.success) throw new Error(outcome.error ?? "Embedding failed");
-      await db.document.update({
+      // updateMany, not update: a user may delete the Document while a large
+      // file is embedding, and a missing row must not abort the batch.
+      const done = await db.document.updateMany({
         where: { id: document.id },
         data: { ingestionStatus: "completed", chunkCount: outcome.chunkCount, ingestionError: null },
       });
+      if (done.count === 0) {
+        // Deleted mid-run: drop the chunks this run just wrote for it.
+        await db.knowledgeChunk.deleteMany({ where: { sourceType: "document", sourceId: document.id } });
+        result.deleted += 1;
+        continue;
+      }
       result.completed += 1;
     } catch (error) {
-      await db.document.update({
+      const marked = await db.document.updateMany({
         where: { id: document.id },
         data: {
           ingestionStatus: "failed",
           ingestionError: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
         },
       });
-      result.failed += 1;
+      if (marked.count === 0) {
+        // Deleted mid-run. embedSource writes all-or-nothing, but the success
+        // write may have failed after it committed, so clear any chunks.
+        await db.knowledgeChunk.deleteMany({ where: { sourceType: "document", sourceId: document.id } });
+        result.deleted += 1;
+      } else {
+        result.failed += 1;
+      }
     }
   }
   return result;
