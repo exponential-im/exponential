@@ -1,4 +1,5 @@
 import { MAX_RANGE_BOUNDARIES } from "~/server/services/timeEntry/rangeReport";
+import { isValidDay, isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "~/lib/time/rangeBoundaries";
 import { z } from "zod";
 
 import { TRPCError } from "@trpc/server";
@@ -387,9 +388,11 @@ export const timeEntryRouter = createTRPCRouter({
     .input(
       z
         .object({
-          // Up to ~13 months: a year for a client report, with slack for a
-          // range picked from mid-month to mid-month.
-          boundaries: z.array(z.coerce.date()).min(2).max(MAX_RANGE_BOUNDARIES),
+          // First and last day (inclusive) in the caller's timezone; the server
+          // turns them into local midnights, so a year stays a short GET URL.
+          from: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+          to: z.string().refine(isValidDay, { message: "Not a day (yyyy-MM-dd)" }),
+          timeZone: z.string().refine(isValidTimeZone, { message: "Unknown time zone" }),
           workspaceId: z.string().nullish(),
           confirmedOnly: z.boolean().optional(),
           // How a minute shared by several entries is divided (dayReport.ts).
@@ -400,17 +403,22 @@ export const timeEntryRouter = createTRPCRouter({
             })
             .optional(),
         })
-        .refine(
-          (v) => v.boundaries.every((b, i) => i === 0 || v.boundaries[i - 1]! < b),
-          { message: "boundaries must be strictly increasing", path: ["boundaries"] },
-        ),
+        // Up to ~13 months: a year for a client report, with slack for a
+        // range picked from mid-month to mid-month.
+        .refine((v) => v.from <= v.to, { message: "from must not be after to", path: ["to"] }),
     )
     .query(async ({ ctx, input }) => {
+      // Checked on the two dates, before any boundary is built: a span of
+      // centuries is refused without looping over it.
+      if (rangeDayCount(input.from, input.to) + 1 > MAX_RANGE_BOUNDARIES) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Range too long: at most about 13 months" });
+      }
+      const boundaries = zonedDayBoundaries(input.from, input.to, input.timeZone);
       const principal = await resolveTimeEntryPrincipal(ctx);
       const service = new TimeEntryService(ctx.db);
       return service.rangeReport({
         userId: principal.ownerUserId,
-        boundaries: input.boundaries,
+        boundaries,
         workspaceId: input.workspaceId ?? null,
         confirmedOnly: input.confirmedOnly ?? false,
         split: input.split,
