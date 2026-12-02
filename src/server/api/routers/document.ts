@@ -25,6 +25,7 @@ import {
 import { extractText } from "~/lib/document-parser";
 import { isOwnBlobUrl } from "~/server/services/emailIn/attachmentIngest";
 import { deleteAttachmentFile } from "~/server/services/emailIn/pageAttachments";
+import { ensurePageAccess, loadPageForAccess } from "~/server/services/pages/access";
 import { getKnowledgeService } from "~/server/services/KnowledgeService";
 import { DocumentSource } from "~/server/services/embedding/sources/DocumentSource";
 import {
@@ -431,6 +432,13 @@ export const documentRouter = createTRPCRouter({
             error,
           );
         }
+      }
+
+      // A Document filed under a Page belongs to that Page: removing it
+      // changes the Page, so it takes edit access to the Page, not view.
+      if (doc.knowledgePageId) {
+        const page = await loadPageForAccess(ctx.db, doc.knowledgePageId);
+        await ensurePageAccess(ctx.db, userId, page, "edit");
       }
 
       // An Email-in attachment lives on Vercel Blob at a public URL instead.

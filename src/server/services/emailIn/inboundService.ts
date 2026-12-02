@@ -376,14 +376,16 @@ async function fileEmail(
   }
 
   const sentAt = parseDate(payload.Date);
-  const fromName = payload.FromFull.Name?.trim();
+  // Sender-written text in the header and labels is capped, so the fixed part
+  // of the body always leaves room under the Page body limit.
+  const fromName = payload.FromFull.Name?.trim().slice(0, 200);
   const fromLabel = fromName ? `${fromName} <${sender.email}>` : sender.email;
   const title = (subject || "Forwarded email").slice(0, 200);
 
   const header = [
     `**From:** ${fromLabel}`,
     ...(sentAt ? [`**Date:** ${sentAt.toUTCString()}`] : []),
-    `**Subject:** ${subject || "(no subject)"}`,
+    `**Subject:** ${subject.slice(0, 500) || "(no subject)"}`,
   ].join("  \n");
   const attachmentSection =
     stored.length + skipped.length === 0
@@ -392,13 +394,13 @@ async function fileEmail(
           "",
           "## Attachments",
           "",
-          ...stored.map((f) => `- [${escapeLabel(f.name)}](${f.url}) (${formatBytes(f.bytes)})`),
-          ...skipped.map((name) => `- ${escapeLabel(name)} (not filed: too large or too many)`),
+          ...stored.map((f) => `- [${escapeLabel(f.name.slice(0, 200))}](${f.url}) (${formatBytes(f.bytes)})`),
+          ...skipped.map((name) => `- ${escapeLabel(name.slice(0, 200))} (not filed: too large or too many)`),
         ].join("\n");
   const fixed = `${header}\n\n---\n\n\n${attachmentSection}`;
   const bodyText = rawBodyText.slice(
     0,
-    TEXT_LIMITS.HUGE - fixed.length - 100,
+    Math.max(TEXT_LIMITS.HUGE - fixed.length - 100, 0),
   );
   const body = `${header}\n\n---\n\n${bodyText || "_(empty body)_"}\n${attachmentSection}`;
 

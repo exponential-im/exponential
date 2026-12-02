@@ -228,6 +228,16 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     // a workspace member outside the project does not.
     const senderDocs = await createTestCaller(sender.id).document.list({ workspaceId: workspace.id });
     expect(senderDocs.documents.map((d) => d.id)).toContain(document.id);
+    // A member who can view the project's Page but not edit it cannot delete
+    // its attachment.
+    const viewer = await createUser(db);
+    await addWorkspaceMember(db, workspace.id, viewer.id, "member");
+    await addProjectMember(db, project!.id, viewer.id, "viewer");
+    await expect(
+      createTestCaller(viewer.id).document.delete({ workspaceId: workspace.id, id: document.id }),
+    ).rejects.toThrow();
+    expect(await db.document.count({ where: { id: document.id } })).toBe(1);
+
     const download = await createTestCaller(sender.id).document.getDownloadUrl({
       workspaceId: workspace.id,
       id: document.id,
