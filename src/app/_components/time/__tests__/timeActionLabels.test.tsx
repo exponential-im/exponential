@@ -36,6 +36,7 @@ function report(name: string, id: string): RangeReport {
     rangeEnd: new Date("2026-09-15T00:00:00Z"),
     workspaceId: null,
     confirmedOnly: false,
+    split: { mode: "session" },
     attentionMinutes: 60,
     sessionMinutes: 60,
     agentRunMinutes: 0,

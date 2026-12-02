@@ -15,6 +15,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
+import { useLocalStorage } from "@mantine/hooks";
 import { DocsHelpLink } from "~/app/_components/docs/DocsHelpLink";
 import { DatePickerInput, MonthPickerInput } from "@mantine/dates";
 import {
@@ -37,6 +38,7 @@ import { TimeDayView } from "./TimeDayView";
 import { AutoConfirmToggle } from "./AutoConfirmToggle";
 import { TimeMonthView } from "./TimeMonthView";
 import { formatMinutes, rangeBoundaries } from "~/lib/time/rangeBoundaries";
+import type { TimeSplitMode } from "~/server/services/timeEntry/dayReport";
 import type { CalendarTimeEntry } from "~/app/_components/calendar/types";
 import { toPlainText } from "~/lib/content/plainText";
 import { flagForgottenTimers } from "~/lib/time/forgottenTimer";
@@ -48,6 +50,26 @@ const EMPTY_ENTRIES: CalendarTimeEntry[] = [];
 const formatMins = formatMinutes;
 
 type TimeView = "day" | "week" | "month";
+
+const SPLIT_OPTIONS: Array<{ value: TimeSplitMode; label: string; description: string }> = [
+  {
+    value: "session",
+    label: "Split by session",
+    description: "A minute shared by several sessions is divided evenly between the sessions.",
+  },
+  {
+    value: "workspace",
+    label: "Split by workspace",
+    description:
+      "A minute shared by several workspaces is divided evenly between the workspaces, however many sessions each had open.",
+  },
+  {
+    value: "primary",
+    label: "Primary workspace",
+    description:
+      "A minute your primary workspace shares with others is billed to the primary workspace in full. Minutes it isn't in are split by workspace.",
+  },
+];
 
 /** `?view=month&month=2026-11` → the view and month a shared link opens on. */
 function readUrlState(): { view: TimeView; month: Date } {
@@ -96,6 +118,16 @@ export function TimePageContent() {
   const [urlRead, setUrlRead] = useState(false);
   const [day, setDay] = useState<Date>(() => startOfDay(new Date()));
   const [confirmedOnly, setConfirmedOnly] = useState(false);
+  // How overlapping minutes are divided between workspaces: a per-browser
+  // choice for now (no account setting exists for it).
+  const [splitMode, setSplitMode] = useLocalStorage<TimeSplitMode>({
+    key: "time.split.mode",
+    defaultValue: "session",
+  });
+  const [primaryWorkspaceId, setPrimaryWorkspaceId] = useLocalStorage<string | null>({
+    key: "time.split.primaryWorkspaceId",
+    defaultValue: null,
+  });
 
   // Read the URL after mount, not in the useState initialisers: the server
   // render has no URL, and a different first client render is a hydration error.
@@ -142,7 +174,12 @@ export function TimePageContent() {
     isLoading: reportLoading,
     error: reportError,
   } = api.timeEntry.rangeReport.useQuery(
-    { boundaries, workspaceId: workspaceId ?? undefined, confirmedOnly },
+    {
+      boundaries,
+      workspaceId: workspaceId ?? undefined,
+      confirmedOnly,
+      split: { mode: splitMode, primaryWorkspaceId: splitMode === "primary" ? primaryWorkspaceId : null },
+    },
     { enabled: view !== "day" },
   );
   const dayTotals = useMemo(() => {
@@ -238,6 +275,42 @@ export function TimePageContent() {
         </div>
         <Group gap="sm">
           <AutoConfirmToggle />
+          {view !== "day" && (
+            <Tooltip
+              label={SPLIT_OPTIONS.find((o) => o.value === splitMode)?.description}
+              withArrow
+              multiline
+              w={280}
+            >
+              <Select
+                aria-label="How overlapping time is split"
+                value={splitMode}
+                onChange={(v) => v && setSplitMode(v as TimeSplitMode)}
+                data={SPLIT_OPTIONS.map(({ value, label }) => ({ value, label }))}
+                allowDeselect={false}
+                w={180}
+                data-testid="split-mode"
+              />
+            </Tooltip>
+          )}
+          {view !== "day" && splitMode === "primary" && (
+            <Select
+              aria-label="Primary workspace"
+              placeholder="Pick one"
+              leftSection={
+                <Text size="xs" c="dimmed">
+                  Primary
+                </Text>
+              }
+              leftSectionWidth={62}
+              value={primaryWorkspaceId}
+              onChange={(v) => setPrimaryWorkspaceId(v)}
+              data={(workspaces ?? []).map((w) => ({ value: w.id, label: w.name }))}
+              allowDeselect={false}
+              w={220}
+              data-testid="primary-workspace"
+            />
+          )}
           {view !== "day" && (
             <Switch
               label="Confirmed only"

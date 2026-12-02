@@ -35,7 +35,7 @@ import {
   type ProposedPiece,
 } from "./reconcile";
 import { FORGOTTEN_QUIET_MINUTES, judgeForgottenTimer, type SpanEntry } from "~/lib/time/forgottenTimer";
-import { computeDayReport, type DayReport } from "./dayReport";
+import { computeDayReport, type DayReport, type TimeSplit } from "./dayReport";
 import { computeRangeReport, type RangeReport } from "./rangeReport";
 import { computeProjectTimeReport, type ProjectTimeReport } from "./projectTimeReport";
 
@@ -835,6 +835,7 @@ export class TimeEntryService {
     boundaries: Date[];
     workspaceId?: string | null;
     confirmedOnly?: boolean;
+    split?: TimeSplit;
   }): Promise<RangeReport> {
     const rangeStart = input.boundaries[0]!;
     const rangeEnd = input.boundaries[input.boundaries.length - 1]!;
@@ -877,6 +878,7 @@ export class TimeEntryService {
     return computeRangeReport(rows, products, input.boundaries, {
       workspaceId: input.workspaceId ?? null,
       confirmedOnly: input.confirmedOnly ?? false,
+      split: input.split,
     });
   }
 

@@ -392,6 +392,13 @@ export const timeEntryRouter = createTRPCRouter({
           boundaries: z.array(z.coerce.date()).min(2).max(MAX_RANGE_BOUNDARIES),
           workspaceId: z.string().nullish(),
           confirmedOnly: z.boolean().optional(),
+          // How a minute shared by several entries is divided (dayReport.ts).
+          split: z
+            .object({
+              mode: z.enum(["session", "workspace", "primary"]),
+              primaryWorkspaceId: z.string().nullish(),
+            })
+            .optional(),
         })
         .refine(
           (v) => v.boundaries.every((b, i) => i === 0 || v.boundaries[i - 1]! < b),
@@ -406,6 +413,7 @@ export const timeEntryRouter = createTRPCRouter({
         boundaries: input.boundaries,
         workspaceId: input.workspaceId ?? null,
         confirmedOnly: input.confirmedOnly ?? false,
+        split: input.split,
       });
     }),
 

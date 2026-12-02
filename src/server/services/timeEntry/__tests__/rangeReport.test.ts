@@ -92,4 +92,48 @@ describe("computeRangeReport", () => {
     expect(r.attentionMinutes).toBe(0);
     expect(r.agentRunMinutes).toBe(60);
   });
+
+  describe("split modes", () => {
+    const rows = [...saturday, ...parallel];
+    const share = (opts: Parameters<typeof computeRangeReport>[3]) => {
+      const a = computeRangeReport(rows, [], boundaries, { now, ...opts, workspaceId: "wsA" });
+      const b = computeRangeReport(rows, [], boundaries, { now, ...opts, workspaceId: "wsB" });
+      return { a: a.days[1]!.attentionMinutes, b: b.days[1]!.attentionMinutes };
+    };
+
+    it("session: evenly per entry (2 of 3 sessions to A)", () => {
+      expect(share({ split: { mode: "session" } })).toEqual({ a: 80, b: 40 });
+    });
+
+    it("workspace: evenly per active workspace, whatever its session count", () => {
+      expect(share({ split: { mode: "workspace" } })).toEqual({ a: 60, b: 60 });
+    });
+
+    it("primary: the primary workspace takes a minute it is active in", () => {
+      expect(share({ split: { mode: "primary", primaryWorkspaceId: "wsB" } })).toEqual({ a: 0, b: 120 });
+      expect(share({ split: { mode: "primary", primaryWorkspaceId: "wsA" } })).toEqual({ a: 120, b: 0 });
+    });
+
+    it("primary: minutes without the primary workspace split per workspace", () => {
+      const r = computeRangeReport(
+        [entry("x", d(29, 9), d(29, 10), "wsA", projectA), entry("y", d(29, 9), d(29, 10), "wsB", projectB)],
+        [],
+        boundaries,
+        { now, workspaceId: "wsA", split: { mode: "primary", primaryWorkspaceId: "wsC" } },
+      );
+      expect(r.days[1]!.attentionMinutes).toBe(30);
+    });
+
+    it("every mode keeps the total and the per-action split summing to it", () => {
+      for (const split of [
+        { mode: "session" as const },
+        { mode: "workspace" as const },
+        { mode: "primary" as const, primaryWorkspaceId: "wsB" },
+      ]) {
+        const r = computeRangeReport(rows, [], boundaries, { now, split });
+        expect(r.attentionMinutes).toBe(180);
+        expect(r.byAction.reduce((sum, x) => sum + x.minutes, 0)).toBe(180);
+      }
+    });
+  });
 });
