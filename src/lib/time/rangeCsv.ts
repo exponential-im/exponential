@@ -13,7 +13,10 @@ const HEADER = [
 ];
 
 function cell(value: string | number | null | undefined): string {
-  const s = value === null || value === undefined ? "" : String(value);
+  let s = value === null || value === undefined ? "" : String(value);
+  // Names can carry text an agent read elsewhere: a leading = + - @ (or tab /
+  // CR) would run as a formula in a spreadsheet, so make it literal text.
+  if (typeof value === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

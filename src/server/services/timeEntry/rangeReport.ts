@@ -20,6 +20,11 @@ import {
   type DayReportProduct,
 } from "./dayReport";
 
+/** Longest range one report covers: 400 day boundaries, about 13 months. */
+export const MAX_RANGE_BOUNDARIES = 400;
+
+const MANUAL = new Set(["plugin", "manual"]);
+
 export interface RangeReportDay {
   dayStart: Date;
   /** Calendar minutes (the workspace's share when filtered). */
@@ -102,15 +107,23 @@ export function computeRangeReport(
     const touches = (r: DayReportEntryInput) =>
       r.startedAt < dayEnd && (r.endedAt === null || r.endedAt > dayStart);
     const dayRows = counted.filter(touches);
-    const report = computeDayReport(
-      dayRows,
-      products,
-      dayStart,
-      dayEnd,
-      now,
-      // Earlier entries only judge a Timer that began before the day; never counted.
-      counted.filter((r) => r.startedAt < dayStart && !touches(r)),
-    );
+    // Earlier entries only judge a Timer that began before the day (never
+    // counted), so, as in the service's day report, load them only for such a
+    // Timer and only since it began: a long range stays linear.
+    const earliestManual = dayRows
+      .filter((r) => MANUAL.has(r.source) && r.startedAt < dayStart)
+      .reduce<Date | null>((min, r) => (min === null || r.startedAt < min ? r.startedAt : min), null);
+    const context =
+      earliestManual === null
+        ? []
+        : counted.filter(
+            (r) =>
+              r.startedAt < dayStart &&
+              !touches(r) &&
+              r.endedAt !== null &&
+              r.endedAt > earliestManual,
+          );
+    const report = computeDayReport(dayRows, products, dayStart, dayEnd, now, context);
 
     let attention = 0;
     let session = 0;

@@ -1,3 +1,4 @@
+import { MAX_RANGE_BOUNDARIES } from "~/server/services/timeEntry/rangeReport";
 import { z } from "zod";
 
 import { TRPCError } from "@trpc/server";
@@ -386,7 +387,9 @@ export const timeEntryRouter = createTRPCRouter({
     .input(
       z
         .object({
-          boundaries: z.array(z.coerce.date()).min(2).max(63),
+          // Up to ~13 months: a year for a client report, with slack for a
+          // range picked from mid-month to mid-month.
+          boundaries: z.array(z.coerce.date()).min(2).max(MAX_RANGE_BOUNDARIES),
           workspaceId: z.string().nullish(),
           confirmedOnly: z.boolean().optional(),
         })

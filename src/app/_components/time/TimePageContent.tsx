@@ -137,7 +137,11 @@ export function TimePageContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by value, not identity
     [reportStart.getTime(), reportEnd.getTime()],
   );
-  const { data: rangeReport, isLoading: reportLoading } = api.timeEntry.rangeReport.useQuery(
+  const {
+    data: rangeReport,
+    isLoading: reportLoading,
+    error: reportError,
+  } = api.timeEntry.rangeReport.useQuery(
     { boundaries, workspaceId: workspaceId ?? undefined, confirmedOnly },
     { enabled: view !== "day" },
   );
@@ -195,7 +199,14 @@ export function TimePageContent() {
             </Title>
             <DocsHelpLink pathname="/time" />
           </div>
-          {view !== "day" && (
+          {view !== "day" && reportError && (
+            <Text size="sm" c="red" mt={4} data-testid="range-error">
+              {reportError.data?.code === "BAD_REQUEST"
+                ? "That range is too long to total: pick at most about a year."
+                : "Couldn't load the totals for this range."}
+            </Text>
+          )}
+          {view !== "day" && !reportError && (
             <Text size="sm" c="dimmed" mt={4} data-testid="range-totals">
               {view === "month" ? format(month, "MMMM yyyy") : "Range"}:{" "}
               <Tooltip
@@ -269,6 +280,8 @@ export function TimePageContent() {
               <MonthPickerInput
                 value={month}
                 onChange={(v) => v && setMonth(startOfMonth(new Date(v)))}
+                // Mantine formats with dayjs, where YYYY is the calendar
+                // year (date-fns' yyyy); not the ISO week-year.
                 valueFormat="MMMM YYYY"
                 w={160}
               />
