@@ -92,6 +92,16 @@ export interface DayReportActionRow {
   proposedCount: number;
 }
 
+export interface DayReportWorkspaceRow {
+  /** Null: entries with no workspace. */
+  workspaceId: string | null;
+  /** Overlap-split minutes: the workspace's share of attention minutes. */
+  minutes: number;
+  /** Plain sum of the workspace's non-agent-run entries. */
+  sessionMinutes: number;
+  agentRunMinutes: number;
+}
+
 export interface DayReport {
   dayStart: Date;
   dayEnd: Date;
@@ -101,6 +111,11 @@ export interface DayReport {
   agentRunMinutes: number;
   byProduct: DayReportProductRow[];
   byAction: DayReportActionRow[];
+  /**
+   * Each workspace's share of the day: a minute covered by entries in two
+   * workspaces is split between them, so the rows sum to attention minutes.
+   */
+  byWorkspace: DayReportWorkspaceRow[];
   /** Non-agent-run entries whose Action has neither Ticket nor Project. */
   unassignedCount: number;
   proposedCount: number;
@@ -208,8 +223,21 @@ export function computeDayReport(
 
   const productRows = new Map<string | null, DayReportProductRow>();
   const actionRows = new Map<string, DayReportActionRow>();
+  const workspaceRows = new Map<string | null, DayReportWorkspaceRow>();
   for (const e of entries) {
     const credit = split.get(e.id) ?? 0;
+    const ws = workspaceRows.get(e.workspaceId) ?? {
+      workspaceId: e.workspaceId,
+      minutes: 0,
+      sessionMinutes: 0,
+      agentRunMinutes: 0,
+    };
+    if (e.isAgentRun) ws.agentRunMinutes += e.minutes;
+    else {
+      ws.minutes += credit;
+      ws.sessionMinutes += e.minutes;
+    }
+    workspaceRows.set(e.workspaceId, ws);
     if (!e.isAgentRun) {
       const key = e.productId;
       const row = productRows.get(key) ?? {
@@ -267,6 +295,9 @@ export function computeDayReport(
     agentRunMinutes: entries.filter((e) => e.isAgentRun).reduce((s, e) => s + e.minutes, 0),
     byProduct,
     byAction,
+    byWorkspace: [...workspaceRows.values()]
+      .map((r) => ({ ...r, minutes: round(r.minutes) }))
+      .sort((a, b) => b.minutes - a.minutes),
     unassignedCount: human.filter((e) => !e.action.ticketId && !e.action.projectId).length,
     proposedCount: entries.filter((e) => e.status === "PROPOSED").length,
     flags: entries.flatMap((e) => e.flags.map((flag) => ({ entryId: e.id, flag }))),

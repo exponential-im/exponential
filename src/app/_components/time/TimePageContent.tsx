@@ -1,15 +1,32 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Badge, Group, Paper, SegmentedControl, Select, Stack, Text, Title, Tooltip } from "@mantine/core";
-import { DocsHelpLink } from "~/app/_components/docs/DocsHelpLink";
-import { DatePickerInput } from "@mantine/dates";
+import { useEffect, useMemo, useState } from "react";
 import {
+  ActionIcon,
+  Badge,
+  Group,
+  Paper,
+  SegmentedControl,
+  Select,
+  Stack,
+  Switch,
+  Text,
+  Title,
+  Tooltip,
+} from "@mantine/core";
+import { IconChevronLeft, IconChevronRight } from "@tabler/icons-react";
+import { DocsHelpLink } from "~/app/_components/docs/DocsHelpLink";
+import { DatePickerInput, MonthPickerInput } from "@mantine/dates";
+import {
+  addMonths,
   endOfDay,
+  endOfMonth,
   endOfWeek,
   format,
-  isSameDay,
+  isValid,
+  parse,
   startOfDay,
+  startOfMonth,
   startOfWeek,
 } from "date-fns";
 
@@ -18,6 +35,8 @@ import { TimeEntryModal } from "~/app/_components/TimeEntryModal";
 import { TimeReports } from "./TimeReports";
 import { TimeDayView } from "./TimeDayView";
 import { AutoConfirmToggle } from "./AutoConfirmToggle";
+import { TimeMonthView } from "./TimeMonthView";
+import { formatMinutes, rangeBoundaries } from "~/lib/time/rangeBoundaries";
 import type { CalendarTimeEntry } from "~/app/_components/calendar/types";
 import { toPlainText } from "~/lib/content/plainText";
 import { flagForgottenTimers } from "~/lib/time/forgottenTimer";
@@ -26,13 +45,21 @@ import { flagForgottenTimers } from "~/lib/time/forgottenTimer";
 // the query is undefined (a fresh `[]` literal would change identity).
 const EMPTY_ENTRIES: CalendarTimeEntry[] = [];
 
-function formatMins(totalMins: number): string {
-  if (totalMins <= 0) return "0m";
-  const h = Math.floor(totalMins / 60);
-  const m = totalMins % 60;
-  if (h === 0) return `${m}m`;
-  if (m === 0) return `${h}h`;
-  return `${h}h ${m}m`;
+const formatMins = formatMinutes;
+
+type TimeView = "day" | "week" | "month";
+
+/** `?view=month&month=2026-11` → the view and month a shared link opens on. */
+function readUrlState(): { view: TimeView; month: Date } {
+  const fallback = { view: "week" as TimeView, month: startOfMonth(new Date()) };
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get("view");
+  const month = params.get("month");
+  const parsed = month ? parse(month, "yyyy-MM", new Date()) : null;
+  return {
+    view: view === "day" || view === "month" || view === "week" ? view : fallback.view,
+    month: parsed && isValid(parsed) ? startOfMonth(parsed) : fallback.month,
+  };
 }
 
 function entryMinutes(entry: { startedAt: Date; endedAt: Date | null }): number {
@@ -43,10 +70,12 @@ function entryMinutes(entry: { startedAt: Date; endedAt: Date | null }): number 
 }
 
 /**
- * User-global `/time` page. Lists TimeEntries grouped by day with Today + Week
- * totals at the top. Workspace filter (default: all). Date range defaults to
- * the current week (Mon → Sun); range and workspace are URL-free local state.
- * Click a row → TimeEntryModal (slice #11).
+ * User-global `/time` page: Day, Week (or any range) and Month tabs. Range and
+ * Month totals are calendar time from `timeEntry.rangeReport` (each minute
+ * counted once, tickets 1033 icy.mango / 1034 astral.bee), session time as the
+ * secondary figure. Workspace filter (default: all) shows that workspace's
+ * share. The tab and month live in the URL (`?view=month&month=2026-11`);
+ * range and workspace are local state. Click a row → TimeEntryModal.
  */
 export function TimePageContent() {
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
@@ -62,42 +91,78 @@ export function TimePageContent() {
   const [modalOpened, setModalOpened] = useState(false);
   // Day: the worklog's day view (dayReport). Week: the list this page has
   // always shown. Both open the same TimeEntryModal.
-  const [view, setView] = useState<"day" | "week">("week");
+  const [view, setView] = useState<TimeView>("week");
+  const [month, setMonth] = useState<Date>(() => startOfMonth(new Date()));
+  const [urlRead, setUrlRead] = useState(false);
   const [day, setDay] = useState<Date>(() => startOfDay(new Date()));
+  const [confirmedOnly, setConfirmedOnly] = useState(false);
+
+  // Read the URL after mount, not in the useState initialisers: the server
+  // render has no URL, and a different first client render is a hydration error.
+  useEffect(() => {
+    const fromUrl = readUrlState();
+    setView(fromUrl.view);
+    setMonth(fromUrl.month);
+    setUrlRead(true);
+  }, []);
+
+  // Keep the tab and month in the address bar so a link opens the same view.
+  // replaceState, not the router: no RSC refetch for a tab click.
+  useEffect(() => {
+    if (!urlRead) return;
+    const params = new URLSearchParams(window.location.search);
+    params.set("view", view);
+    if (view === "month") params.set("month", format(month, "yyyy-MM"));
+    else params.delete("month");
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}?${params.toString()}`);
+  }, [view, month, urlRead]);
 
   const startDate = range[0] ?? startOfWeek(new Date(), { weekStartsOn: 1 });
   const endDate = endOfDay(range[1] ?? endOfWeek(new Date(), { weekStartsOn: 1 }));
 
   const { data: workspaces } = api.workspace.list.useQuery();
-  const { data: projects } = api.project.getAll.useQuery(
-    workspaceId ? { workspaceId } : undefined,
-  );
-
-  const projectNames = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const p of projects ?? []) m.set(p.id, p.name);
-    return m;
-  }, [projects]);
 
   const { data: entriesData, isLoading } = api.timeEntry.listByDateRange.useQuery({
     startDate,
     endDate,
     workspaceId: workspaceId ?? undefined,
-  });
+  }, { enabled: view === "week" });
   const entries: CalendarTimeEntry[] = entriesData ?? EMPTY_ENTRIES;
 
-  const { todayMins, weekMins, groups } = useMemo(() => {
-    let today = 0;
-    let week = 0;
-    const now = new Date();
+  // Calendar time for the range the tab shows (Week/range or Month).
+  const reportStart = view === "month" ? month : startDate;
+  const reportEnd = view === "month" ? endOfMonth(month) : endDate;
+  const boundaries = useMemo(
+    () => rangeBoundaries(reportStart, reportEnd),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by value, not identity
+    [reportStart.getTime(), reportEnd.getTime()],
+  );
+  const {
+    data: rangeReport,
+    isLoading: reportLoading,
+    error: reportError,
+  } = api.timeEntry.rangeReport.useQuery(
+    { boundaries, workspaceId: workspaceId ?? undefined, confirmedOnly },
+    { enabled: view !== "day" },
+  );
+  const dayTotals = useMemo(() => {
+    const m = new Map<string, { attention: number; session: number }>();
+    for (const d of rangeReport?.days ?? []) {
+      m.set(startOfDay(new Date(d.dayStart)).toISOString(), {
+        attention: d.attentionMinutes,
+        session: d.sessionMinutes,
+      });
+    }
+    return m;
+  }, [rangeReport]);
+  const workspaceNames = useMemo(
+    () => new Map((workspaces ?? []).map((w) => [w.id, w.name])),
+    [workspaces],
+  );
+
+  const { groups } = useMemo(() => {
     const byDay = new Map<string, CalendarTimeEntry[]>();
     for (const e of entries) {
-      const mins = entryMinutes({
-        startedAt: new Date(e.startedAt),
-        endedAt: e.endedAt ? new Date(e.endedAt) : null,
-      });
-      week += mins;
-      if (isSameDay(new Date(e.startedAt), now)) today += mins;
       const key = startOfDay(new Date(e.startedAt)).toISOString();
       if (!byDay.has(key)) byDay.set(key, []);
       byDay.get(key)!.push(e);
@@ -112,8 +177,6 @@ export function TimePageContent() {
     // Days descending (most recent first)
     const sortedKeys = [...byDay.keys()].sort((a, b) => b.localeCompare(a));
     return {
-      todayMins: today,
-      weekMins: week,
       groups: sortedKeys.map((k) => ({ date: new Date(k), entries: byDay.get(k)! })),
     };
   }, [entries]);
@@ -136,20 +199,60 @@ export function TimePageContent() {
             </Title>
             <DocsHelpLink pathname="/time" />
           </div>
-          <Text size="sm" c="dimmed" mt={4}>
-            Today: <span className="font-mono">{formatMins(todayMins)}</span>
-            <span className="mx-2">·</span>
-            Week: <span className="font-mono">{formatMins(weekMins)}</span>
-          </Text>
+          {view !== "day" && reportError && (
+            <Text size="sm" c="red" mt={4} data-testid="range-error">
+              {reportError.data?.code === "BAD_REQUEST"
+                ? "That range is too long to total: pick at most about a year."
+                : "Couldn't load the totals for this range."}
+            </Text>
+          )}
+          {view !== "day" && !reportError && (
+            <Text size="sm" c="dimmed" mt={4} data-testid="range-totals">
+              {view === "month" ? format(month, "MMMM yyyy") : "Range"}:{" "}
+              <Tooltip
+                label="Calendar time: each minute counted once, however many sessions ran in parallel"
+                withArrow
+                multiline
+                w={260}
+              >
+                <span className="font-mono font-semibold text-text-primary">
+                  {rangeReport ? formatMins(rangeReport.attentionMinutes) : "…"}
+                </span>
+              </Tooltip>
+              <span className="mx-2">·</span>
+              Session time:{" "}
+              <span className="font-mono">
+                {rangeReport ? formatMins(rangeReport.sessionMinutes) : "…"}
+              </span>
+              {rangeReport && rangeReport.daysWithProposed > 0 && (
+                <>
+                  <span className="mx-2">·</span>
+                  <span className="text-text-secondary">
+                    {rangeReport.daysWithProposed} day
+                    {rangeReport.daysWithProposed === 1 ? "" : "s"} to confirm
+                  </span>
+                </>
+              )}
+            </Text>
+          )}
         </div>
         <Group gap="sm">
           <AutoConfirmToggle />
+          {view !== "day" && (
+            <Switch
+              label="Confirmed only"
+              checked={confirmedOnly}
+              onChange={(e) => setConfirmedOnly(e.currentTarget.checked)}
+              size="sm"
+            />
+          )}
           <SegmentedControl
             value={view}
-            onChange={(v) => setView(v as "day" | "week")}
+            onChange={(v) => setView(v as TimeView)}
             data={[
               { label: "Day", value: "day" },
               { label: "Week", value: "week" },
+              { label: "Month", value: "month" },
             ]}
             size="sm"
           />
@@ -165,7 +268,32 @@ export function TimePageContent() {
               DatePickerInput whose `type` flips between "default" and
               "range", which trips Mantine's own type-change guard (a console
               error, and a value reset for an uncontrolled picker). */}
-          {view === "day" ? (
+          {view === "month" ? (
+            <Group key="month" gap={4} wrap="nowrap">
+              <ActionIcon
+                variant="default"
+                aria-label="Previous month"
+                onClick={() => setMonth((m) => addMonths(m, -1))}
+              >
+                <IconChevronLeft size={16} />
+              </ActionIcon>
+              <MonthPickerInput
+                value={month}
+                onChange={(v) => v && setMonth(startOfMonth(new Date(v)))}
+                // Mantine formats with dayjs, where YYYY is the calendar
+                // year (date-fns' yyyy); not the ISO week-year.
+                valueFormat="MMMM YYYY"
+                w={160}
+              />
+              <ActionIcon
+                variant="default"
+                aria-label="Next month"
+                onClick={() => setMonth((m) => addMonths(m, 1))}
+              >
+                <IconChevronRight size={16} />
+              </ActionIcon>
+            </Group>
+          ) : view === "day" ? (
             <DatePickerInput
               key="day"
               value={day}
@@ -188,7 +316,16 @@ export function TimePageContent() {
         </Group>
       </Group>
 
-      {view === "day" ? (
+      {view === "month" ? (
+        <TimeMonthView
+          report={rangeReport}
+          isLoading={reportLoading}
+          onDayClick={(d) => {
+            setDay(startOfDay(d));
+            setView("day");
+          }}
+        />
+      ) : view === "day" ? (
         <TimeDayView
           date={day}
           workspaceId={workspaceId}
@@ -212,15 +349,7 @@ export function TimePageContent() {
         ) : (
           <Stack gap="lg">
             {groups.map((group) => {
-              const dayTotal = group.entries.reduce(
-                (acc, e) =>
-                  acc +
-                  entryMinutes({
-                    startedAt: new Date(e.startedAt),
-                    endedAt: e.endedAt ? new Date(e.endedAt) : null,
-                  }),
-                0,
-              );
+              const totals = dayTotals.get(group.date.toISOString());
               // A manual entry ending over an hour after the day's last other
               // activity is probably a Timer nobody stopped: flagged, never edited.
               const forgotten = flagForgottenTimers(group.entries);
@@ -230,9 +359,14 @@ export function TimePageContent() {
                     <Text fw={600} size="sm">
                       {format(group.date, "EEEE, MMM d")}
                     </Text>
-                    <Text size="xs" c="dimmed" className="font-mono">
-                      {formatMins(dayTotal)}
-                    </Text>
+                    <Tooltip
+                      label={`Session time ${totals ? formatMins(totals.session) : "…"}`}
+                      withArrow
+                    >
+                      <Text size="xs" c="dimmed" className="font-mono" data-testid="day-total">
+                        {totals ? formatMins(totals.attention) : "…"}
+                      </Text>
+                    </Tooltip>
                   </Group>
                   <Stack gap={6}>
                     {group.entries.map((e) => {
@@ -326,7 +460,15 @@ export function TimePageContent() {
 
       )}
 
-      {view === "week" && <TimeReports entries={entries} projectNames={projectNames} />}
+      {view !== "day" && rangeReport && (
+        <TimeReports
+          report={rangeReport}
+          workspaceNames={workspaceNames}
+          exportName={`time-${format(reportStart, "yyyy-MM-dd")}-${format(reportEnd, "yyyy-MM-dd")}${
+            workspaceId ? `-${workspaceNames.get(workspaceId) ?? "workspace"}` : ""
+          }${confirmedOnly ? "-confirmed" : ""}`}
+        />
+      )}
 
       <TimeEntryModal
         entry={selectedEntry}

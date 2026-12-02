@@ -340,7 +340,7 @@ Time an agent spent on an **Action** with no human turns — an unattended ship 
 _Avoid_: Agent time (ambiguous with an agent's own calendar), compute time, machine time.
 
 **Attention hours**:
-The minutes of a person's day covered by at least one of their **Time entries** (excluding **Agent-run time**), each minute counted once. Strictly distinct from **Session hours**, the plain sum of those entries, which exceeds attention hours whenever threads overlap. The day view leads with attention hours. Product and Project roll-ups split overlapping minutes evenly across the overlapping entries so the day adds up (decision 2026-09-12); raw entries stay whole.
+The minutes of a person's day covered by at least one of their **Time entries** (excluding **Agent-run time**), each minute counted once. Strictly distinct from **Session hours**, the plain sum of those entries, which exceeds attention hours whenever threads overlap. The day view leads with attention hours. Product and Project roll-ups split overlapping minutes evenly across the overlapping entries so the day adds up (decision 2026-09-12); raw entries stay whole. Week, range and Month totals on `/time` are the sum of each day's attention hours ("calendar time" in the UI), not of the entries (decision 2026-12-02, tickets 1033 icy.mango / 1034 astral.bee); filtered to one workspace, they are that workspace's **share**: a minute it shared with another workspace is split between them, so the workspaces add up to the whole.
 _Avoid_: Hours worked (which one?), wall-clock (attention is a subset of it), billable.
 
 **Worklog segment**:

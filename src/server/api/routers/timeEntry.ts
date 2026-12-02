@@ -1,3 +1,4 @@
+import { MAX_RANGE_BOUNDARIES } from "~/server/services/timeEntry/rangeReport";
 import { z } from "zod";
 
 import { TRPCError } from "@trpc/server";
@@ -372,6 +373,39 @@ export const timeEntryRouter = createTRPCRouter({
         dayStart: input.date,
         dayEnd: new Date(input.date.getTime() + 24 * 60 * 60 * 1000),
         workspaceId: input.workspaceId ?? null,
+      });
+    }),
+
+  /**
+   * Week, custom-range and Month totals as calendar time (ticket 1033
+   * icy.mango): each minute counted once, overlaps split evenly. `boundaries`
+   * are the day starts in the caller's timezone plus the end of the last day,
+   * so day i is `[boundaries[i], boundaries[i+1])`. With `workspaceId`, every
+   * figure is that workspace's share. An agent key reads its OWNER's time.
+   */
+  rangeReport: apiKeyMiddleware
+    .input(
+      z
+        .object({
+          // Up to ~13 months: a year for a client report, with slack for a
+          // range picked from mid-month to mid-month.
+          boundaries: z.array(z.coerce.date()).min(2).max(MAX_RANGE_BOUNDARIES),
+          workspaceId: z.string().nullish(),
+          confirmedOnly: z.boolean().optional(),
+        })
+        .refine(
+          (v) => v.boundaries.every((b, i) => i === 0 || v.boundaries[i - 1]! < b),
+          { message: "boundaries must be strictly increasing", path: ["boundaries"] },
+        ),
+    )
+    .query(async ({ ctx, input }) => {
+      const principal = await resolveTimeEntryPrincipal(ctx);
+      const service = new TimeEntryService(ctx.db);
+      return service.rangeReport({
+        userId: principal.ownerUserId,
+        boundaries: input.boundaries,
+        workspaceId: input.workspaceId ?? null,
+        confirmedOnly: input.confirmedOnly ?? false,
       });
     }),
 

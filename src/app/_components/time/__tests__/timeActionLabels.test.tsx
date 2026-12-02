@@ -25,29 +25,54 @@ vi.mock("recharts", async (importOriginal) => {
 });
 
 import { TimeReports } from "~/app/_components/time/TimeReports";
-import type { CalendarTimeEntry } from "~/app/_components/calendar/types";
+import type { RangeReport } from "~/server/services/timeEntry/rangeReport";
 
 const HTML_NAME =
   'Read <a target="_blank" rel="noopener noreferrer" class="text-blue-500 underline cursor-pointer" href="https://app.notion.com/p/PRD">Situation Analysis doc</a>';
 
-function entry(name: string, id: string): CalendarTimeEntry {
+function report(name: string, id: string): RangeReport {
   return {
-    id: `te-${id}`,
-    actionId: id,
-    userId: "u1",
-    workspaceId: "w1",
-    startedAt: new Date("2026-09-14T08:00:00Z"),
-    endedAt: new Date("2026-09-14T09:00:00Z"),
-    source: "manual",
-    status: "CONFIRMED",
-    note: null,
-    action: { id, name, projectId: null, workspaceId: "w1" },
-  } as unknown as CalendarTimeEntry;
+    rangeStart: new Date("2026-09-14T00:00:00Z"),
+    rangeEnd: new Date("2026-09-15T00:00:00Z"),
+    workspaceId: null,
+    confirmedOnly: false,
+    attentionMinutes: 60,
+    sessionMinutes: 60,
+    agentRunMinutes: 0,
+    days: [
+      {
+        dayStart: new Date("2026-09-14T00:00:00Z"),
+        attentionMinutes: 60,
+        sessionMinutes: 60,
+        agentRunMinutes: 0,
+        proposedCount: 0,
+        actions: [{ actionId: id, minutes: 60, sessionMinutes: 60 }],
+      },
+    ],
+    byWorkspace: [{ workspaceId: "w1", minutes: 60, sessionMinutes: 60 }],
+    byProject: [{ id: null, name: null, minutes: 60 }],
+    byAction: [
+      {
+        actionId: id,
+        name,
+        workspaceId: "w1",
+        minutes: 60,
+        sessionMinutes: 60,
+        agentRunMinutes: 0,
+        productId: null,
+        productName: null,
+        projectId: null,
+        projectName: null,
+        ticket: null,
+      },
+    ],
+    daysWithProposed: 0,
+  };
 }
 
 describe("TimeReports - By action labels", () => {
   test("labels the bar with the link text, never the raw HTML", () => {
-    const { container } = render(<TimeReports entries={[entry(HTML_NAME, "a1")]} />);
+    const { container } = render(<TimeReports report={report(HTML_NAME, "a1")} />);
 
     expect(screen.getAllByText("Read Situation Analysis doc").length).toBeGreaterThan(0);
     expect(container.textContent).not.toContain("target=");
@@ -55,7 +80,7 @@ describe("TimeReports - By action labels", () => {
   });
 
   test("leaves a plain action name alone", () => {
-    render(<TimeReports entries={[entry("Syntrofi contracts", "a2")]} />);
+    render(<TimeReports report={report("Syntrofi contracts", "a2")} />);
     expect(screen.getAllByText("Syntrofi contracts").length).toBeGreaterThan(0);
   });
 });
