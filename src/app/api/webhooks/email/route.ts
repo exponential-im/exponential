@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
 
-import { deleteFromBlob, uploadBufferToBlob } from "~/lib/blob";
+import { deleteFromBlob, findBlobByPathname, uploadBufferToBlob } from "~/lib/blob";
 import { postmarkInboundSchema } from "~/lib/emailIn/postmarkInbound";
 import { appRouter } from "~/server/api/root";
 import { createCallerFactory } from "~/server/api/trpc";
@@ -44,7 +44,11 @@ const createCaller = createCallerFactory(appRouter);
 
 const deps: InboundDeps = {
   storeFile: async (path, bytes, contentType) => {
-    // A fixed path (the service makes it unguessable), so a retry overwrites.
+    // A fixed path per email (the service makes it unguessable). A retry finds
+    // the file an earlier attempt stored there and reuses it, so it relies on
+    // neither overwrite semantics of Blob's put.
+    const existing = await findBlobByPathname(path);
+    if (existing) return { url: existing };
     const blob = await uploadBufferToBlob(bytes, path, contentType, { addRandomSuffix: false });
     return { url: blob.url };
   },

@@ -20,6 +20,7 @@ const deleteFile = vi.fn(async (_url: string) => undefined);
 vi.mock("~/lib/blob", () => ({
   uploadBufferToBlob: (_bytes: Buffer, path: string) => storeFile(path),
   deleteFromBlob: (url: string) => deleteFile(url),
+  findBlobByPathname: async () => null,
 }));
 const sendReply = vi.fn(async () => undefined);
 vi.mock("~/server/services/EmailService", async (importOriginal) => ({
@@ -237,6 +238,17 @@ describe("POST /api/webhooks/email (Email-in)", () => {
       createTestCaller(viewer.id).document.delete({ workspaceId: workspace.id, id: document.id }),
     ).rejects.toThrow();
     expect(await db.document.count({ where: { id: document.id } })).toBe(1);
+
+    // Nor delete its file through a decoy Document that names the same URL.
+    const decoy = await createTestCaller(viewer.id).document.create({
+      workspaceId: workspace.id,
+      title: "decoy",
+      sourceType: "email_attachment",
+      sourceUri: document.sourceUri!,
+    });
+    deleteFile.mockClear();
+    await createTestCaller(viewer.id).document.delete({ workspaceId: workspace.id, id: decoy.document.id });
+    expect(deleteFile).not.toHaveBeenCalled();
 
     const download = await createTestCaller(sender.id).document.getDownloadUrl({
       workspaceId: workspace.id,

@@ -22,20 +22,21 @@ export async function deleteAttachmentFile(document: {
 }
 
 /**
- * Remove the Documents filed under a Page before the Page is deleted: their
- * files, their KnowledgeChunks, then the rows. The foreign key's cascade would
- * otherwise delete only the rows, leaving the public files and orphaned chunks.
+ * Delete a Page together with the Documents filed under it and their
+ * KnowledgeChunks, in one transaction, so a failed delete loses nothing. The
+ * foreign key's cascade would otherwise delete only the rows. The public
+ * files are deleted after the commit, best-effort.
  */
-export async function deletePageDocuments(db: PrismaClient, pageId: string): Promise<void> {
+export async function deletePageWithDocuments(db: PrismaClient, pageId: string): Promise<void> {
   const documents = await db.document.findMany({
     where: { knowledgePageId: pageId },
     select: { id: true, sourceType: true, sourceUri: true },
   });
-  if (documents.length === 0) return;
-  await Promise.all(documents.map((d) => deleteAttachmentFile(d)));
   const ids = documents.map((d) => d.id);
   await db.$transaction([
     db.knowledgeChunk.deleteMany({ where: { sourceType: "document", sourceId: { in: ids } } }),
     db.document.deleteMany({ where: { id: { in: ids } } }),
+    db.knowledgePage.delete({ where: { id: pageId } }),
   ]);
+  await Promise.all(documents.map((d) => deleteAttachmentFile(d)));
 }

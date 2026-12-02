@@ -442,7 +442,9 @@ export const documentRouter = createTRPCRouter({
       }
 
       // An Email-in attachment lives on Vercel Blob at a public URL instead.
-      await deleteAttachmentFile(doc);
+      // Only a page-tied Document, past the edit check above, may delete one:
+      // any member can create an unattached Document naming any Blob URL.
+      if (doc.knowledgePageId) await deleteAttachmentFile(doc);
 
       // 2. Delete KnowledgeChunk rows for this document.
       //    Scoped by sourceType + sourceId (workspaceId is on chunks but

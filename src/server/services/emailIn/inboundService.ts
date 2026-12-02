@@ -94,8 +94,8 @@ export interface StoredFile {
 /** Side effects, injected so tests run without Vercel Blob or Postmark. */
 export interface InboundDeps {
   /**
-   * Store a file at exactly `path`, overwriting what is there, so a retry of
-   * the same email stores its files at the same URLs.
+   * Store a file at exactly `path`, or return the file already there, so a
+   * retry of the same email gets the same URLs.
    */
   storeFile: (path: string, bytes: Buffer, contentType: string) => Promise<StoredFile>;
   /** Delete a stored file; used when no Page was filed to link it. */
