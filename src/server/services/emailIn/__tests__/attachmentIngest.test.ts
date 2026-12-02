@@ -61,5 +61,8 @@ describe("ingestPendingEmailAttachments", () => {
     const result = await ingestPendingEmailAttachments(db, { fetchFile });
 
     expect(result).toMatchObject({ checked: 2, completed: 0, deleted: 1, failed: 1 });
+    expect(db.knowledgeChunk.deleteMany).toHaveBeenCalledWith({
+      where: { sourceType: "document", sourceId: "a" },
+    });
   });
 });

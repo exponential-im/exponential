@@ -116,8 +116,14 @@ export async function ingestPendingEmailAttachments(
           ingestionError: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
         },
       });
-      if (marked.count === 0) result.deleted += 1;
-      else result.failed += 1;
+      if (marked.count === 0) {
+        // Deleted mid-run. embedSource writes all-or-nothing, but the success
+        // write may have failed after it committed, so clear any chunks.
+        await db.knowledgeChunk.deleteMany({ where: { sourceType: "document", sourceId: document.id } });
+        result.deleted += 1;
+      } else {
+        result.failed += 1;
+      }
     }
   }
   return result;
