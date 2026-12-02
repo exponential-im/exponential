@@ -19,7 +19,9 @@ D-0112 (body becomes a Page, attachments are Documents tied to it).
 2. **Webhook.** Postmark POSTs the parsed email to `POST /api/webhooks/email`
    (`src/app/api/webhooks/email/route.ts`). Postmark does not sign inbound
    webhooks, so the URL carries HTTP basic auth, checked against
-   `EMAIL_INBOUND_WEBHOOK_USER` / `_PASSWORD`.
+   `EMAIL_INBOUND_WEBHOOK_USER` / `_PASSWORD`. An email sent to several Email-in
+   addresses is filed once, at the first address whose workspace the sender
+   belongs to (the address Postmark delivered it for comes first).
 3. **Checks** (`src/server/services/emailIn/inboundService.ts`), all required:
    a recipient is a live address; the From address belongs to a member of
    that workspace; `Received-SPF: Pass` (or `SPF_PASS`) and `DKIM_VALID_AU`

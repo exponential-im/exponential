@@ -268,6 +268,18 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     expect(new Set(paths).size).toBe(1);
   });
 
+  it("files at the sender's own workspace when another workspace's address is listed first", async () => {
+    const { owner, address, workspace } = await workspaceWithAddress();
+    const other = await workspaceWithAddress();
+    const response = await post({
+      ...inboundPayload({ to: other.address, from: owner.email! }),
+      CcFull: [{ Email: address }],
+    });
+    expect(await response.json()).toEqual({ status: "filed" });
+    expect(await db.knowledgePage.count({ where: { workspaceId: workspace.id } })).toBe(1);
+    expect(await db.knowledgePage.count({ where: { workspaceId: other.workspace.id } })).toBe(0);
+  });
+
   it("drops a viewer's email and deletes the files it had stored", async () => {
     const { address, workspace } = await workspaceWithAddress();
     const viewer = await createUser(db);

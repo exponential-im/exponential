@@ -160,15 +160,20 @@ function parseDate(value: string | null | undefined): Date | null {
 }
 
 /** Find the Email-in link the message was sent to. */
-async function resolveAddress(db: PrismaClient, payload: PostmarkInbound) {
+/**
+ * Every live Email-in address the email was sent to, the address Postmark
+ * delivered it for first.
+ */
+async function resolveAddresses(db: PrismaClient, payload: PostmarkInbound) {
   const domain = emailInboundDomain();
+  const links: NonNullable<Awaited<ReturnType<typeof resolveChannelLink>>>[] = [];
   for (const recipient of inboundRecipients(payload)) {
     const token = parseEmailInToken(recipient, domain);
     if (!token) continue;
     const link = await resolveChannelLink(db, EMAIL_IN_PROVIDER, token);
-    if (link) return link;
+    if (link && !links.some((l) => l.id === link.id)) links.push(link);
   }
-  return null;
+  return links;
 }
 
 /**
@@ -231,12 +236,12 @@ export async function handleInboundEmail(
 ): Promise<InboundOutcome> {
   const fromEmail = payload.FromFull.Email.trim().toLowerCase();
 
-  // 1. The address.
-  const link = await resolveAddress(db, payload);
-  if (!link) {
+  // 1. The addresses.
+  const links = await resolveAddresses(db, payload);
+  if (links.length === 0) {
     return reject("no_address", { senderDomain: senderDomain(fromEmail) });
   }
-  const detail = { channelLinkId: link.id, senderDomain: senderDomain(fromEmail) };
+  let detail = { channelLinkId: links[0]!.id, senderDomain: senderDomain(fromEmail) };
 
   // 2. The sender: a member of the address's workspace. Their account email was
   // proven at sign-in, and step 3 proves this message really came from it.
@@ -245,8 +250,18 @@ export async function handleInboundEmail(
     select: { id: true, email: true, name: true },
   });
   if (!sender?.email) return reject("unknown_sender", detail);
-  const membership = await getWorkspaceMembership(db, sender.id, link.workspaceId);
-  if (!membership) return reject("not_a_member", detail);
+  // An email sent to several addresses is filed once, at the first one whose
+  // workspace the sender belongs to; addresses of other workspaces are
+  // ignored rather than rejecting the email.
+  let link: (typeof links)[number] | null = null;
+  for (const candidate of links) {
+    if (await getWorkspaceMembership(db, sender.id, candidate.workspaceId)) {
+      link = candidate;
+      break;
+    }
+  }
+  if (!link) return reject("not_a_member", detail);
+  detail = { channelLinkId: link.id, senderDomain: senderDomain(fromEmail) };
 
   // 3. SPF and DKIM.
   const auth = checkSenderAuthentication(payload);
