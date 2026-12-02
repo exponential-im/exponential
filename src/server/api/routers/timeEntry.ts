@@ -1,5 +1,5 @@
 import { MAX_RANGE_BOUNDARIES } from "~/server/services/timeEntry/rangeReport";
-import { isValidTimeZone, zonedDayBoundaries } from "~/lib/time/rangeBoundaries";
+import { isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "~/lib/time/rangeBoundaries";
 import { z } from "zod";
 
 import { TRPCError } from "@trpc/server";
@@ -408,10 +408,12 @@ export const timeEntryRouter = createTRPCRouter({
         .refine((v) => v.from <= v.to, { message: "from must not be after to", path: ["to"] }),
     )
     .query(async ({ ctx, input }) => {
-      const boundaries = zonedDayBoundaries(input.from, input.to, input.timeZone);
-      if (boundaries.length > MAX_RANGE_BOUNDARIES) {
+      // Checked on the two dates, before any boundary is built: a span of
+      // centuries is refused without looping over it.
+      if (rangeDayCount(input.from, input.to) + 1 > MAX_RANGE_BOUNDARIES) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Range too long: at most about 13 months" });
       }
+      const boundaries = zonedDayBoundaries(input.from, input.to, input.timeZone);
       const principal = await resolveTimeEntryPrincipal(ctx);
       const service = new TimeEntryService(ctx.db);
       return service.rangeReport({

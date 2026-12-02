@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { Badge, Group, Paper, Stack, Text, Tooltip } from "@mantine/core";
+import { Badge, Group, Stack, Text, Tooltip } from "@mantine/core";
 import { format, startOfMonth } from "date-fns";
 
 import type { RangeReport } from "~/server/services/timeEntry/rangeReport";
@@ -47,11 +47,7 @@ export function TimeYearView({ report, isLoading, onMonthClick }: TimeYearViewPr
   const months = useMemo(() => monthTotals(report?.days ?? []), [report]);
 
   return (
-    <Paper
-      p="md"
-      radius="md"
-      className="flex-1 overflow-y-auto border-border-primary bg-surface-secondary"
-    >
+    <Panel radius="md" padding="md" className="flex-1 overflow-y-auto">
       {isLoading || !report ? (
         <Text c="dimmed">Loading…</Text>
       ) : (
@@ -97,6 +93,6 @@ export function TimeYearView({ report, isLoading, onMonthClick }: TimeYearViewPr
           })}
         </Stack>
       )}
-    </Paper>
+    </Panel>
   );
 }

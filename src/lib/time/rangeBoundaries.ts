@@ -20,16 +20,32 @@ export function isValidTimeZone(timeZone: string): boolean {
  * themselves, so a year's range stays a short GET URL.
  */
 export function zonedDayBoundaries(from: string, to: string, timeZone: string): Date[] {
-  const a = DAY.exec(from);
-  const b = DAY.exec(to);
-  if (!a || !b) throw new Error("Dates must be yyyy-MM-dd");
-  const end = Date.UTC(Number(b[1]), Number(b[2]) - 1, Number(b[3]) + 1);
+  const start = utcDay(from);
+  const end = utcDay(to) + 86_400_000;
   const out: Date[] = [];
-  for (let t = Date.UTC(Number(a[1]), Number(a[2]) - 1, Number(a[3])); t <= end; t += 86_400_000) {
+  for (let t = start; t <= end; t += 86_400_000) {
     const day = new Date(t).toISOString().slice(0, 10);
     out.push(fromZonedTime(`${day}T00:00:00`, timeZone));
   }
   return out;
+}
+
+function utcDay(date: string): number {
+  const m = DAY.exec(date);
+  if (!m) throw new Error("Dates must be yyyy-MM-dd");
+  // Not Date.UTC: it reads years 0–99 as 1900–1999.
+  const d = new Date(0);
+  d.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.getTime();
+}
+
+/**
+ * Days from `from` to `to`, both included, without building anything: the
+ * router checks it before `zonedDayBoundaries`, so a huge span is refused
+ * before any work is done.
+ */
+export function rangeDayCount(from: string, to: string): number {
+  return Math.round((utcDay(to) - utcDay(from)) / 86_400_000) + 1;
 }
 
 /** Minutes as `9h 55m` / `45m` / `0m`. */

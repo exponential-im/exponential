@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { formatMinutes, isValidTimeZone, zonedDayBoundaries } from "../rangeBoundaries";
+import { formatMinutes, isValidTimeZone, rangeDayCount, zonedDayBoundaries } from "../rangeBoundaries";
 
 describe("zonedDayBoundaries", () => {
   it("returns local midnights, one per day plus the end of the last day", () => {
@@ -37,5 +37,17 @@ describe("formatMinutes", () => {
     expect(formatMinutes(120)).toBe("2h");
     expect(formatMinutes(45)).toBe("45m");
     expect(formatMinutes(0)).toBe("0m");
+  });
+});
+
+describe("rangeDayCount", () => {
+  it("counts both ends", () => {
+    expect(rangeDayCount("2026-11-01", "2026-11-30")).toBe(30);
+    expect(rangeDayCount("2026-01-01", "2026-12-31")).toBe(365);
+    expect(rangeDayCount("2026-12-02", "2026-12-02")).toBe(1);
+  });
+
+  it("measures a huge span without iterating it", () => {
+    expect(rangeDayCount("0000-01-01", "9999-12-31")).toBeGreaterThan(3_000_000);
   });
 });
