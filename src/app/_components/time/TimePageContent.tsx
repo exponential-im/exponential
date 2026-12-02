@@ -153,6 +153,10 @@ export function TimePageContent() {
   const endDate = endOfDay(range[1] ?? endOfWeek(new Date(), { weekStartsOn: 1 }));
 
   const { data: workspaces } = api.workspace.list.useQuery();
+  // A saved primary workspace the person has since left or deleted counts as
+  // none, so the picker asks again instead of silently splitting by workspace.
+  const primary =
+    workspaces && !workspaces.some((w) => w.id === primaryWorkspaceId) ? null : primaryWorkspaceId;
 
   const { data: entriesData, isLoading } = api.timeEntry.listByDateRange.useQuery({
     startDate,
@@ -178,7 +182,7 @@ export function TimePageContent() {
       boundaries,
       workspaceId: workspaceId ?? undefined,
       confirmedOnly,
-      split: { mode: splitMode, primaryWorkspaceId: splitMode === "primary" ? primaryWorkspaceId : null },
+      split: { mode: splitMode, primaryWorkspaceId: splitMode === "primary" ? primary : null },
     },
     { enabled: view !== "day" },
   );
@@ -303,7 +307,7 @@ export function TimePageContent() {
                 </Text>
               }
               leftSectionWidth={62}
-              value={primaryWorkspaceId}
+              value={primary}
               onChange={(v) => setPrimaryWorkspaceId(v)}
               data={(workspaces ?? []).map((w) => ({ value: w.id, label: w.name }))}
               allowDeselect={false}
