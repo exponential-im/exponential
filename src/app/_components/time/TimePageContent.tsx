@@ -438,6 +438,7 @@ export function TimePageContent() {
         <TimeYearView
           report={rangeReport}
           isLoading={reportLoading}
+          isError={reportError !== null}
           onMonthClick={(m) => {
             setMonth(startOfMonth(m));
             setView("month");
@@ -447,6 +448,7 @@ export function TimePageContent() {
         <TimeMonthView
           report={rangeReport}
           isLoading={reportLoading}
+          isError={reportError !== null}
           onDayClick={(d) => {
             setDay(startOfDay(d));
             setView("day");
