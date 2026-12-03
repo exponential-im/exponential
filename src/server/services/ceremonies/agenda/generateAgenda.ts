@@ -15,6 +15,7 @@ import { dropEmptyAutoSections, withAutoProjectsSection } from "./autoSections";
 import { formatOccurrenceLabel } from "../activity";
 import { resolveParticipantUserIds } from "../participants";
 import { ensureEmptyOccurrenceNotesPage } from "../notesSeed";
+import { applyCeremonyPageAccess, privatePageAudience } from "../pageAccess";
 import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServer";
 
 export interface GenerateAgendaResult {
@@ -124,7 +125,18 @@ export async function generateAgenda(
   // agenda. Its failure must not undo the agenda that is already durable
   // above, so it is reported rather than thrown; the next generation retries.
   try {
-    await ensureEmptyOccurrenceNotesPage(db, occurrence, ceremony);
+    await ensureEmptyOccurrenceNotesPage(db, occurrence, {
+      ...ceremony,
+      privateAudience: ceremony.privateToParticipants
+        ? privatePageAudience(ceremony.ownerId, participantUserIds)
+        : null,
+    });
+    // A private ceremony's audience moves with its team; re-apply to this
+    // occurrence's pages on every generation so someone who joined since
+    // gets in, and so an older page made before the switch is closed.
+    if (ceremony.privateToParticipants) {
+      await applyCeremonyPageAccess(db, ceremony.id, { occurrenceIds: [occurrence.id] });
+    }
   } catch (error) {
     console.error("[ceremonies] ensureEmptyOccurrenceNotesPage failed; the agenda is stored without a notes page:", error);
     reportHandledErrorServer(error, {
