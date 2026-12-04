@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import type { FormulaAst } from "./formula";
+
 /**
  * The shape of a Database's schema and named views (ADR-0078, ADR-0089), as
  * stored in `PageDatabase.properties` and `PageDatabase.views`. Shared by the server
@@ -25,15 +27,20 @@ export const PROPERTY_TYPES = [
   "createdTime",
   "lastEditedTime",
   "createdBy",
+  "formula",
 ] as const;
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
 export const propertyTypeSchema = z.enum(PROPERTY_TYPES);
 
-/** Derived from the row page itself (`createdAt`, `updatedAt`, `createdById`); never written. */
+/**
+ * Never written: derived from the row page itself (`createdAt`, `updatedAt`,
+ * `createdById`), or computed from the row's other values (`formula`).
+ */
 export const COMPUTED_PROPERTY_TYPES: ReadonlySet<PropertyType> = new Set<PropertyType>([
   "createdTime",
   "lastEditedTime",
   "createdBy",
+  "formula",
 ]);
 
 /**
@@ -89,6 +96,21 @@ export const relationConfigSchema = z.object({
 });
 export type RelationConfig = z.infer<typeof relationConfigSchema>;
 
+/** A parsed formula: numbers, property ids, unary minus and + - * / (ADR-0089 §4). */
+export const formulaAstSchema: z.ZodType<FormulaAst> = z.lazy(() =>
+  z.union([
+    z.object({ kind: z.literal("num"), value: z.number().finite() }),
+    z.object({ kind: z.literal("prop"), id: z.string().min(1) }),
+    z.object({ kind: z.literal("neg"), arg: formulaAstSchema }),
+    z.object({
+      kind: z.literal("bin"),
+      op: z.enum(["+", "-", "*", "/"]),
+      left: formulaAstSchema,
+      right: formulaAstSchema,
+    }),
+  ]),
+);
+
 export const propertyDefSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(200),
@@ -98,6 +120,8 @@ export const propertyDefSchema = z.object({
   options: selectOptionSchema.array().optional(),
   /** `relation` only. */
   relation: relationConfigSchema.optional(),
+  /** `formula` only: the expression, by property id (rendered with current names by `formulaText`). */
+  formula: z.object({ expression: formulaAstSchema }).optional(),
 });
 export type PropertyDef = z.infer<typeof propertyDefSchema>;
 
@@ -152,6 +176,8 @@ export const viewLayoutSchema = z.enum(VIEW_LAYOUTS);
 export const SUPPORTED_VIEW_LAYOUTS: readonly ViewLayout[] = ["table"];
 
 export const TOTAL_FUNCTIONS = ["count", "sum", "avg", "min", "max"] as const;
+/** A column total: count (any column) or sum, avg, min, max (a number or formula). */
+export type TotalFunction = (typeof TOTAL_FUNCTIONS)[number];
 
 /**
  * One named view of a database (ADR-0089 §1): its own layout plus the
@@ -262,10 +288,11 @@ export function defaultTitleProperty(): PropertyDef {
 
 /**
  * The types a caller may add, or change a property to. `title` exists once
- * per database from creation; `relation` is added through its own path (V3).
+ * per database from creation; `relation` is added through its own path (V3);
+ * `formula` is added with its expression and keeps its type (V9).
  */
 export const ADDABLE_PROPERTY_TYPES: readonly PropertyType[] = PROPERTY_TYPES.filter(
-  (type) => type !== "title" && type !== "relation",
+  (type) => type !== "title" && type !== "relation" && type !== "formula",
 );
 
 /** Types that carry select options. */
