@@ -139,6 +139,9 @@ export const DEFAULT_NAV_LAYOUT: NavSection[] = [
     hidden: false,
     items: [
       { id: 'crm', hidden: true },
+      // Owners and admins only (`adminOnly`), so it shows for them and
+      // nobody else even though it is switched on by default.
+      { id: 'time', hidden: false },
     ],
   },
   {
@@ -166,6 +169,12 @@ export interface NavItemConfig {
   href: (workspaceSlug: string) => string;
   matchSegments?: string[];
   requiresPlugin?: string;
+  /**
+   * Offered only to the workspace's owners and admins: hidden from the
+   * sidebar, its More list and the menu picker for everyone else. The page
+   * guards its own data; this only keeps the link from people it would refuse.
+   */
+  adminOnly?: boolean;
 }
 
 export const NAV_ITEM_CONFIG: Record<string, NavItemConfig> = {
@@ -216,6 +225,14 @@ export const NAV_ITEM_CONFIG: Record<string, NavItemConfig> = {
     description: 'Notes and documents to write and share.',
     href: (s) => `/w/${s}/pages`,
   },
+  // "Team time", not "Time": the person's own Time page sits in the same
+  // sidebar.
+  time: {
+    label: 'Team time',
+    description: "Everyone's logged time in this workspace.",
+    href: (s) => `/w/${s}/time`,
+    adminOnly: true,
+  },
   crm: {
     label: 'CRM',
     description: 'The people and organisations you work with.',
@@ -237,6 +254,24 @@ export const NAV_ITEM_CONFIG: Record<string, NavItemConfig> = {
     href: (s) => `/w/${s}/knowledge-base`,
   },
 };
+
+/**
+ * Whether a built-in item is on offer in this workspace to this person: its
+ * plugin (if any) is switched on, and an `adminOnly` item needs an owner or
+ * admin. Custom shortcuts are always on offer. Unknown ids are not.
+ */
+export function isNavItemOffered(
+  id: string,
+  context: { enabledPlugins: readonly string[] | undefined; role: string | null | undefined },
+): boolean {
+  const config = NAV_ITEM_CONFIG[id];
+  if (!config) return false;
+  if (config.requiresPlugin && !(context.enabledPlugins?.includes(config.requiresPlugin) ?? false)) {
+    return false;
+  }
+  if (config.adminOnly && context.role !== 'owner' && context.role !== 'admin') return false;
+  return true;
+}
 
 /**
  * Merges a persisted layout with {@link DEFAULT_NAV_LAYOUT} so that sections and

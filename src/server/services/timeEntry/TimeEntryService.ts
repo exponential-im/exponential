@@ -38,6 +38,7 @@ import { FORGOTTEN_QUIET_MINUTES, judgeForgottenTimer, type SpanEntry } from "~/
 import { computeDayReport, type DayReport, type TimeSplit } from "./dayReport";
 import { computeRangeReport, type RangeReport } from "./rangeReport";
 import { computeProjectTimeReport, type ProjectTimeReport } from "./projectTimeReport";
+import { computeWorkspaceTimeReport, type WorkspaceTimeReport } from "./workspaceTimeReport";
 
 export type TimeEntryWithAction = Prisma.TimeEntryGetPayload<{
   include: {
@@ -143,6 +144,21 @@ export interface UpsertResult {
 
 /** Manual time for reconciliation: the Timer's legacy stamp and hand-made entries. */
 const MANUAL_SOURCES = ["plugin", "manual"];
+
+/**
+ * The Action fields the day and range reports read: its Project and Ticket,
+ * which give it a Product. Shared by `rangeReport` and `workspaceRangeReport`.
+ */
+const REPORT_ACTION_SELECT = {
+  id: true,
+  name: true,
+  projectId: true,
+  ticketId: true,
+  project: { select: { id: true, name: true, productId: true } },
+  ticket: {
+    select: { id: true, number: true, shortId: true, title: true, productId: true },
+  },
+} satisfies Prisma.ActionSelect;
 
 const ACTION_INCLUDE = {
   action: {
@@ -846,34 +862,9 @@ export class TimeEntryService {
         OR: [{ endedAt: null }, { endedAt: { gt: rangeStart } }],
       },
       orderBy: { startedAt: "asc" },
-      include: {
-        action: {
-          select: {
-            id: true,
-            name: true,
-            projectId: true,
-            ticketId: true,
-            project: { select: { id: true, name: true, productId: true } },
-            ticket: {
-              select: { id: true, number: true, shortId: true, title: true, productId: true },
-            },
-          },
-        },
-      },
+      include: { action: { select: REPORT_ACTION_SELECT } },
     });
-
-    const productIds = new Set<string>();
-    for (const row of rows) {
-      const id = row.action.ticket?.productId ?? row.action.project?.productId;
-      if (id) productIds.add(id);
-    }
-    const products =
-      productIds.size > 0
-        ? await this.db.product.findMany({
-            where: { id: { in: [...productIds] } },
-            select: { id: true, name: true },
-          })
-        : [];
+    const products = await this.productsOf(rows);
 
     return computeRangeReport(rows, products, input.boundaries, {
       workspaceId: input.workspaceId ?? null,
@@ -1321,6 +1312,89 @@ export class TimeEntryService {
             : { product: { workspaceId: input.workspaceId } },
         },
       },
+    });
+  }
+
+  /**
+   * Workspace Time (`/w/<slug>/time`): each person's share of the range in
+   * this workspace, as their own `/time` computes it, plus the team's total.
+   * Everyone with an entry in the workspace touching the range is included;
+   * their entries in OTHER workspaces are loaded too, only because a shared
+   * minute is split between workspaces (`rangeReport.ts`) — the report
+   * returns this workspace's share alone. The caller's right to see it
+   * (owner or admin) is checked by the router.
+   */
+  async workspaceRangeReport(input: {
+    workspaceId: string;
+    boundaries: Date[];
+    split?: TimeSplit;
+  }): Promise<WorkspaceTimeReport> {
+    const rangeStart = input.boundaries[0]!;
+    const rangeEnd = input.boundaries[input.boundaries.length - 1]!;
+    const touchesRange = {
+      startedAt: { lt: rangeEnd },
+      OR: [{ endedAt: null }, { endedAt: { gt: rangeStart } }],
+    } satisfies Prisma.TimeEntryWhereInput;
+
+    const [loggers, memberCount] = await Promise.all([
+      this.db.timeEntry.findMany({
+        where: { workspaceId: input.workspaceId, ...touchesRange },
+        distinct: ["userId"],
+        select: { userId: true },
+      }),
+      this.db.workspaceUser.count({
+        where: { workspaceId: input.workspaceId, user: { isAgent: false } },
+      }),
+    ]);
+    const userIds = loggers.map((l) => l.userId);
+    if (userIds.length === 0) {
+      return computeWorkspaceTimeReport({
+        workspaceId: input.workspaceId,
+        rows: [],
+        products: [],
+        users: [],
+        boundaries: input.boundaries,
+        memberCount,
+        split: input.split,
+      });
+    }
+
+    const [rows, users] = await Promise.all([
+      this.db.timeEntry.findMany({
+        where: { userId: { in: userIds }, ...touchesRange },
+        orderBy: { startedAt: "asc" },
+        include: { action: { select: REPORT_ACTION_SELECT } },
+      }),
+      this.db.user.findMany({
+        where: { id: { in: userIds } },
+        select: { id: true, name: true, image: true, handle: true },
+      }),
+    ]);
+
+    return computeWorkspaceTimeReport({
+      workspaceId: input.workspaceId,
+      rows,
+      products: await this.productsOf(rows),
+      users,
+      boundaries: input.boundaries,
+      memberCount,
+      split: input.split,
+    });
+  }
+
+  /** The Products a report's rows reach through their Ticket or Project. */
+  private async productsOf(
+    rows: Array<{ action: { ticket: { productId: string } | null; project: { productId: string | null } | null } }>,
+  ): Promise<Array<{ id: string; name: string }>> {
+    const productIds = new Set<string>();
+    for (const row of rows) {
+      const id = row.action.ticket?.productId ?? row.action.project?.productId;
+      if (id) productIds.add(id);
+    }
+    if (productIds.size === 0) return [];
+    return this.db.product.findMany({
+      where: { id: { in: [...productIds] } },
+      select: { id: true, name: true },
     });
   }
 

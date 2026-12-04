@@ -32,6 +32,7 @@ import { api } from "~/trpc/react";
 import type { CalendarTimeEntry } from "~/app/_components/calendar/types";
 import { toPlainText } from "~/lib/content/plainText";
 import type { DayReportEntry } from "~/server/services/timeEntry/dayReport";
+import { retryUnlessRefused } from "./retryUnlessRefused";
 
 export function formatMins(totalMins: number): string {
   if (totalMins <= 0) return "0m";
@@ -46,7 +47,13 @@ interface TimeDayViewProps {
   /** Local start of the day to show. */
   date: Date;
   workspaceId: string | null;
-  onEntryClick: (entry: CalendarTimeEntry) => void;
+  /** Absent when read-only: entries are shown but open nothing. */
+  onEntryClick?: (entry: CalendarTimeEntry) => void;
+  /**
+   * Someone else's day, read by a workspace owner or admin (Workspace Time):
+   * read through `memberDayReport`, with no Confirm day and no Assign.
+   */
+  subject?: { workspaceId: string; person: string };
 }
 
 /**
@@ -55,12 +62,18 @@ interface TimeDayViewProps {
  * once) with Session hours beside them (the plain sum), and keeps Agent-run
  * time on its own line, never inside either.
  */
-export function TimeDayView({ date, workspaceId, onEntryClick }: TimeDayViewProps) {
+export function TimeDayView({ date, workspaceId, onEntryClick, subject }: TimeDayViewProps) {
   const utils = api.useUtils();
-  const { data: report, isLoading } = api.timeEntry.dayReport.useQuery({
-    date,
-    workspaceId: workspaceId ?? undefined,
-  });
+  const readOnly = !!subject;
+  const ownReport = api.timeEntry.dayReport.useQuery(
+    { date, workspaceId: workspaceId ?? undefined },
+    { enabled: !readOnly },
+  );
+  const memberReport = api.timeEntry.memberDayReport.useQuery(
+    { workspaceId: subject?.workspaceId ?? "", person: subject?.person ?? "", date },
+    { enabled: readOnly, retry: retryUnlessRefused },
+  );
+  const { data: report, isLoading } = readOnly ? memberReport : ownReport;
   const confirmDay = api.timeEntry.confirmDay.useMutation({
     onSuccess: async (result) => {
       await Promise.all([
@@ -117,18 +130,20 @@ export function TimeDayView({ date, workspaceId, onEntryClick }: TimeDayViewProp
                 Unassigned{" "}
                 <span className="font-mono text-text-primary">{report.unassignedCount}</span>
               </Text>
-              <Button
-                size="xs"
-                variant={report.proposedCount > 0 ? "filled" : "default"}
-                disabled={report.proposedCount === 0}
-                loading={confirmDay.isPending}
-                onClick={() =>
-                  confirmDay.mutate({ date, workspaceId: workspaceId ?? undefined })
-                }
-                data-testid="confirm-day"
-              >
-                Confirm day
-              </Button>
+              {!readOnly && (
+                <Button
+                  size="xs"
+                  variant={report.proposedCount > 0 ? "filled" : "default"}
+                  disabled={report.proposedCount === 0}
+                  loading={confirmDay.isPending}
+                  onClick={() =>
+                    confirmDay.mutate({ date, workspaceId: workspaceId ?? undefined })
+                  }
+                  data-testid="confirm-day"
+                >
+                  Confirm day
+                </Button>
+              )}
             </Group>
           )}
         </Group>
@@ -147,6 +162,7 @@ export function TimeDayView({ date, workspaceId, onEntryClick }: TimeDayViewProp
       {report && report.byAction.length > 0 && (
         <ActionTicketTable
           rows={report.byAction}
+          readOnly={readOnly}
           onAssigned={async () => {
             await Promise.all([
               utils.timeEntry.dayReport.invalidate(),
@@ -300,7 +316,7 @@ function LaneTimeline({
     entries: DayReportEntry[];
     flags: Array<{ entryId: string; flag: string }>;
   };
-  onEntryClick: (entry: CalendarTimeEntry) => void;
+  onEntryClick?: (entry: CalendarTimeEntry) => void;
 }) {
   const dayStartMs = new Date(report.dayStart).getTime();
   const minuteOf = (d: Date | string) =>
@@ -354,13 +370,17 @@ function LaneTimeline({
                   const label = `${format(new Date(e.startedAt), "h:mm a")} – ${
                     e.endedAt ? format(new Date(e.endedAt), "h:mm a") : "now"
                   } · ${toPlainText(e.action.name)}${e.note ? ` · ${e.note}` : ""}`;
+                  // Read-only (an admin's Team time view) passes no handler:
+                  // an inert bar, not a button that does nothing.
+                  const Bar = onEntryClick ? "button" : "div";
                   return (
                     <Tooltip key={e.id} label={label} withArrow>
-                      <button
-                        type="button"
+                      <Bar
+                        {...(onEntryClick
+                          ? { type: "button" as const, onClick: () => onEntryClick(toCalendarEntry(e, userId)) }
+                          : {})}
                         data-status={e.status}
                         aria-label={label}
-                        onClick={() => onEntryClick(toCalendarEntry(e, userId))}
                         className={`absolute top-0.5 h-6 overflow-hidden rounded border px-1 text-left text-[10px] leading-6 text-text-primary ${
                           e.isAgentRun
                             ? "border-border-secondary bg-surface-hover"
@@ -377,7 +397,7 @@ function LaneTimeline({
                             proposed
                           </Badge>
                         )}
-                      </button>
+                      </Bar>
                     </Tooltip>
                   );
                 })}
@@ -410,9 +430,12 @@ interface ActionRow {
 
 function ActionTicketTable({
   rows,
+  readOnly = false,
   onAssigned,
 }: {
   rows: ActionRow[];
+  /** Someone else's day: Unassigned is shown, but placing it is theirs to do. */
+  readOnly?: boolean;
   onAssigned: () => Promise<void>;
 }) {
   return (
@@ -459,7 +482,7 @@ function ActionTicketTable({
                       <Badge size="xs" variant="light" color="orange">
                         Unassigned
                       </Badge>
-                      <AssignPicker row={r} onAssigned={onAssigned} />
+                      {!readOnly && <AssignPicker row={r} onAssigned={onAssigned} />}
                     </Group>
                   )}
                 </Table.Td>
