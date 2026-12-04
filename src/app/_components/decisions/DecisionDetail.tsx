@@ -17,6 +17,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { notifications } from "@mantine/notifications";
 import { DecisionActionsPanel } from "~/app/_components/decisions/DecisionActionsPanel";
+import {
+  DecisionApprovalsPanel,
+  formatNameList,
+} from "~/app/_components/decisions/DecisionApprovalsPanel";
 import { DecisionHistory } from "~/app/_components/decisions/DecisionHistory";
 import { DecisionLinksPanel } from "~/app/_components/decisions/DecisionLinksPanel";
 import { DecisionScopePanel } from "~/app/_components/decisions/DecisionScopePanel";
@@ -142,6 +146,10 @@ export function DecisionDetail({
   const decided = formatDate(decision.decidedAt);
   const decisionHref = (id: string) => `/w/${workspaceSlug}/decisions/d/${id}`;
   const statusBadge = decisionStatusBadge(decision.status);
+  // Required approvers who have not approved (ADR-0090): accepting is refused
+  // until they have, so the controls that accept say so instead of failing.
+  const unapproved = [...decision.waitingOn, ...decision.blocked];
+  const acceptBlockedReason = unapproved.length > 0 ? `Waiting on ${formatNameList(unapproved)}` : null;
 
   return (
     <>
@@ -239,6 +247,7 @@ export function DecisionDetail({
             <DecisionStatusMenu
               workspaceId={workspaceId}
               decision={{ id: decision.id, label: decision.label, status: decision.status }}
+              acceptBlockedReason={acceptBlockedReason}
             />
           ) : null}
         </Group>
@@ -265,7 +274,8 @@ export function DecisionDetail({
                   size="xs"
                   variant="light"
                   loading={confirmDraft.isPending && confirmDraft.variables?.status === "ACCEPTED"}
-                  disabled={confirmDraft.isPending || rejectDraft.isPending}
+                  disabled={confirmDraft.isPending || rejectDraft.isPending || !!acceptBlockedReason}
+                  title={acceptBlockedReason ?? undefined}
                   onClick={() =>
                     confirmDraft.mutate({ workspaceId, decisionId: decision.id, status: "ACCEPTED" })
                   }
@@ -287,6 +297,8 @@ export function DecisionDetail({
           ) : null}
         </Alert>
       ) : null}
+
+      <DecisionApprovalsPanel workspaceId={workspaceId} decision={decision} />
 
       <Stack gap={4} mt="md">
         {meeting ? (

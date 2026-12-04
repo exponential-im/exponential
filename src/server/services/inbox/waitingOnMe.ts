@@ -10,6 +10,10 @@ import { myOverdueActionsWhere } from "~/server/services/actions/myActionsWhere"
 import { buildActionAccessWhere } from "~/server/services/access";
 import { compareOverdue } from "~/lib/actions/partition";
 import { formatDecisionLabel } from "~/lib/decision-label";
+import {
+  awaitingMyApprovalWhere,
+  myPendingApproverWhere,
+} from "~/server/services/decisions/decisionApprovals";
 
 /**
  * The inbox's "Waiting on me" tab: everything across the user's workspaces
@@ -17,7 +21,9 @@ import { formatDecisionLabel } from "~/lib/decision-label";
  * builder so the list and the sidebar badge count the same set:
  *
  * - **Decisions** still OPEN or PROPOSED that the user owns or is a decider
- *   on (confirmed only, through the decision resolver).
+ *   on, and proposed Decisions waiting on their approval as a required
+ *   approver, by name or through a Position they hold (ADR-0090). Confirmed
+ *   only, through the decision resolver.
  * - **Draft decisions to review** — meetings the user owns with AI-extracted
  *   drafts awaiting confirm/reject (the same person the "draft decisions to
  *   review" notification goes to), and meeting-less drafts an agent logged
@@ -47,8 +53,26 @@ export function decisionsAwaitingMeWhere(
   return {
     AND: [
       buildDecisionAccessWhereAcrossWorkspaces(userId),
-      { status: { in: [...UNDECIDED_STATUSES] } },
-      { OR: [{ ownerId: userId }, { deciders: { some: { userId } } }] },
+      {
+        OR: [
+          {
+            status: { in: [...UNDECIDED_STATUSES] },
+            OR: [
+              { ownerId: userId },
+              {
+                deciders: { some: { userId } },
+                // Approving seats the approver as a decider. That seat alone
+                // does not put the decision back on their list: they have
+                // done their part and it is waiting on the other approvers.
+                NOT: { approvers: { some: { state: "APPROVED", respondedById: userId } } },
+              },
+            ],
+          },
+          // A required approval that is mine to give. The same WHERE as the
+          // Decision Log's "Waiting on me" filter, so the two cannot disagree.
+          awaitingMyApprovalWhere(userId),
+        ],
+      },
     ],
   };
 }
@@ -225,6 +249,8 @@ export async function listWaitingOnMe(
           ownerId: true,
           createdAt: true,
           workspace: { select: { slug: true, name: true } },
+          // Pending approver rows that are this user's to answer (ADR-0090).
+          approvers: { where: myPendingApproverWhere(userId), select: { id: true } },
         },
       }),
       db.transcriptionSession.findMany({
@@ -364,10 +390,12 @@ export async function listWaitingOnMe(
 
   return {
     counts,
-    decisions: decisionRows.map(({ number, ownerId, ...d }) => ({
+    decisions: decisionRows.map(({ number, ownerId, approvers, ...d }) => ({
       ...d,
       label: formatDecisionLabel(number),
       isOwner: ownerId === userId,
+      /** Their approval is required and not yet given. */
+      awaitingMyApproval: (approvers?.length ?? 0) > 0,
     })),
     draftReviews: meetingRows.map(({ _count, ...m }) => ({
       ...m,

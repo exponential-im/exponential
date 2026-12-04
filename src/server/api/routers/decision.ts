@@ -35,6 +35,11 @@ import {
   unlinkEntity,
   updateDecision,
 } from "~/server/services/decisions/decisionService";
+import {
+  loadApprovalView,
+  respondToApproval,
+  setApprovers,
+} from "~/server/services/decisions/decisionApprovals";
 import { formatDecisionLabel, parseDecisionLabel } from "~/lib/decision-label";
 import { resolvePrincipal } from "~/server/services/access/principal";
 import { buildAdrDraft } from "~/server/services/decisions/renderAdrMarkdown";
@@ -81,6 +86,12 @@ const evidenceTurnSchema = z.object({
   startTime: z.number().nullable().optional(),
   text: z.string().min(1).max(4000),
 });
+
+/** A required approver to name: a workspace member, or a Position (ADR-0090). */
+const approverRefSchema = z.union([
+  z.object({ userId: z.string().min(1) }),
+  z.object({ positionId: z.string().min(1) }),
+]);
 
 const deciderSchema = z.object({
   userId: z.string().nullable().optional(),
@@ -393,6 +404,12 @@ export const decisionRouter = createTRPCRouter({
         number: z.number().int().min(1).optional(),
         /** Only decisions carrying at least one of these Pillars or labels. */
         tagIds: z.array(z.string()).max(50).optional(),
+        /**
+         * Only decisions waiting on the caller's own approval: a pending
+         * required-approver row that is theirs, by name or through a Position
+         * they hold (ADR-0090). The same rule as the Inbox's "Waiting on me".
+         */
+        waitingOnMe: z.boolean().optional(),
         /** Bound the page. Unset returns the resolver-visible set uncapped. */
         limit: z.number().int().min(1).max(500).optional(),
       }),
@@ -412,6 +429,8 @@ export const decisionRouter = createTRPCRouter({
           search: input.search,
           number: input.number,
           tagIds: input.tagIds,
+          awaitingApprovalFromUserId: input.waitingOnMe ? ctx.session.user.id : undefined,
+          viewerUserId: ctx.session.user.id,
           limit: input.limit,
         },
       );
@@ -433,8 +452,15 @@ export const decisionRouter = createTRPCRouter({
         where: { id: subject.id },
         include: decisionDetailInclude,
       });
+      const canEdit = canEditDecision(access);
+      // Required approvers (ADR-0090): who must agree, who it is waiting on,
+      // and whether the caller is one of them.
+      const approval = await loadApprovalView(ctx.db, decision, ctx.session.user.id);
       return {
         ...decision,
+        ...approval,
+        // Approvers are named and removed only while the decision is undecided.
+        canEditApprovers: canEdit && (decision.status === "OPEN" || decision.status === "PROPOSED"),
         label: formatDecisionLabel(decision.number),
         supersededBy: decision.supersededBy
           ? { ...decision.supersededBy, label: formatDecisionLabel(decision.supersededBy.number) }
@@ -443,8 +469,76 @@ export const decisionRouter = createTRPCRouter({
           ...d,
           label: formatDecisionLabel(d.number),
         })),
-        canEdit: canEditDecision(access),
+        canEdit,
       };
+    }),
+
+  /**
+   * Name or remove required approvers (ADR-0090): workspace members or
+   * Positions who must approve before the decision can be accepted. Needs
+   * edit access to the decision. Deliberately NOT human-only: an agent may
+   * name an approver, which only tightens the decision. The service holds
+   * the rules for who may be named and who may remove.
+   */
+  setApprovers: protectedProcedure
+    .input(
+      z.object({
+        workspaceId: z.string(),
+        decisionId: z.string(),
+        add: z.array(approverRefSchema).max(20).optional(),
+        /** Ids of approver rows, as `decision.get` returns them. */
+        remove: z.array(z.string()).max(20).optional(),
+      }),
+    )
+    .use(requireWorkspaceMembership("edit"))
+    .mutation(async ({ ctx, input }) => {
+      const subject = await loadDecisionSubject(ctx.db, input.workspaceId, input.decisionId);
+      await ensureDecisionAccess(ctx.db, ctx.session.user.id, subject, "edit");
+      return setApprovers(ctx.db, {
+        decisionId: subject.id,
+        workspaceId: input.workspaceId,
+        userId: ctx.session.user.id,
+        principal: await resolvePrincipal(ctx),
+        add: input.add,
+        remove: input.remove,
+      });
+    }),
+
+  /**
+   * Approve or decline a decision you are a required approver of (ADR-0090).
+   * Human-only: approving is deciding, so no agent principal (an agent key,
+   * Zoe, a chat gateway) gets here. View access is enough, so a workspace
+   * viewer named as approver can answer; the service checks the caller is a
+   * named approver. The last approval accepts the decision. Declining needs
+   * a comment and leaves it proposed.
+   */
+  respondToApproval: humanOnlyProcedure
+    .input(
+      z.object({
+        workspaceId: z.string(),
+        decisionId: z.string(),
+        response: z.enum(["APPROVE", "DECLINE"]),
+        /** Markdown. Required with DECLINE. */
+        comment: z.string().trim().max(2000).nullable().optional(),
+      }),
+    )
+    .use(requireWorkspaceMembership("view"))
+    .mutation(async ({ ctx, input }) => {
+      const subject = await loadDecisionSubject(ctx.db, input.workspaceId, input.decisionId);
+      await ensureDecisionAccess(ctx.db, ctx.session.user.id, subject, "view");
+      const result = await respondToApproval(ctx.db, {
+        decisionId: subject.id,
+        workspaceId: input.workspaceId,
+        userId: ctx.session.user.id,
+        principal: await resolvePrincipal(ctx),
+        response: input.response,
+        comment: input.comment,
+      });
+      // The last approval accepts the decision, which may post to a room.
+      // `kickDecisionPosts` returns nothing: it hands delivery to
+      // `runAfterResponse` and swallows its failures, as on `setStatus`.
+      if (result.accepted) kickDecisionPosts(ctx.db, result.decisionId);
+      return result;
     }),
 
   /**
@@ -629,6 +723,11 @@ export const decisionRouter = createTRPCRouter({
         evidence: z.array(evidenceTurnSchema).max(50).optional(),
         /** "Implemented by" actions picked in the create form. */
         actionIds: z.array(z.string()).max(50).optional(),
+        /**
+         * Required approvers (ADR-0090): members or Positions who must approve
+         * before the decision can be accepted. Not allowed with status ACCEPTED.
+         */
+        approvers: z.array(approverRefSchema).max(20).optional(),
       }),
     )
     .use(requireWorkspaceMembership("edit"))

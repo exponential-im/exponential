@@ -36,6 +36,10 @@ const ACTIONS = [
   "superseded",
   "deprecated",
   "confirmed",
+  "approver_added",
+  "approver_removed",
+  "approved",
+  "declined",
   "captured",
   "agenda_circulated",
 ] as const;
@@ -46,7 +50,9 @@ const ACTIONS = [
  */
 const COMPUTED_SITES: Record<string, Array<[entityType: string, action: string]>> = {
   // `statusActivityAction(status)` maps a decision status to one of these.
-  "server/services/decisions/decisionService.ts": [
+  // Every status change, the last required approval included, records through
+  // `recordDecisionStatusChange` there.
+  "server/services/decisions/decisionLifecycle.ts": [
     ["decision", "accepted"],
     ["decision", "superseded"],
     ["decision", "deprecated"],

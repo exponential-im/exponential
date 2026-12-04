@@ -131,6 +131,19 @@ export async function resolveRecipients(
       });
       return managers.map((manager) => manager.userId);
     }
+    case NOTIFICATION_CATEGORIES.DECISION_APPROVAL: {
+      // Decision approval → the people the emitter resolved for this row,
+      // once each. An agent account is never told: it cannot approve, and a
+      // notification to its inbox reaches nobody.
+      const ids = Array.from(new Set(input.subject.recipientUserIds));
+      if (ids.length === 0) return [];
+      const people = await input.db.user.findMany({
+        where: { id: { in: ids }, isAgent: false },
+        select: { id: true },
+      });
+      const isPerson = new Set(people.map((person) => person.id));
+      return ids.filter((id) => isPerson.has(id));
+    }
     default:
       return Promise.resolve([]);
   }

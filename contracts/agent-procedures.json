@@ -716,6 +716,38 @@
               "type": "string"
             },
             "maxItems": 50
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "userId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "userId"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "positionId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "positionId"
+                  ]
+                }
+              ]
+            },
+            "maxItems": 20
           }
         },
         "required": [
@@ -784,6 +816,9 @@
             },
             "maxItems": 50
           },
+          "waitingOnMe": {
+            "type": "boolean"
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -792,6 +827,64 @@
         },
         "required": [
           "workspaceId"
+        ]
+      }
+    },
+    "decision.setApprovers": {
+      "type": "mutation",
+      "inputOptional": false,
+      "input": {
+        "type": "object",
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "decisionId": {
+            "type": "string"
+          },
+          "add": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "userId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "userId"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "positionId": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "positionId"
+                  ]
+                }
+              ]
+            },
+            "maxItems": 20
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "workspaceId",
+          "decisionId"
         ]
       }
     },
