@@ -1413,6 +1413,48 @@ export async function sendEmailInReceiptEmail(params: EmailInReceiptParams): Pro
   });
 }
 
+export interface UserEmailVerificationParams {
+  /** The address being verified. */
+  to: string;
+  /** The account it is being added to, so the reader knows whose request it is. */
+  accountEmail: string | null;
+  verifyUrl: string;
+}
+
+/**
+ * The link that verifies an extra address added on Settings → Profile (ticket
+ * loud.shore). Goes to an address nobody has proven yet, so it says plainly
+ * what clicking does and that ignoring it is safe.
+ */
+export function buildUserEmailVerificationEmail(params: UserEmailVerificationParams): {
+  subject: string;
+  htmlBody: string;
+  textBody: string;
+} {
+  const account = params.accountEmail ? ` (${params.accountEmail})` : "";
+  const message = [
+    `Someone asked to add ${params.to} to their ${PRODUCT_NAME} account${account}.`,
+    "",
+    `Once verified, email forwarded from this address to an Email-in address is filed as that account.`,
+    "",
+    `Verify it here (the link works for 24 hours, while signed in to that account): ${params.verifyUrl}`,
+    "",
+    "If this wasn't you, ignore this email. Nothing changes until the link is opened.",
+  ].join("\n");
+  const built = buildNotificationEmail({
+    to: params.to,
+    title: "Verify your email address",
+    message,
+    actionUrl: params.verifyUrl,
+  });
+  return { ...built, subject: `Verify ${params.to} for ${PRODUCT_NAME}` };
+}
+
+export async function sendUserEmailVerificationEmail(params: UserEmailVerificationParams): Promise<void> {
+  const { subject, htmlBody, textBody } = buildUserEmailVerificationEmail(params);
+  await sendEmail({ to: params.to, subject, htmlBody, textBody });
+}
+
 export interface MentionNotificationParams {
   to: string;
   mentionedName: string;

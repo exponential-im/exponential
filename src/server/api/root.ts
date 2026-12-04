@@ -17,6 +17,7 @@ import { transcriptionRouter } from "./routers/transcription";
 import { githubRouter } from "./routers/github";
 import { channelLinkRouter } from "./routers/channelLink";
 import { emailInRouter } from "./routers/emailIn";
+import { userEmailRouter } from "./routers/userEmail";
 import { noteRouter } from "./routers/note";
 import { exerciseRouter } from "./routers/exercise";
 import { mastraRouter } from "./routers/mastra";
@@ -166,6 +167,7 @@ export const appRouter = createTRPCRouter({
   weeklyReview: weeklyReviewRouter,
   portfolioReview: portfolioReviewRouter,
   user: userRouter,
+  userEmail: userEmailRouter,
   welcome: welcomeRouter,
   wheelOfLife: wheelOfLifeRouter,
   navigationPreference: navigationPreferenceRouter,
