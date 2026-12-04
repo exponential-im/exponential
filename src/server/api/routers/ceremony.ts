@@ -42,6 +42,13 @@ import { previewOneOffAgenda } from "~/server/services/ceremonies/agenda/preview
 import { ONE_OFF_SECTION_TYPES } from "~/server/services/ceremonies/oneOffPresets";
 import { findCeremonyForMeetingUrl } from "~/server/services/ceremonies/matchMeetingUrl";
 import { meetingUrlKey } from "~/lib/ceremonies/meetingUrl";
+import { resolveParticipantUserIds } from "~/server/services/ceremonies/participants";
+import {
+  PRIVATE_AUDIENCE_OWNER_ONLY,
+  applyCeremonyPageAccess,
+  changesPrivateAudience,
+  privatePageAudience,
+} from "~/server/services/ceremonies/pageAccess";
 
 /**
  * Ceremonies router (ADR-0059).
@@ -163,6 +170,12 @@ const ceremonyFieldsSchema = z.object({
   includeProjects: z.boolean().default(true),
   /** Run "Extract outputs" on every recording that attaches to an occurrence (see `meetings/autoExtractOutputs`). */
   autoExtractOutputs: z.boolean().default(false),
+  /**
+   * Make the notes and pre-read pages invite-only, shared with the
+   * participants and the owner only (`services/ceremonies/pageAccess.ts`).
+   * Only the ceremony owner turns it on or off.
+   */
+  privateToParticipants: z.boolean().default(false),
   matrixRoomId: z.string().nullish(),
   meetingUrl: meetingUrlSchema.nullish(),
 });
@@ -175,7 +188,9 @@ const ceremonyFieldsSchema = z.object({
  * ceremony still needs `name` and `cadenceRule` (checked at import time).
  */
 const importDefinitionSchema = ceremonyFieldsSchema
-  .omit({ ownerId: true, participantUserIds: true, productId: true, teamId: true, projectIds: true, timezone: true, startsOn: true, slug: true })
+  // `privateToParticipants` is not importable: only the ceremony owner sets
+  // it, and an import runs as a workspace admin.
+  .omit({ ownerId: true, participantUserIds: true, productId: true, teamId: true, projectIds: true, timezone: true, startsOn: true, slug: true, privateToParticipants: true })
   .partial()
   .extend({
     slug: z.string().min(1).max(60),
@@ -210,6 +225,7 @@ const ceremonySummarySelect = {
   teamId: true,
   includeProjects: true,
   autoExtractOutputs: true,
+  privateToParticipants: true,
   projects: { select: { projectId: true } },
   owner: { select: { id: true, name: true, email: true, image: true } },
   _count: { select: { occurrences: true, participants: true } },
@@ -1094,6 +1110,47 @@ export const ceremonyRouter = createTRPCRouter({
       const { workspaceId, id, participantUserIds, agendaTemplate, projectIds, slug: rawSlug, ...fields } = input;
       const existing = await ctx.db.ceremony.findFirst({ where: { id, workspaceId } });
       if (!existing) throw new TRPCError({ code: "NOT_FOUND", message: "Ceremony not found" });
+
+      // Who can read the ceremony's pages (`privateToParticipants`). The edit
+      // drawer always sends owner and participants, so compare with what is
+      // stored rather than checking which keys are present. A ceremony that
+      // is not private before or after the edit has no audience to guard.
+      const touchesPrivacy = existing.privateToParticipants || fields.privateToParticipants === true;
+      const existingParticipantIds = touchesPrivacy
+        ? (await ctx.db.ceremonyParticipant.findMany({ where: { ceremonyId: id }, select: { userId: true } })).map(
+            (p) => p.userId,
+          )
+        : [];
+      const audienceChanged = touchesPrivacy && changesPrivateAudience(
+        {
+          privateToParticipants: existing.privateToParticipants,
+          ownerId: existing.ownerId,
+          teamId: existing.teamId,
+          participantUserIds: existingParticipantIds,
+        },
+        {
+          privateToParticipants: fields.privateToParticipants ?? existing.privateToParticipants,
+          ownerId: fields.ownerId ?? existing.ownerId,
+          teamId: fields.teamId === undefined ? existing.teamId : (fields.teamId ?? null),
+          participantUserIds: participantUserIds ?? existingParticipantIds,
+        },
+      );
+      if (audienceChanged && existing.ownerId !== ctx.session.user.id) {
+        throw new TRPCError({ code: "FORBIDDEN", message: PRIVATE_AUDIENCE_OWNER_ONLY });
+      }
+      // The people who could read the pages before this edit; whoever of them
+      // is not in the new audience loses their grant.
+      const audienceBefore = existing.privateToParticipants
+        ? privatePageAudience(
+            existing.ownerId,
+            await resolveParticipantUserIds(ctx.db, {
+              id,
+              teamId: existing.teamId,
+              participants: existingParticipantIds.map((userId) => ({ userId })),
+            }),
+          )
+        : [];
+
       // A one-off is one booked meeting; giving it a cadence would start
       // generating occurrences nobody booked.
       if (existing.isOneOff && fields.cadenceRule !== undefined) {
@@ -1144,6 +1201,12 @@ export const ceremonyRouter = createTRPCRouter({
         return { ceremony: updated, ...reconciled };
       });
       await notifyCadenceSkips(ctx.db, skippedOccurrenceIds, ctx.session.user.id);
+      if (audienceChanged) {
+        await applyCeremonyPageAccess(ctx.db, id, {
+          revokeUserIds: audienceBefore,
+          actorUserId: ctx.session.user.id,
+        });
+      }
 
       let occurrencesCreated = 0;
       if (ceremony.isActive && (cadenceChanged || input.isActive === true)) {
@@ -1216,6 +1279,41 @@ export const ceremonyRouter = createTRPCRouter({
           if (id) participantIds!.add(id);
           else unresolved.push(name);
         }
+        // A private ceremony's audience is its owner's to change (see
+        // `ceremony.update`); an import is no way around that.
+        let audienceBefore: string[] | null = null;
+        if (existing?.privateToParticipants) {
+          const existingParticipantIds = (
+            await ctx.db.ceremonyParticipant.findMany({ where: { ceremonyId: existing.id }, select: { userId: true } })
+          ).map((p) => p.userId);
+          const changed = changesPrivateAudience(
+            {
+              privateToParticipants: true,
+              ownerId: existing.ownerId,
+              teamId: existing.teamId,
+              participantUserIds: existingParticipantIds,
+            },
+            {
+              privateToParticipants: true,
+              ownerId: ownerId ?? existing.ownerId,
+              teamId: existing.teamId,
+              participantUserIds: participantIds ? Array.from(participantIds) : existingParticipantIds,
+            },
+          );
+          if (changed) {
+            if (existing.ownerId !== userId) {
+              throw new TRPCError({ code: "FORBIDDEN", message: `"${def.slug}": ${PRIVATE_AUDIENCE_OWNER_ONLY}` });
+            }
+            audienceBefore = privatePageAudience(
+              existing.ownerId,
+              await resolveParticipantUserIds(ctx.db, {
+                id: existing.id,
+                teamId: existing.teamId,
+                participants: existingParticipantIds.map((id) => ({ userId: id })),
+              }),
+            );
+          }
+        }
         const { ownerName: _o, participantNames: _p, slug: _s, timezone: _t, startsOn: _d, agendaTemplate, ...fields } = def;
         // Only the keys the file carries reach the update; a re-import never
         // resets aliases, kind, agenda, duration, lead time, owner or
@@ -1263,6 +1361,9 @@ export const ceremonyRouter = createTRPCRouter({
               }),
             };
         await notifyCadenceSkips(ctx.db, skippedOccurrenceIds, userId);
+        if (audienceBefore) {
+          await applyCeremonyPageAccess(ctx.db, ceremony.id, { revokeUserIds: audienceBefore, actorUserId: userId });
+        }
         const occurrencesCreated = await ensureOccurrences(ctx.db, ceremony);
         await recordOccurrencesScheduled(ctx.db, ceremony, occurrencesCreated, userId);
         results.push({
