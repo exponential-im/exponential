@@ -7,7 +7,8 @@ import type { Page } from "@playwright/test";
  * `<file>-light.png`. Hand-made images (the iOS shortcut, the Fireflies
  * diagram) are not listed and are never overwritten.
  *
- * `path` may contain `{ws}` (the fixture workspace slug) and `{product}`.
+ * `path` may contain `{ws}` (the fixture workspace slug), `{product}`, and
+ * `{okrYear}` (the year of the fixture's Annual OKR period).
  * `prepare` runs after the page settles and before the capture, for screens
  * that need a click (a dialog, a tab, a filter).
  */
@@ -44,8 +45,9 @@ export const DOC_SHOTS: DocShot[] = [
   { file: "zoe-drawer", path: "/today", prepare: async (p) => { await p.getByRole("button", { name: "Open Zoe" }).click(); await p.waitForTimeout(2_500); } },
   { file: "command-palette", path: "/today", prepare: async (p) => { await p.keyboard.press("ControlOrMeta+k"); await p.waitForTimeout(1_500); } },
   // Plan
-  { file: "goals", path: "/w/{ws}/goals" },
-  { file: "okrs", path: "/w/{ws}/okrs" },
+  // The fixture goals use the Annual period; the page opens on the current quarter.
+  { file: "goals", path: "/w/{ws}/goals?year={okrYear}&period=Annual" },
+  { file: "okrs", path: "/w/{ws}/goals?view=okrs&year={okrYear}&period=Annual" },
   { file: "wheel-of-life", path: "/wheel-of-life" },
   { file: "decisions", path: "/w/{ws}/decisions", waitMs: 6_000 },
   { file: "decision", path: "/w/{ws}/decisions", waitMs: 6_000, prepare: (p) => openFirstLink(p, /\/decisions\/d\//) },
