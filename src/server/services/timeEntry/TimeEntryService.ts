@@ -1367,7 +1367,14 @@ export class TimeEntryService {
       }),
       this.db.user.findMany({
         where: { id: { in: userIds } },
-        select: { id: true, name: true, image: true, handle: true },
+        select: {
+          id: true,
+          name: true,
+          image: true,
+          handle: true,
+          // Someone removed from the workspace keeps their entries here.
+          workspaceMemberships: { where: { workspaceId: input.workspaceId }, select: { userId: true } },
+        },
       }),
     ]);
 
@@ -1375,7 +1382,10 @@ export class TimeEntryService {
       workspaceId: input.workspaceId,
       rows,
       products: await this.productsOf(rows),
-      users,
+      users: users.map(({ workspaceMemberships, ...u }) => ({
+        ...u,
+        isMember: workspaceMemberships.length > 0,
+      })),
       boundaries: input.boundaries,
       memberCount,
       split: input.split,

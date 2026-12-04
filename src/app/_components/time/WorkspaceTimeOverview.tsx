@@ -124,7 +124,7 @@ export function WorkspaceTimeOverview() {
             <StatCard
               label="People"
               value={`${report.people.length} of ${report.memberCount}`}
-              hint="Members who logged time in this range, out of everyone in the workspace."
+              hint="People who logged time in this range, out of everyone in the workspace (and anyone since removed who logged time here)."
             />
             <StatCard
               label="Per person"

@@ -19,6 +19,8 @@ export interface WorkspaceTimeUser {
   name: string | null;
   image: string | null;
   handle: string | null;
+  /** False for someone who logged time here but is no longer a member. Default true. */
+  isMember?: boolean;
 }
 
 export interface WorkspaceTimePerson {
@@ -49,7 +51,10 @@ export interface WorkspaceTimeReport {
   /** `minutes - confirmedMinutes`: time waiting for its owner to confirm it. */
   proposedMinutes: number;
   agentRunMinutes: number;
-  /** Human members of the workspace, for "N of M people". */
+  /**
+   * For "N of M people": the workspace's human members, plus anyone listed in
+   * `people` who is no longer one, so N never exceeds M.
+   */
   memberCount: number;
   /** Largest `minutes` first. */
   people: WorkspaceTimePerson[];
@@ -85,6 +90,7 @@ export function computeWorkspaceTimeReport(input: WorkspaceTimeReportInput): Wor
   // Agent-run time of people with no time of their own still counts toward
   // the team's agent-run line; they just don't get a row.
   let agentOnlyMinutes = 0;
+  let formerMembers = 0;
 
   for (const user of input.users) {
     const rows = rowsByUser.get(user.id) ?? [];
@@ -112,6 +118,7 @@ export function computeWorkspaceTimeReport(input: WorkspaceTimeReportInput): Wor
       .filter((r) => r.workspaceId === workspaceId && r.startedAt >= rangeStart && r.startedAt < rangeEnd)
       .reduce<Date | null>((max, r) => (max === null || r.startedAt > max ? r.startedAt : max), null);
 
+    if (user.isMember === false) formerMembers += 1;
     people.push({
       userId: user.id,
       name: user.name,
@@ -149,7 +156,7 @@ export function computeWorkspaceTimeReport(input: WorkspaceTimeReportInput): Wor
     confirmedMinutes,
     proposedMinutes: minutes - confirmedMinutes,
     agentRunMinutes: people.reduce((s, p) => s + p.agentRunMinutes, agentOnlyMinutes),
-    memberCount: input.memberCount,
+    memberCount: input.memberCount + formerMembers,
     people,
     projects: [...projects.values()]
       .filter((p) => p.minutes > 0)

@@ -146,6 +146,17 @@ describe("computeWorkspaceTimeReport", () => {
     expect(r.people[0]?.lastLoggedAt).toEqual(d(29, 8));
   });
 
+  it("counts someone no longer a member in the denominator, so N never exceeds M", () => {
+    const former = { ...cy, isMember: false };
+    const r = report(
+      [entry(ana.id, d(28, 9), d(28, 10), WS), entry(cy.id, d(28, 9), d(28, 10), WS)],
+      [ana, former],
+      1,
+    );
+    expect(r.people).toHaveLength(2);
+    expect(r.memberCount).toBe(2);
+  });
+
   it("is empty, with the member count, when nobody logged time", () => {
     expect(report([], [], 3)).toMatchObject({ minutes: 0, people: [], projects: [], memberCount: 3 });
   });
