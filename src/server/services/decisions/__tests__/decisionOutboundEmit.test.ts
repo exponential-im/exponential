@@ -52,6 +52,8 @@ let db: DeepMockProxy<PrismaClient>;
 beforeEach(() => {
   db = mockDeep<PrismaClient>();
   mockReset(db);
+  // Accepting runs its gate and write in one transaction (ADR-0090).
+  db.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) => fn(db)) as never);
   db.decisionTag.findMany.mockResolvedValue([] as never);
   emitOutboundPost.mockClear();
   emitOutboundPost.mockResolvedValue([]);

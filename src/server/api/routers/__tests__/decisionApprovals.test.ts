@@ -284,6 +284,29 @@ describe("decision approvals (ADR-0090)", () => {
       ]);
     });
 
+    it("an approver added while the decision becomes proposed still gets a response window", async () => {
+      withWorkspaceRole(db, "member");
+      // The first reads see an open question; by the time the write holds the
+      // lock it has been proposed, so approvals are open.
+      const row = withDecision(db, [], { status: "OPEN" });
+      db.decision.findFirst.mockImplementation(((args: { select?: Record<string, unknown> }) => {
+        const keys = Object.keys(args.select ?? {}).sort().join(",");
+        return Promise.resolve(
+          keys === "reviewState,status" ? { status: "PROPOSED", reviewState: "CONFIRMED" } : { ...row },
+        );
+      }) as never);
+      db.user.findMany.mockResolvedValue([PAT] as never);
+
+      await caller(db).decision.setApprovers({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        add: [{ userId: OTHER_ID }],
+      });
+
+      const { data } = db.decisionApprover.createMany.mock.calls[0]![0] as { data: Array<Record<string, unknown>> };
+      expect(data[0]).toMatchObject({ userId: OTHER_ID, requestedAt: expect.any(Date) as Date });
+    });
+
     it("names an approver on an open question without asking them yet", async () => {
       withWorkspaceRole(db, "member");
       withDecision(db, [], { status: "OPEN" });
@@ -636,6 +659,62 @@ describe("decision approvals (ADR-0090)", () => {
         caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, add: [{ positionId: "pos-x" }] }),
       ).rejects.toMatchObject({ code: "NOT_FOUND", message: "Position not found in this workspace" });
       expect(db.decisionApprover.createMany).not.toHaveBeenCalled();
+    });
+
+    it("refuses a Position when none of the people who hold it can see the decision", async () => {
+      withDecision(db, []);
+      // The caller is a member; the Position's only holder has no way to the decision.
+      db.workspaceUser.findUnique.mockImplementation(((args: {
+        where: { userId_workspaceId: { userId: string } };
+      }) =>
+        Promise.resolve(
+          args.where.userId_workspaceId.userId === USER_ID
+            ? { userId: USER_ID, workspaceId: WORKSPACE_ID, role: "member" }
+            : null,
+        )) as never);
+      db.workspace.findUnique.mockResolvedValue({ id: WORKSPACE_ID, ownerId: "someone-else" } as never);
+      db.position.findMany.mockResolvedValue([
+        {
+          id: POSITION_ID,
+          title: "Project Lead",
+          holders: [{ workspaceUser: { userId: "holder-1", user: { isAgent: false } } }],
+        },
+      ] as never);
+
+      await expect(
+        caller(db).decision.setApprovers({
+          workspaceId: WORKSPACE_ID,
+          decisionId: DECISION_ID,
+          add: [{ positionId: POSITION_ID }],
+        }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "Nobody who holds Project Lead can see this decision, so it cannot be approved",
+      });
+      expect(db.decisionApprover.createMany).not.toHaveBeenCalled();
+    });
+
+    it("names a Position when one of the people who hold it can see the decision", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, []);
+      db.position.findMany.mockResolvedValue([
+        {
+          id: POSITION_ID,
+          title: "Project Lead",
+          holders: [
+            { workspaceUser: { userId: "agent-holder", user: { isAgent: true } } },
+            { workspaceUser: { userId: OTHER_ID, user: { isAgent: false } } },
+          ],
+        },
+      ] as never);
+
+      const result = await caller(db).decision.setApprovers({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        add: [{ positionId: POSITION_ID }],
+      });
+
+      expect(result).toEqual({ added: 1, removed: 0 });
     });
 
     it("a person who holds the Position approves for it", async () => {
@@ -1339,6 +1418,42 @@ describe("decision approvals (ADR-0090)", () => {
       });
     });
 
+    it("a resolution draft that re-opens a decided decision clears its approvals too", async () => {
+      withWorkspaceRole(db, "member");
+      const target = withDecision(db, [approver({ state: "APPROVED" })], {
+        id: "target-1",
+        status: "ACCEPTED",
+        body: null,
+        evidence: [],
+      });
+      const draft = {
+        ...target,
+        id: "draft-1",
+        number: 9,
+        status: "PROPOSED",
+        reviewState: "DRAFT",
+        supersededById: "target-1",
+        approvers: [],
+      };
+      db.decision.findFirst
+        .mockReset()
+        .mockResolvedValueOnce(draft as never) // router subject load
+        .mockResolvedValueOnce(draft as never) // service transition load
+        .mockResolvedValueOnce(target as never); // the target it resolves
+      db.decisionTag.findMany.mockResolvedValue([] as never);
+      db.decision.deleteMany.mockResolvedValue({ count: 1 } as never);
+      db.decision.update.mockResolvedValue({ ...target, status: "PROPOSED", supersededBy: null } as never);
+
+      await caller(db).decision.confirmDraft({ workspaceId: WORKSPACE_ID, decisionId: "draft-1", status: "PROPOSED" });
+
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { decisionId: "target-1" },
+          data: expect.objectContaining({ state: "PENDING", respondedById: null }) as unknown,
+        }),
+      );
+    });
+
     it("re-opening it as a question clears the approvals; nobody is asked until it is proposed", async () => {
       withWorkspaceRole(db, "member");
       withWritableDecision([approver({ state: "APPROVED" })], { status: "ACCEPTED" });
@@ -1398,6 +1513,28 @@ describe("decision approvals (ADR-0090)", () => {
       expect(db.decision.update).not.toHaveBeenCalled();
       expect(db.workspaceActivityEvent.create).not.toHaveBeenCalled();
       expect(emitOutboundPost).not.toHaveBeenCalled();
+    });
+
+    it("an approver named between the check and the write still gates acceptance", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, []);
+      // No approver at the first check; one has been named by the time the
+      // accept holds the decision's lock.
+      let reads = 0;
+      db.decisionApprover.findMany.mockImplementation((() => {
+        reads += 1;
+        return Promise.resolve(
+          reads === 1
+            ? []
+            : [{ ...PAT_PENDING, decision: { workspaceId: WORKSPACE_ID, status: "PROPOSED", reviewState: "CONFIRMED" } }],
+        );
+      }) as never);
+
+      await expect(
+        caller(db).decision.setStatus({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, status: "ACCEPTED" }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Waiting on Pat Reviewer" });
+      expect(db.$queryRaw).toHaveBeenCalled();
+      expect(db.decision.update).not.toHaveBeenCalled();
     });
 
     it("a declined approver gates acceptance too, and an open question says to propose it first", async () => {

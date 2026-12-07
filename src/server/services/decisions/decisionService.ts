@@ -39,6 +39,7 @@ import {
   announceNewApprovers,
   approverRowSelect,
   assertApprovalsComplete,
+  assertApprovalsCompleteLocked,
   awaitingMyApprovalWhere,
   hasApprovers,
   notifyApprovalsCleared,
@@ -1135,7 +1136,14 @@ export async function setStatus(db: PrismaClient, input: SetStatusInput) {
         await resetApprovals(tx, updated.id, "reopened");
         return updated;
       })
-    : await write(db);
+    : input.status === "ACCEPTED"
+      ? // Checked again under the Decision's lock, in the transaction that
+        // accepts it: an approver named since the check above is not missed.
+        await db.$transaction(async (tx) => {
+          await assertApprovalsCompleteLocked(tx, current.id);
+          return write(tx);
+        })
+      : await write(db);
 
   // Entering PROPOSED opens approvals: pending approvers are asked now.
   if (input.status === "PROPOSED" && current.status !== "PROPOSED") {
@@ -1253,6 +1261,10 @@ async function applyDraftResolution(
       ? await claimDeciderWrite(db, userId, target.deciders)
       : undefined;
   const decision = await db.$transaction(async (tx) => {
+    // The gate again, under the target's lock (see the check above).
+    if (statusChanged && status === "ACCEPTED") {
+      await assertApprovalsCompleteLocked(tx, target.id);
+    }
     // Read before the delete: removing the draft cascades to its tag rows.
     const draftTags = await tx.decisionTag.findMany({
       where: { decisionId: draft.id },
@@ -1271,7 +1283,7 @@ async function applyDraftResolution(
         skipDuplicates: true,
       });
     }
-    return tx.decision.update({
+    const updated = await tx.decision.update({
       where: { id: target.id, workspaceId: draft.workspaceId },
       data: {
         // Leaving SUPERSEDED drops the successor, as `setStatus` does.
@@ -1287,6 +1299,14 @@ async function applyDraftResolution(
       },
       include: decisionDetailInclude,
     });
+    // Re-opening a decided decision clears every approval, whichever path
+    // re-opens it (ADR-0090): the same rule `setStatus` applies.
+    const reopening =
+      (status === "OPEN" || status === "PROPOSED") && target.status !== "OPEN" && target.status !== "PROPOSED";
+    if (reopening) {
+      await resetApprovals(tx, updated.id, "reopened");
+    }
+    return updated;
   });
   // Another confirm absorbed this draft first: return the target as it now
   // stands, idempotently, and record nothing.
@@ -1443,6 +1463,10 @@ async function confirmDraftAttempt(
       : undefined;
   const now = new Date();
   const decision = await db.$transaction(async (tx) => {
+    // The gate again, under the Decision's lock (see the check above).
+    if (status === "ACCEPTED") {
+      await assertApprovalsCompleteLocked(tx, current.id);
+    }
     // DRAFT → CONFIRMED only if it is still a draft. A concurrent confirm
     // waits on the row lock, then matches nothing and settles below as an
     // already-confirmed row — never a second decider insert (P2002).

@@ -528,6 +528,22 @@ export async function assertApprovalsComplete(
   throw new TRPCError({ code: "BAD_REQUEST", message: parts.join(". ") });
 }
 
+/**
+ * The gate again, inside the transaction that writes ACCEPTED and under the
+ * Decision's row lock. The first check runs before the write so a refusal is
+ * cheap; this one closes the gap between that read and the write, where an
+ * approver could be named or an approval cleared by a statement edit. Both of
+ * those take the same lock, so they finish before this read or wait for the
+ * accept to commit.
+ */
+export async function assertApprovalsCompleteLocked(
+  tx: Prisma.TransactionClient,
+  decisionId: string,
+): Promise<void> {
+  await lockDecisionForApprovals(tx, decisionId);
+  await assertApprovalsComplete(tx, decisionId);
+}
+
 /** Why approvals were cleared. */
 export type ApprovalResetReason = "statement_changed" | "reopened";
 
@@ -736,6 +752,8 @@ export interface ApproverTarget extends Omit<DecisionAccessSubject, "reviewState
  *   the approver will meet it: a draft is visible only to its editors.
  * - A Position must belong to the workspace. Whether it has a holder is not
  *   checked here; an empty Position shows as blocked until someone holds it.
+ *   When people do hold it, at least one of them must be able to see the
+ *   Decision, for the same reason as a named member.
  */
 export async function prepareApprovers(
   db: PrismaClient,
@@ -787,13 +805,36 @@ export async function prepareApprovers(
   if (positionIds.length > 0) {
     const positions = await db.position.findMany({
       where: { id: { in: positionIds }, workspaceId: decision.workspaceId },
-      select: { id: true, title: true },
+      select: {
+        id: true,
+        title: true,
+        holders: { select: { workspaceUser: { select: { userId: true, user: { select: { isAgent: true } } } } } },
+      },
     });
     const byId = new Map(positions.map((position) => [position.id, position]));
     for (const positionId of positionIds) {
       const position = byId.get(positionId);
       if (!position) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Position not found in this workspace" });
+      }
+      // Same rule as a named member: someone must be able to open it. A
+      // Position with people who hold it, none of whom can see the Decision,
+      // would show as waiting with nobody able to answer.
+      const people = (position.holders ?? [])
+        .filter((holder) => !holder.workspaceUser.user.isAgent)
+        .map((holder) => holder.workspaceUser.userId);
+      if (people.length > 0) {
+        const views = await Promise.all(
+          people.map(async (userId) =>
+            canViewDecision(await getDecisionAccess(db, userId, { ...decision, reviewState: "CONFIRMED" })),
+          ),
+        );
+        if (!views.some(Boolean)) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Nobody who holds ${position.title} can see this decision, so it cannot be approved`,
+          });
+        }
       }
       prepared.push({ userId: null, positionId, label: position.title });
     }
@@ -893,14 +934,13 @@ export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
   const confirmed = decision.reviewState === "CONFIRMED";
   // Who to tell about a removal has to be worked out while the rows exist.
   const removed = confirmed && toRemove.length > 0 ? await resolveApprovers(db, decision.workspaceId, toRemove) : [];
-  const requestedAt = approvalsAreLive(decision) ? new Date() : null;
-  await db.$transaction(async (tx) => {
+  const requestedAt = await db.$transaction(async (tx) => {
     await lockDecisionForApprovals(tx, decision.id);
     // The last approval may have accepted it since the read above. A decided
     // Decision's approvers are part of the record.
     const current = await tx.decision.findFirst({
       where: { id: decision.id, workspaceId: decision.workspaceId },
-      select: { status: true },
+      select: { status: true, reviewState: true },
     });
     if (!current || !isUndecided(current.status)) {
       throw new TRPCError({
@@ -908,6 +948,11 @@ export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
         message: "This decision was decided while you were editing its approvers. Reload and try again",
       });
     }
+    // Whether approvals are open is read here, under the lock, not from the
+    // read above: the Decision may have become proposed (or been confirmed)
+    // in between, and a row added without a response window is never asked
+    // or reminded, yet still gates acceptance.
+    const requestedAt = approvalsAreLive(current) ? new Date() : null;
     if (toRemove.length > 0) {
       await tx.decisionApprover.deleteMany({
         where: { decisionId: decision.id, id: { in: toRemove.map((row) => row.id) } },
@@ -928,6 +973,7 @@ export async function setApprovers(db: PrismaClient, input: SetApproversInput) {
         skipDuplicates: true,
       });
     }
+    return requestedAt;
   });
 
   // A new approver on a decision whose approvals are open is asked at once.
