@@ -30,9 +30,15 @@ interface DecisionStatusMenuProps {
   size?: "xs" | "compact-xs";
   /** Called after a status change lands, with the new status. */
   onChanged?: (status: DecisionStatus) => void;
+  /**
+   * Why the decision cannot be accepted yet ("Waiting on Ana"), while a
+   * required approver has not approved (ADR-0090). Disables "Mark accepted"
+   * and shows the reason under it. The server refuses the same move.
+   */
+  acceptBlockedReason?: string | null;
 }
 
-export function DecisionStatusMenu({ workspaceId, decision, targetLabel = "Change status", size = "xs", onChanged }: DecisionStatusMenuProps) {
+export function DecisionStatusMenu({ workspaceId, decision, targetLabel = "Change status", size = "xs", onChanged, acceptBlockedReason = null }: DecisionStatusMenuProps) {
   const utils = api.useUtils();
   const [supersedeOpen, setSupersedeOpen] = useState(false);
   const [successorId, setSuccessorId] = useState<string | null>(null);
@@ -87,8 +93,17 @@ export function DecisionStatusMenu({ workspaceId, decision, targetLabel = "Chang
         </Menu.Target>
         <Menu.Dropdown>
           {decision.status !== "ACCEPTED" ? (
-            <Menu.Item leftSection={<IconCheck size={14} />} onClick={() => move("ACCEPTED")}>
+            <Menu.Item
+              leftSection={<IconCheck size={14} />}
+              onClick={() => move("ACCEPTED")}
+              disabled={!!acceptBlockedReason}
+            >
               Mark accepted
+              {acceptBlockedReason ? (
+                <Text size="xs" className="text-text-muted">
+                  {acceptBlockedReason}
+                </Text>
+              ) : null}
             </Menu.Item>
           ) : null}
           {decision.status !== "PROPOSED" ? (

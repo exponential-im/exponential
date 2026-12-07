@@ -70,6 +70,8 @@ describe("record integrity: agents cannot move or rewrite a confirmed decision",
   beforeEach(() => {
     db = mockDeep<PrismaClient>();
     mockReset(db);
+    // Accepting runs its gate and write in one transaction (ADR-0090).
+    db.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) => fn(db)) as never);
     recordActivity.mockClear();
     db.user.findUnique.mockResolvedValue({ id: PERSON_ID, name: "James", email: "j@example.test", isAgent: false } as never);
   });

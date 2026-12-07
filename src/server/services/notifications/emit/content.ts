@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { NOTIFICATION_CATEGORIES } from "./constants";
 import { buildMentionContent } from "./mention";
+import { decisionPath, formatDecisionLabel } from "~/lib/decision-label";
 import { ticketUrlId } from "~/lib/fun-ids";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { getPublicBaseUrlFromEnv } from "~/lib/urls";
@@ -57,6 +58,20 @@ export function summaryDedupeKey(kind: string, periodKey: string): string {
  */
 export function dueDateDedupeKey(subject: { actionId: string; offsetMinutes: number }): string {
   return `due_date:${subject.actionId}:${subject.offsetMinutes}`;
+}
+
+/**
+ * A Decision approval's dedupe key: one per (kind, approver row, event),
+ * combined with the recipient by the (dedupeKey, userId) unique index.
+ * Exported so the reminder cron and its tests name the same key the emit
+ * writes.
+ */
+export function decisionApprovalDedupeKey(subject: {
+  kind: string;
+  approverId: string;
+  eventKey: string;
+}): string {
+  return `decision_approval:${subject.kind}:${subject.approverId}:${subject.eventKey}`;
 }
 
 export function draftDecisionsDedupePrefix(sessionId: string): string {
@@ -313,6 +328,72 @@ export async function buildContent(
         },
         workspaceId: "",
         dedupeKey: summaryDedupeKey(input.subject.kind, input.subject.periodKey),
+      };
+    }
+    case NOTIFICATION_CATEGORIES.DECISION_APPROVAL: {
+      const { decisionId, kind, approverId, approverLabel, comment } = input.subject;
+      const [decision, actor] = await Promise.all([
+        db.decision.findUnique({
+          where: { id: decisionId },
+          select: {
+            number: true,
+            title: true,
+            statement: true,
+            reviewState: true,
+            workspace: { select: { id: true, slug: true, name: true } },
+          },
+        }),
+        input.actorUserId
+          ? db.user.findUnique({
+              where: { id: input.actorUserId },
+              select: { name: true, email: true },
+            })
+          : Promise.resolve(null),
+      ]);
+      // Never for a draft: nobody outside its reviewers may read it yet.
+      if (decision?.reviewState !== "CONFIRMED") return null;
+
+      const actorName = actor?.name ?? actor?.email ?? "Someone";
+      const label = formatDecisionLabel(decision.number);
+      const what = `${label} ${decision.title ?? decision.statement}`;
+      const copy: Record<typeof kind, { title: string; message: string }> = {
+        requested: { title: `${actorName} asked for your approval`, message: what },
+        reminder: { title: "Your approval is still needed", message: what },
+        overdue: {
+          title: `${approverLabel} has not answered yet`,
+          message: `${what} is still waiting on their approval.`,
+        },
+        declined: {
+          title: `${actorName} declined ${label}`,
+          message: comment?.trim() ? comment.trim().slice(0, 500) : what,
+        },
+        cleared: {
+          title: `${label} changed after you answered`,
+          message: `Its statement was edited, so your answer was cleared: ${decision.statement}`,
+        },
+        removed: {
+          title: `${actorName} removed ${approverLabel} as a required approver`,
+          message: what,
+        },
+      };
+      const ws = decision.workspace;
+      return {
+        category: NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
+        title: copy[kind].title,
+        message: copy[kind].message,
+        deeplink: decisionPath(ws.slug, decision.number),
+        metadata: {
+          decisionId,
+          decisionLabel: label,
+          kind,
+          approverId,
+          approverLabel,
+          workspaceId: ws.id,
+          workspaceSlug: ws.slug,
+          workspaceName: ws.name,
+        },
+        workspaceId: ws.id,
+        dedupeKey: decisionApprovalDedupeKey(input.subject),
       };
     }
     case NOTIFICATION_CATEGORIES.PAGE_SHARED: {

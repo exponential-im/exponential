@@ -1,5 +1,9 @@
 import { AccessControlService } from "~/server/services/access/AccessControlService";
 import {
+  canViewDecision,
+  getDecisionAccess,
+} from "~/server/services/access/resolvers/decisionResolver";
+import {
   canViewKnowledgePage,
   getKnowledgePageAccess,
 } from "~/server/services/access/resolvers/knowledgePageResolver";
@@ -52,6 +56,12 @@ export async function filterRecipientsByAccess(
     return filterByPageView(input.db, input.subject.pageId, recipientIds);
   }
 
+  // Decisions aren't an AccessControlService resource either: gate them
+  // through the decision resolver, which knows meeting and project visibility.
+  if (input.category === NOTIFICATION_CATEGORIES.DECISION_APPROVAL) {
+    return filterByDecisionView(input.db, input.subject.decisionId, recipientIds);
+  }
+
   if (
     input.category === NOTIFICATION_CATEGORIES.ASSIGNMENT &&
     input.subject.ticketId !== undefined
@@ -100,6 +110,34 @@ async function filterByTicketView(
     recipientIds,
   );
   return recipientIds.filter((id) => members.has(id));
+}
+
+/**
+ * Keep only the recipients who can currently view the Decision. A Decision
+ * that is not confirmed notifies nobody: a draft is invisible until a person
+ * confirms it, and its statement must not travel in a notification first.
+ */
+async function filterByDecisionView(
+  db: EmitNotificationInput["db"],
+  decisionId: string,
+  recipientIds: string[],
+): Promise<string[]> {
+  const decision = await db.decision.findUnique({
+    where: { id: decisionId },
+    select: {
+      workspaceId: true,
+      projectId: true,
+      reviewState: true,
+      transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true } },
+    },
+  });
+  if (decision?.reviewState !== "CONFIRMED") return [];
+  const allowed = await Promise.all(
+    recipientIds.map(async (userId) =>
+      canViewDecision(await getDecisionAccess(db, userId, decision)) ? userId : null,
+    ),
+  );
+  return allowed.filter((id): id is string => id !== null);
 }
 
 /** Keep only the recipients who can currently view the KnowledgePage. */

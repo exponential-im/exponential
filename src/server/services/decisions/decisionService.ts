@@ -24,12 +24,8 @@ import type {
   PrismaClient,
 } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
-import { recordActivity, type ActivityAction } from "~/server/services/activity/recordActivity";
-import { emitOutboundPost } from "~/server/services/outboundPosts/emit";
-import {
-  DECISION_EVENTS,
-  decisionEventForStatus,
-} from "~/server/services/outboundPosts/producers/decision";
+import { recordActivity } from "~/server/services/activity/recordActivity";
+import { DECISION_EVENTS } from "~/server/services/outboundPosts/producers/decision";
 import { formatDecisionLabel } from "~/lib/decision-label";
 import { parseEvidence, type DecisionEvidenceTurn } from "~/lib/decision-evidence";
 // Imported from the resolver module rather than the access barrel: the
@@ -39,6 +35,28 @@ import { buildActionEditWhere } from "~/server/services/access/resolvers/actionR
 import type { Principal } from "~/server/services/access/principal";
 import { isCompareAndSetMiss } from "~/server/services/revisions/revisionConflict";
 import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGroupLinks";
+import {
+  announceNewApprovers,
+  approverRowSelect,
+  assertApprovalsComplete,
+  assertApprovalsCompleteLocked,
+  awaitingMyApprovalWhere,
+  hasApprovers,
+  notifyApprovalsCleared,
+  prepareApprovers,
+  requestApprovals,
+  resetApprovals,
+  statementChangeClearsApprovals,
+  summariseWaitingOn,
+  type ApproverRef,
+  type ApproverToCreate,
+} from "~/server/services/decisions/decisionApprovals";
+import {
+  activityTitle,
+  emitDecisionPost,
+  isAgentActing,
+  recordDecisionStatusChange,
+} from "~/server/services/decisions/decisionLifecycle";
 
 export interface DecisionDeciderInput {
   userId?: string | null;
@@ -79,6 +97,12 @@ export interface CreateDecisionInput {
    * contract every other id on this input has).
    */
   actionIds?: string[];
+  /**
+   * Required approvers (ADR-0090): workspace members or Positions who must
+   * approve before the decision can be accepted. A decision with approvers
+   * cannot start as ACCEPTED.
+   */
+  approvers?: ApproverRef[];
   /**
    * Who is creating it, from the verified credential (`resolvePrincipal`).
    * An agent, or Zoe or a gateway acting for a person, may propose a
@@ -285,8 +309,25 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
   let projectId = input.projectId ?? null;
   const requestedSource = agentActing ? "AGENT" : input.source;
   let source: DecisionSource = requestedSource ?? "MANUAL";
+  // The resolver's view of the meeting, when there is one: a named approver
+  // must be able to see the decision, and a meeting-linked one is visible
+  // only through its meeting.
+  let meetingSubject: { id: string; userId: string | null; projectId: string | null; workspaceId: string | null } | null =
+    null;
 
   await assertScopeInWorkspace(db, input.workspaceId, input);
+
+  // Acceptance is gated on the approvers (ADR-0090), and nobody has approved
+  // a decision that does not exist yet. Refused for agents too: their draft
+  // could otherwise only ever be confirmed as something other than it says.
+  const status = input.status ?? "PROPOSED";
+  if (input.approvers?.length && status === "ACCEPTED") {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message:
+        "A decision with required approvers starts as proposed. It is accepted when they have all approved",
+    });
+  }
 
   if (input.transcriptionSessionId) {
     const meeting = await db.transcriptionSession.findUnique({
@@ -294,6 +335,8 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
       select: {
         id: true,
         workspaceId: true,
+        // The meeting's owner, for checking a named approver can see it.
+        userId: true,
         projectId: true,
         occurrenceId: true,
         meetingDate: true,
@@ -309,6 +352,12 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
         message: "The meeting belongs to a different workspace",
       });
     }
+    meetingSubject = {
+      id: meeting.id,
+      userId: meeting.userId,
+      projectId: meeting.projectId,
+      workspaceId: meeting.workspaceId,
+    };
     decidedAt ??= meeting.meetingDate ?? null;
     occurrenceId ??= meeting.occurrenceId ?? null;
     projectId ??= meeting.projectId ?? null;
@@ -349,6 +398,17 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
 
   const actionIds = [...new Set(input.actionIds ?? [])];
 
+  const approvers: ApproverToCreate[] = input.approvers?.length
+    ? await prepareApprovers(
+        db,
+        { workspaceId: input.workspaceId, projectId, transcriptionSession: meetingSubject, approvers: [] },
+        input.approvers,
+      )
+    : [];
+  // Approvals open the moment a person logs a proposed decision; an agent's
+  // draft waits for a person to confirm it.
+  const approvalsRequestedAt = !asDraft && status === "PROPOSED" ? new Date() : null;
+
   const evidence = (input.evidence ?? []).map((turn) => ({
     turnIndex: turn.turnIndex,
     speaker: turn.speaker ?? null,
@@ -369,7 +429,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
         title: normaliseDecisionTitle(input.title),
         statement: input.statement.trim(),
         body: input.body?.trim() ? input.body : null,
-        status: input.status ?? "PROPOSED",
+        status,
         reviewState: asDraft ? "DRAFT" : "CONFIRMED",
         source,
         decidedAt,
@@ -405,6 +465,20 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
               })),
             }
           : undefined,
+        // Approvers named in the create form land with the decision too.
+        ...(approvers.length > 0
+          ? {
+              approvers: {
+                create: approvers.map((approver) => ({
+                  userId: approver.userId,
+                  positionId: approver.positionId,
+                  label: approver.label,
+                  requestedAt: approvalsRequestedAt,
+                  addedById: input.createdById,
+                })),
+              },
+            }
+          : {}),
       },
       include: decisionDetailInclude,
     });
@@ -426,6 +500,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
       status: decision.status,
       source: decision.source,
       transcriptionSessionId: decision.transcriptionSessionId,
+      ...(approvers.length > 0 ? { approvers: approvers.map((approver) => approver.label) } : {}),
     },
   });
   await emitDecisionPost(db, {
@@ -434,6 +509,10 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
     userId: input.createdById,
     actorIsAgent: agentActing,
   });
+  // A person logged it as proposed with approvers: they are asked now.
+  if (approvers.length > 0 && approvalsRequestedAt) {
+    await announceNewApprovers(db, decision, input.createdById);
+  }
 
   return decision;
 }
@@ -500,6 +579,13 @@ export interface ListDecisionsFilter {
   /** Decisions carrying at least one of these Pillars or labels. */
   tagIds?: string[];
   /**
+   * Only decisions waiting on this person's approval: a pending approver row
+   * that is theirs, by name or through a Position they hold (ADR-0090).
+   */
+  awaitingApprovalFromUserId?: string;
+  /** Whose list this is, so each row can say whether it waits on them. */
+  viewerUserId?: string;
+  /**
    * Bound the page. Unset keeps the historical uncapped behaviour for the
    * Decision Log, which renders the whole list; API callers looking one
    * decision up should always pass this.
@@ -535,6 +621,9 @@ export async function listForWorkspace(
         filter.occurrenceId ? { occurrenceId: filter.occurrenceId } : {},
         filter.number !== undefined ? { number: filter.number } : {},
         filter.tagIds?.length ? { tags: { some: { tagId: { in: filter.tagIds } } } } : {},
+        filter.awaitingApprovalFromUserId
+          ? awaitingMyApprovalWhere(filter.awaitingApprovalFromUserId)
+          : {},
         search
           ? {
               OR: [
@@ -546,11 +635,21 @@ export async function listForWorkspace(
           : {},
       ],
     },
-    select: decisionListSelect,
+    select: {
+      ...decisionListSelect,
+      // Required approvers who have not approved (ADR-0090), for the row's
+      // "Waiting on". Read here, summarised below, never returned raw.
+      approvers: {
+        where: { state: { not: "APPROVED" } },
+        select: approverRowSelect,
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      },
+    },
     orderBy: [{ decidedAt: { sort: "desc", nulls: "last" } }, { number: "desc" }],
     ...(filter.limit !== undefined ? { take: filter.limit } : {}),
   });
-  return rows.map((row) => ({
+  const waiting = await summariseWaitingOn(db, rows, filter.viewerUserId ?? null);
+  return rows.map(({ approvers: _approvers, ...row }) => ({
     ...row,
     tags: row.tags.map((t) => t.tag),
     label: formatDecisionLabel(row.number),
@@ -558,6 +657,11 @@ export async function listForWorkspace(
     supersededBy: row.supersededBy
       ? { id: row.supersededBy.id, label: formatDecisionLabel(row.supersededBy.number) }
       : null,
+    // Who a proposed decision is waiting on; empty for every other row.
+    waitingOn: waiting.get(row.id)?.waitingOn ?? [],
+    blocked: waiting.get(row.id)?.blocked ?? [],
+    /** Its approval is the viewer's to give and they have not answered. */
+    waitingOnMe: waiting.get(row.id)?.waitingOnViewer ?? false,
   }));
 }
 
@@ -743,51 +847,6 @@ const transitionSelect = {
   transcriptionSessionId: true,
 } satisfies Prisma.DecisionSelect;
 
-function activityTitle(decision: { number: number; title?: string | null; statement: string }): string {
-  return `${formatDecisionLabel(decision.number)} ${decision.title ?? decision.statement}`;
-}
-
-/**
- * Tell the bound room (ADR-0075). Only a person's act posts (D-0056), and who is
- * acting comes from the verified credential (`Principal`), never a label: an agent,
- * or an agent working under a person's identity, never causes a post. `setStatus` and
- * `confirmDraft` already refuse those principals (ADR-0071); this is the same rule
- * held again at the emit, so a new caller cannot post by accident. Like
- * `recordActivity`, this never fails the write.
- */
-async function emitDecisionPost(
-  db: PrismaClient,
-  input: { decisionId: string; event: string; userId: string; actorIsAgent: boolean },
-): Promise<void> {
-  try {
-    await emitOutboundPost(db, {
-      kind: "decision",
-      subjectId: input.decisionId,
-      event: input.event,
-      actorUserId: input.userId,
-      actorIsAgent: input.actorIsAgent,
-    });
-  } catch (error) {
-    // `emitOutboundPost` already swallows; this is the belt to its braces. A decision
-    // that was confirmed stays confirmed whether or not a room hears of it.
-    console.error("[decisionService] outbound post emit failed:", error);
-  }
-}
-
-/** The activity action a move into `status` records, so the feed reads as a lifecycle. */
-function statusActivityAction(status: DecisionStatus): ActivityAction {
-  switch (status) {
-    case "ACCEPTED":
-      return "accepted";
-    case "SUPERSEDED":
-      return "superseded";
-    case "DEPRECATED":
-      return "deprecated";
-    default:
-      return "status_changed";
-  }
-}
-
 /** Who currently stands behind a decision, as the decider claim needs it. */
 const deciderClaimSelect = {
   deciders: { select: { id: true, userId: true, user: { select: { isAgent: true } } } },
@@ -864,11 +923,6 @@ const COMMITMENT_FIELDS = ["title", "statement", "body", "decidedAt"] as const s
   keyof UpdateDecisionPatch
 >;
 
-/** An agent, or an agent working under a person's identity (Zoe, gateways, voice). */
-function isAgentActing(principal: Principal): boolean {
-  return principal.kind !== "human";
-}
-
 const AGENT_CANNOT_CHANGE_CONFIRMED =
   "Only a person can confirm a decision or change a confirmed one, signed in as themselves. Agents (including Zoe) propose the change as a new draft decision instead";
 
@@ -903,14 +957,20 @@ export async function updateDecision(
     }
   }
   await assertScopeInWorkspace(db, input.workspaceId, patch);
+  // Approvers approved the statement they read (ADR-0090): a different one
+  // clears their answers, in the same transaction as the edit. Nothing else
+  // on the patch does, and a decision with no approvers skips all of it.
+  const clearsApprovals =
+    patch.statement !== undefined &&
+    (await statementChangeClearsApprovals(db, input.decisionId, patch.statement));
   // Defence in depth (house rule: data is workspace-scoped): the row is
   // addressed by id AND workspace, so a caller that skipped the scoped
   // pre-load cannot reach across workspaces. An agent's content edit is also
   // conditional on the row still not being confirmed, so a person confirming
   // between the read above and this write turns it into a miss rather than a
   // rewrite of the confirmed decision.
-  const decision = await db.decision
-    .update({
+  const write = (client: PrismaClient | Prisma.TransactionClient) =>
+    client.decision.update({
       where: {
         id: input.decisionId,
         workspaceId: input.workspaceId,
@@ -929,13 +989,26 @@ export async function updateDecision(
       ...(patch.adrDocumentId !== undefined ? { adrDocumentId: patch.adrDocumentId } : {}),
     },
     include: decisionDetailInclude,
-    })
-    .catch((error: unknown) => {
-      if (guardsCommitment && isCompareAndSetMiss(error)) {
-        throw new TRPCError({ code: "FORBIDDEN", message: AGENT_CANNOT_CHANGE_CONFIRMED });
-      }
-      throw error;
     });
+  let cleared: Awaited<ReturnType<typeof resetApprovals>>["cleared"] = [];
+  const decision = await (
+    clearsApprovals
+      ? db.$transaction(async (tx) => {
+          // The update takes the decision's row lock first, the order every
+          // approval write uses, so this cannot deadlock with an answer.
+          const updated = await write(tx);
+          ({ cleared } = await resetApprovals(tx, updated.id, "statement_changed"));
+          return updated;
+        })
+      : write(db)
+  ).catch((error: unknown) => {
+    if (guardsCommitment && isCompareAndSetMiss(error)) {
+      throw new TRPCError({ code: "FORBIDDEN", message: AGENT_CANNOT_CHANGE_CONFIRMED });
+    }
+    throw error;
+  });
+  // Each approver whose answer the new statement cleared is told.
+  await notifyApprovalsCleared(db, decision, input.userId, cleared);
   // Only confirmed decisions reach the feed. `createDraftDecision` writes no
   // event for exactly this reason — the feed is filtered on workspaceId with
   // no per-entity resolver, so an event here would show an unreviewed (and
@@ -999,6 +1072,11 @@ export async function setStatus(db: PrismaClient, input: SetStatusInput) {
   if (isAgentActing(input.principal)) {
     throw new TRPCError({ code: "FORBIDDEN", message: AGENT_CANNOT_CHANGE_CONFIRMED });
   }
+  // Required approvers gate acceptance (ADR-0090): refused, naming who it is
+  // waiting on, while one of them has not approved.
+  if (input.status === "ACCEPTED") {
+    await assertApprovalsComplete(db, current.id);
+  }
 
   let supersededById: string | null = null;
   if (input.status === "SUPERSEDED") {
@@ -1033,43 +1111,56 @@ export async function setStatus(db: PrismaClient, input: SetStatusInput) {
       ? await claimDeciderWrite(db, input.userId, current.deciders)
       : undefined;
 
-  const decision = await db.decision.update({
-    where: { id: current.id, workspaceId: input.workspaceId },
-    data: {
-      status: input.status,
-      supersededById,
-      ...(input.status === "ACCEPTED" && !current.decidedAt ? { decidedAt: new Date() } : {}),
-      ...(deciders ? { deciders } : {}),
-    },
-    include: decisionDetailInclude,
-  });
+  // A decided decision that is re-opened needs approving again (ADR-0090):
+  // its approvals are cleared in the same transaction as the move.
+  const reopening =
+    (input.status === "OPEN" || input.status === "PROPOSED") &&
+    current.status !== "OPEN" &&
+    current.status !== "PROPOSED";
+  const clearsApprovals = reopening && (await hasApprovers(db, current.id));
 
-  await recordActivity(db, {
-    workspaceId: decision.workspaceId,
+  const write = (client: PrismaClient | Prisma.TransactionClient) =>
+    client.decision.update({
+      where: { id: current.id, workspaceId: input.workspaceId },
+      data: {
+        status: input.status,
+        supersededById,
+        ...(input.status === "ACCEPTED" && !current.decidedAt ? { decidedAt: new Date() } : {}),
+        ...(deciders ? { deciders } : {}),
+      },
+      include: decisionDetailInclude,
+    });
+  const decision = clearsApprovals
+    ? await db.$transaction(async (tx) => {
+        const updated = await write(tx);
+        await resetApprovals(tx, updated.id, "reopened");
+        return updated;
+      })
+    : input.status === "ACCEPTED"
+      ? // Checked again under the Decision's lock, in the transaction that
+        // accepts it: an approver named since the check above is not missed.
+        await db.$transaction(async (tx) => {
+          await assertApprovalsCompleteLocked(tx, current.id);
+          return write(tx);
+        })
+      : await write(db);
+
+  // Entering PROPOSED opens approvals: pending approvers are asked now.
+  if (input.status === "PROPOSED" && current.status !== "PROPOSED") {
+    await requestApprovals(db, decision, input.userId);
+  }
+  await recordDecisionStatusChange(db, {
+    decision: { ...decision, status: input.status },
+    from: current.status,
     userId: input.userId,
-    entityType: "decision",
-    entityId: decision.id,
-    action: statusActivityAction(input.status),
+    actorIsAgent: isAgentActing(input.principal),
     metadata: {
-      title: activityTitle(decision),
-      label: formatDecisionLabel(decision.number),
-      from: current.status,
-      to: decision.status,
       supersededById,
       supersededByLabel: decision.supersededBy
         ? formatDecisionLabel(decision.supersededBy.number)
         : null,
     },
   });
-  const event = decisionEventForStatus(input.status);
-  if (event) {
-    await emitDecisionPost(db, {
-      decisionId: decision.id,
-      event,
-      userId: input.userId,
-      actorIsAgent: isAgentActing(input.principal),
-    });
-  }
   return decision;
 }
 
@@ -1158,12 +1249,22 @@ async function applyDraftResolution(
   const resolves = target.status === "OPEN" || target.status === "PROPOSED";
   const status: DecisionStatus = opts.status ?? (resolves ? "ACCEPTED" : target.status);
   const statusChanged = status !== target.status;
+  // A resolution that would accept the target is gated like any other accept
+  // (ADR-0090). Checked before the draft is claimed, so a refusal leaves the
+  // draft in place for the reviewer.
+  if (statusChanged && status === "ACCEPTED") {
+    await assertApprovalsComplete(db, target.id);
+  }
   // Accepting the answer is deciding it; leaving it open or proposed is not.
   const deciders =
     status === "ACCEPTED"
       ? await claimDeciderWrite(db, userId, target.deciders)
       : undefined;
   const decision = await db.$transaction(async (tx) => {
+    // The gate again, under the target's lock (see the check above).
+    if (statusChanged && status === "ACCEPTED") {
+      await assertApprovalsCompleteLocked(tx, target.id);
+    }
     // Read before the delete: removing the draft cascades to its tag rows.
     const draftTags = await tx.decisionTag.findMany({
       where: { decisionId: draft.id },
@@ -1182,7 +1283,7 @@ async function applyDraftResolution(
         skipDuplicates: true,
       });
     }
-    return tx.decision.update({
+    const updated = await tx.decision.update({
       where: { id: target.id, workspaceId: draft.workspaceId },
       data: {
         // Leaving SUPERSEDED drops the successor, as `setStatus` does.
@@ -1198,6 +1299,14 @@ async function applyDraftResolution(
       },
       include: decisionDetailInclude,
     });
+    // Re-opening a decided decision clears every approval, whichever path
+    // re-opens it (ADR-0090): the same rule `setStatus` applies.
+    const reopening =
+      (status === "OPEN" || status === "PROPOSED") && target.status !== "OPEN" && target.status !== "PROPOSED";
+    if (reopening) {
+      await resetApprovals(tx, updated.id, "reopened");
+    }
+    return updated;
   });
   // Another confirm absorbed this draft first: return the target as it now
   // stands, idempotently, and record nothing.
@@ -1205,31 +1314,39 @@ async function applyDraftResolution(
     return db.decision.findUniqueOrThrow({ where: { id: target.id }, include: decisionDetailInclude });
   }
 
-  await recordActivity(db, {
-    workspaceId: draft.workspaceId,
-    userId,
-    entityType: "decision",
-    entityId: decision.id,
-    action: statusChanged ? statusActivityAction(status) : "updated",
-    metadata: {
-      title: activityTitle(decision),
-      label: formatDecisionLabel(decision.number),
+  const resolutionMetadata = {
+    resolvedFromDraft: formatDecisionLabel(draft.number),
+    transcriptionSessionId: draft.transcriptionSessionId,
+  };
+  // A reviewer who resolves an open question as proposed opens its approvals.
+  if (statusChanged && status === "PROPOSED") {
+    await requestApprovals(db, decision, userId);
+  }
+  if (statusChanged) {
+    // The resolved target is a confirmed decision whose status a person just changed:
+    // the same act, and the same message, `setStatus` would post.
+    await recordDecisionStatusChange(db, {
+      decision: { ...decision, status },
       from: target.status,
-      to: decision.status,
-      resolvedFromDraft: formatDecisionLabel(draft.number),
-      transcriptionSessionId: draft.transcriptionSessionId,
-    },
-  });
-  // The resolved target is a confirmed decision whose status a person just changed:
-  // the same act, and the same message, `setStatus` would post.
-  const resolutionEvent = statusChanged ? decisionEventForStatus(status) : null;
-  if (resolutionEvent) {
-    await emitDecisionPost(db, {
-      decisionId: decision.id,
-      event: resolutionEvent,
       userId,
       // Reached only through `confirmDraft`, which refuses every non-human principal.
       actorIsAgent: false,
+      metadata: resolutionMetadata,
+    });
+  } else {
+    await recordActivity(db, {
+      workspaceId: draft.workspaceId,
+      userId,
+      entityType: "decision",
+      entityId: decision.id,
+      action: "updated",
+      metadata: {
+        title: activityTitle(decision),
+        label: formatDecisionLabel(decision.number),
+        from: target.status,
+        to: decision.status,
+        ...resolutionMetadata,
+      },
     });
   }
   return decision;
@@ -1335,12 +1452,21 @@ async function confirmDraftAttempt(
   }
   const status = input.status ?? current.status;
   const statusChanged = status !== current.status;
+  // Confirming a draft as accepted is an accept path too (ADR-0090). Nobody
+  // can have approved a draft, so one with approvers is confirmed as proposed.
+  if (status === "ACCEPTED") {
+    await assertApprovalsComplete(db, current.id);
+  }
   const deciders =
     status === "ACCEPTED"
       ? await claimDeciderWrite(db, input.userId, current.deciders)
       : undefined;
   const now = new Date();
   const decision = await db.$transaction(async (tx) => {
+    // The gate again, under the Decision's lock (see the check above).
+    if (status === "ACCEPTED") {
+      await assertApprovalsCompleteLocked(tx, current.id);
+    }
     // DRAFT → CONFIRMED only if it is still a draft. A concurrent confirm
     // waits on the row lock, then matches nothing and settles below as an
     // already-confirmed row — never a second decider insert (P2002).
@@ -1387,24 +1513,6 @@ async function confirmDraftAttempt(
       source: decision.source,
     },
   });
-  // The status change gets the same lifecycle entry `setStatus` records.
-  if (statusChanged) {
-    await recordActivity(db, {
-      workspaceId: decision.workspaceId,
-      userId: input.userId,
-      entityType: "decision",
-      entityId: decision.id,
-      action: statusActivityAction(status),
-      metadata: {
-        title: activityTitle(decision),
-        label: formatDecisionLabel(decision.number),
-        from: current.status,
-        to: decision.status,
-        supersededById: null,
-        supersededByLabel: null,
-      },
-    });
-  }
   // Confirming is the person's act that lets a room hear about this decision at all;
   // a status change in the same call is a second act and a second message.
   await emitDecisionPost(db, {
@@ -1413,13 +1521,19 @@ async function confirmDraftAttempt(
     userId: input.userId,
     actorIsAgent: isAgentActing(input.principal),
   });
-  const statusEvent = statusChanged ? decisionEventForStatus(status) : null;
-  if (statusEvent) {
-    await emitDecisionPost(db, {
-      decisionId: decision.id,
-      event: statusEvent,
+  // A draft's approvers were named but never asked. Confirmed as proposed,
+  // its approvals are open: they are asked now.
+  if (status === "PROPOSED") {
+    await requestApprovals(db, decision, input.userId);
+  }
+  // The status change gets the same lifecycle entry and post `setStatus` records.
+  if (statusChanged) {
+    await recordDecisionStatusChange(db, {
+      decision: { ...decision, status },
+      from: current.status,
       userId: input.userId,
       actorIsAgent: isAgentActing(input.principal),
+      metadata: { supersededById: null, supersededByLabel: null },
     });
   }
   return decision;

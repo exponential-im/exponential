@@ -417,7 +417,13 @@ export function WaitingOnMeTab() {
             label={decision.statement}
             sub={withWorkspace(
               decision.workspace,
-              `${decision.label} · ${decision.isOwner ? 'you own it' : "you're a decider"}`,
+              `${decision.label} · ${
+                decision.awaitingMyApproval
+                  ? 'your approval is needed'
+                  : decision.isOwner
+                    ? 'you own it'
+                    : "you're a decider"
+              }`,
             )}
             meta={
               <>

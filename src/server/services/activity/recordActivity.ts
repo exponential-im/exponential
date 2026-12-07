@@ -24,6 +24,12 @@ export type ActivityAction =
   | "superseded"
   | "deprecated"
   | "confirmed"
+  // Required approvers on a decision (ADR-0090): naming one, removing one,
+  // and each approver's own answer.
+  | "approver_added"
+  | "approver_removed"
+  | "approved"
+  | "declined"
   /** A recorded meeting was linked to a ceremony occurrence (ADR-0059). */
   | "captured"
   /** An occurrence's agenda was generated and sent to its participants (ADR-0059). */

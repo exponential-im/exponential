@@ -4,13 +4,14 @@ import { headers } from "next/headers";
 import { db } from "~/server/db";
 import { retryPendingDeliveries } from "~/server/services/notifications/emit/processNotifications";
 import { generateDueDateReminders } from "~/server/services/notifications/emit/dueDateReminders";
+import { generateApprovalReminders } from "~/server/services/decisions/decisionApprovals";
 import { generateScheduledSummaries } from "~/server/services/notifications/emit/summaries";
 import { deliverPendingOutboundPosts } from "~/server/services/outboundPosts/deliver";
 
 /**
  * Cron endpoint (ADR-0045) for the unified notification pipeline. Generates
- * scheduled notifications as they come due (due-date reminders, daily/weekly
- * summaries), retries any NotificationDelivery that hasn't succeeded (failed,
+ * scheduled notifications as they come due (due-date reminders, reminders to
+ * a Decision's required approvers, daily/weekly summaries), retries any NotificationDelivery that hasn't succeeded (failed,
  * or orphaned-pending) under the attempt cap, and sweeps outbound room posts
  * (ADR-0075) the same way.
  *
@@ -36,6 +37,16 @@ export async function GET(_request: NextRequest) {
     // Scheduled generation: due-date reminders as offsets cross, and daily/weekly
     // summaries at their configured local times.
     const dueDate = await generateDueDateReminders(db);
+    // Required approvers who have not answered within the response window
+    // (ADR-0090). Isolated like the outbound sweep: a failure here must not
+    // stop the summaries or the delivery retries below.
+    let approvals: Awaited<ReturnType<typeof generateApprovalReminders>> | { error: string };
+    try {
+      approvals = await generateApprovalReminders(db);
+    } catch (error) {
+      console.error("[cron/process-notifications] approval reminders failed:", error);
+      approvals = { error: error instanceof Error ? error.message : "unknown error" };
+    }
     const summaries = await generateScheduledSummaries(db);
     // Retry backstop: re-attempt any delivery that hasn't succeeded.
     const retry = await retryPendingDeliveries(db);
@@ -50,7 +61,7 @@ export async function GET(_request: NextRequest) {
       outbound = { error: error instanceof Error ? error.message : "unknown error" };
     }
 
-    return NextResponse.json({ ok: true, dueDate, summaries, retry, outbound });
+    return NextResponse.json({ ok: true, dueDate, approvals, summaries, retry, outbound });
   } catch (error) {
     console.error("[cron/process-notifications] failed:", error);
     return NextResponse.json(

@@ -9,6 +9,7 @@ import {
   Chip,
   Group,
   Modal,
+  MultiSelect,
   SegmentedControl,
   Stack,
   Text,
@@ -88,6 +89,8 @@ export function LogDecisionModal({
   // created from the picker is a real action from that moment, so closing
   // the modal leaves it behind unlinked rather than deleting it.
   const [actionIds, setActionIds] = useState<string[]>([]);
+  // Required approvers (ADR-0090), as `user:<id>` / `position:<id>` keys.
+  const [approverKeys, setApproverKeys] = useState<string[]>([]);
 
   // Reset to the meeting's defaults each time the modal opens: the date the
   // meeting happened and everyone who was in the room.
@@ -100,7 +103,29 @@ export function LogDecisionModal({
     setDecidedAt(meeting?.meetingDate ?? new Date());
     setDeciderIds(meeting?.participants.map((p) => p.id) ?? []);
     setActionIds([]);
+    setApproverKeys([]);
   }, [opened, meeting]);
+
+  // Who can be named: the workspace's people, and its Positions.
+  const { data: members } = api.workspace.listMembers.useQuery({ workspaceId }, { enabled: opened });
+  const { data: positionData } = api.position.list.useQuery({ workspaceId }, { enabled: opened });
+  const approverOptions = [
+    {
+      group: "People",
+      items: (members ?? [])
+        // An agent account cannot approve, so it is never offered.
+        .filter((member) => !member.isAgent)
+        .map((member) => ({ value: `user:${member.id}`, label: member.name ?? member.email ?? "Unknown" })),
+    },
+    {
+      group: "Positions",
+      items: (positionData?.positions ?? []).map((position) => ({
+        value: `position:${position.id}`,
+        label: position.title,
+      })),
+    },
+  ].filter((group) => group.items.length > 0);
+  const hasApprovers = approverKeys.length > 0;
 
   const { data: stagedActions, refetch: refetchActions } = api.action.getByIds.useQuery(
     { ids: actionIds },
@@ -168,6 +193,12 @@ export function LogDecisionModal({
       deciders,
       evidence: meeting ? evidence : undefined,
       actionIds: actionIds.length > 0 ? actionIds : undefined,
+      approvers: hasApprovers
+        ? approverKeys.map((key) => {
+            const id = key.slice(key.indexOf(":") + 1);
+            return key.startsWith("position:") ? { positionId: id } : { userId: id };
+          })
+        : undefined,
     });
   }
 
@@ -205,7 +236,8 @@ export function LogDecisionModal({
               value={status}
               onChange={(v) => setStatus(v as CreatableStatus)}
               data={[
-                { value: "ACCEPTED", label: "Accepted" },
+                // Approvers accept it by approving, so it cannot start accepted.
+                { value: "ACCEPTED", label: "Accepted", disabled: hasApprovers },
                 { value: "PROPOSED", label: "Proposed" },
                 { value: "OPEN", label: "Open question" },
               ]}
@@ -221,6 +253,29 @@ export function LogDecisionModal({
             w={160}
           />
         </Group>
+
+        {approverOptions.length > 0 ? (
+          <MultiSelect
+            label="Required approvers"
+            description={
+              hasApprovers
+                ? "It starts as proposed and is accepted when they have all approved."
+                : "Optional. People or Positions who must approve before this can be accepted."
+            }
+            placeholder={hasApprovers ? undefined : "Nobody"}
+            data={approverOptions}
+            value={approverKeys}
+            onChange={(keys) => {
+              setApproverKeys(keys);
+              // A decision with approvers cannot start accepted.
+              if (keys.length > 0 && status === "ACCEPTED") setStatus("PROPOSED");
+            }}
+            searchable
+            clearable
+            size="xs"
+            nothingFoundMessage="No match"
+          />
+        ) : null}
 
         {meeting && meeting.participants.length > 0 ? (
           <div>

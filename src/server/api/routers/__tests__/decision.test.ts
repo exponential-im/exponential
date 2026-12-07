@@ -152,6 +152,8 @@ describe("decision router", () => {
   beforeEach(() => {
     db = getDbMock();
     mockReset(db);
+    // Accepting runs its gate and write in one transaction (ADR-0090).
+    db.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) => fn(db)) as never);
     db.workspaceActivityEvent.create.mockResolvedValue({} as never);
     // A draft carries no Pillars or labels unless a test says so.
     db.decisionTag.findMany.mockResolvedValue([] as never);
@@ -1865,6 +1867,8 @@ describe("decision router — accept, confirm-with-status, label lookup", () => 
   beforeEach(() => {
     db = getDbMock();
     mockReset(db);
+    // Accepting runs its gate and write in one transaction (ADR-0090).
+    db.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) => fn(db)) as never);
     db.workspaceActivityEvent.create.mockResolvedValue({} as never);
     withTransaction(db);
     // The caller is a person: humanOnlyProcedure and the service's own
@@ -2243,6 +2247,8 @@ describe("outbound posts kick (ADR-0075)", () => {
   beforeEach(() => {
     db = getDbMock();
     mockReset(db);
+    // Accepting runs its gate and write in one transaction (ADR-0090).
+    db.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) => fn(db)) as never);
     db.workspaceActivityEvent.create.mockResolvedValue({} as never);
     db.user.findUnique.mockResolvedValue({ id: USER_ID, isAgent: false } as never);
     kickOutboundPostsForSubjectMock.mockClear();

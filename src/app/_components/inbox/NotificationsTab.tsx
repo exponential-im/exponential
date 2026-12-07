@@ -17,6 +17,7 @@ import {
   IconCalendarEvent,
   IconCheck,
   IconClockExclamation,
+  IconChecklist,
   IconCreditCard,
   IconFileText,
   IconListDetails,
@@ -56,6 +57,7 @@ const CATEGORY_DISPLAY: Record<NotificationCategory, { label: string; icon: Icon
   [NOTIFICATION_CATEGORIES.AGENT_RUN]: { label: 'Assistant runs', icon: IconRobot },
   [NOTIFICATION_CATEGORIES.POSITION_ASSIGNED]: { label: 'Positions', icon: IconBriefcase },
   [NOTIFICATION_CATEGORIES.BILLING]: { label: 'Billing', icon: IconCreditCard },
+  [NOTIFICATION_CATEGORIES.DECISION_APPROVAL]: { label: 'Decision approvals', icon: IconChecklist },
 };
 
 const CATEGORY_OPTIONS = [

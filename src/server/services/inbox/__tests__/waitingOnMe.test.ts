@@ -8,6 +8,7 @@ import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
 
 import { buildActionAccessWhere, buildDecisionAccessWhereAcrossWorkspaces } from "~/server/services/access";
+import { awaitingMyApprovalWhere } from "~/server/services/decisions/decisionApprovals";
 import {
   OVERDUE_WINDOW,
   WAITING_ROW_CAP,
@@ -24,13 +25,44 @@ const USER = "u1";
 const TODAY = new Date(2026, 8, 30);
 
 describe("waiting-on-me WHERE builders", () => {
-  it("decisions: readable, undecided, and mine as owner or decider", () => {
+  it("decisions: readable, and mine as owner, as decider, or as a required approver who has not answered", () => {
     expect(decisionsAwaitingMeWhere(USER)).toEqual({
       AND: [
         buildDecisionAccessWhereAcrossWorkspaces(USER),
-        { status: { in: ["OPEN", "PROPOSED"] } },
-        { OR: [{ ownerId: USER }, { deciders: { some: { userId: USER } } }] },
+        {
+          OR: [
+            {
+              status: { in: ["OPEN", "PROPOSED"] },
+              OR: [
+                { ownerId: USER },
+                {
+                  deciders: { some: { userId: USER } },
+                  // Approving seats me as a decider; that alone is not "waiting on me".
+                  NOT: { approvers: { some: { state: "APPROVED", respondedById: USER } } },
+                },
+              ],
+            },
+            // The Decision Log's "Waiting on me" filter is this same WHERE.
+            awaitingMyApprovalWhere(USER),
+          ],
+        },
       ],
+    });
+  });
+
+  it("a pending approval is mine by name, or as a person holding the named Position, on a confirmed proposed decision", () => {
+    expect(awaitingMyApprovalWhere(USER)).toEqual({
+      reviewState: "CONFIRMED",
+      status: "PROPOSED",
+      approvers: {
+        some: {
+          state: "PENDING",
+          OR: [
+            { userId: USER },
+            { position: { holders: { some: { workspaceUser: { userId: USER, user: { isAgent: false } } } } } },
+          ],
+        },
+      },
     });
   });
 
@@ -193,6 +225,59 @@ describe("listWaitingOnMe", () => {
       ["D-0012", false],
     ]);
     expect(decisions[0]).not.toHaveProperty("ownerId");
+  });
+
+  it("lists and counts a decision waiting on my approval, and says that is why it is here", async () => {
+    const ws = { slug: "acme", name: "Acme" };
+    db.decision.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+    db.decision.findMany
+      .mockResolvedValueOnce([
+        {
+          id: "d9",
+          number: 9,
+          statement: "The classifier may raise an Alert",
+          status: "PROPOSED",
+          ownerId: "u2",
+          createdAt: TODAY,
+          workspace: ws,
+          approvers: [{ id: "appr-1" }],
+        },
+      ] as never)
+      .mockResolvedValueOnce([] as never);
+
+    const { decisions, counts } = await listWaitingOnMe(db, USER, TODAY);
+
+    expect(decisions).toEqual([
+      expect.objectContaining({ id: "d9", label: "D-0009", isOwner: false, awaitingMyApproval: true }),
+    ]);
+    expect(decisions[0]).not.toHaveProperty("approvers");
+    // The badge counts with the same WHERE the list reads with.
+    expect(counts.decisions).toBe(1);
+    expect(db.decision.count).toHaveBeenCalledWith({ where: decisionsAwaitingMeWhere(USER) });
+    const listArgs = db.decision.findMany.mock.calls[0]![0] as { where: unknown; select: { approvers: unknown } };
+    expect(listArgs.where).toEqual(decisionsAwaitingMeWhere(USER));
+    // Only the rows that are mine to answer are read for the flag.
+    expect(listArgs.select.approvers).toEqual({
+      where: {
+        state: "PENDING",
+        OR: [
+          { userId: USER },
+          { position: { holders: { some: { workspaceUser: { userId: USER, user: { isAgent: false } } } } } },
+        ],
+      },
+      select: { id: true },
+    });
+  });
+
+  it("a decision that is mine only as owner or decider is not flagged as awaiting my approval", async () => {
+    db.decision.findMany
+      .mockResolvedValueOnce([
+        { id: "d1", number: 7, statement: "Pick a DB", status: "PROPOSED", ownerId: USER, createdAt: TODAY, workspace: { slug: "acme", name: "Acme" }, approvers: [] },
+      ] as never)
+      .mockResolvedValueOnce([] as never);
+
+    const { decisions } = await listWaitingOnMe(db, USER, TODAY);
+    expect(decisions[0]).toMatchObject({ isOwner: true, awaitingMyApproval: false });
   });
 
   it("lists agent drafts with their label and who logged them", async () => {
