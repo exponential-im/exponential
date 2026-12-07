@@ -678,24 +678,22 @@ export interface ApproverRemovalActor {
 }
 
 /**
- * OD-1: who may remove a required approver. PROVISIONAL: James has not
- * confirmed this default (Decision sign-off PRD, 2026-12-01).
+ * OD-1: who may remove a required approver. Decided by James on 2026-12-07:
+ * a workspace admin (or the workspace owner), and nobody else.
  *
- * Today: any person with edit access to the Decision. There is no separate
- * override, so this is the only way past an approver who is away or has
- * left, and the gate is as strong as edit access. Every removal is written
- * to the activity feed and the removed approver is told.
- *
- * To tighten it to "the owner or a workspace admin", change the return to:
- *
- *   return actor.isOwner || actor.workspaceRole === "owner" || actor.workspaceRole === "admin";
+ * Edit access alone is not enough, and neither is being the Decision's
+ * owner: otherwise whoever must get the approval could remove the approver
+ * and accept the Decision themselves. An admin is the way past an approver
+ * who is away or has left. Every removal is written to the activity feed and
+ * the removed approver is told.
  *
  * This is the whole rule for people. Agents are refused before it is asked
  * (`setApprovers`): an agent may never remove an approver from a confirmed
  * Decision, whatever this returns.
  */
 export function canRemoveApprover(actor: ApproverRemovalActor): boolean {
-  return actor.canEdit;
+  if (!actor.canEdit) return false;
+  return actor.workspaceRole === "owner" || actor.workspaceRole === "admin";
 }
 
 /** What `setApprovers` reads before it decides anything. */

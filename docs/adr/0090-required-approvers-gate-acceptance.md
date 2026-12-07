@@ -4,9 +4,9 @@
 
 Accepted on 2026-12-01. Extends [ADR-0060](0060-decisions-beside-adrs-one-log.md) and
 [ADR-0070](0070-agents-propose-decisions-people-confirm.md); applies record integrity
-([ADR-0071](0071-agent-principles-fixed-invariants.md)) to approvals. Built on four provisional
-defaults (OD-1 to OD-4 in the Decision sign-off PRD) that James has not yet confirmed; they are
-marked below.
+([ADR-0071](0071-agent-principles-fixed-invariants.md)) to approvals. Built on four defaults
+(OD-1 to OD-4 in the Decision sign-off PRD). James decided OD-1 on 2026-12-07; OD-2 to OD-4 are
+still provisional and are marked below.
 
 ## Context
 
@@ -38,9 +38,10 @@ Decision being accepted without her.
   as not approved.
 - A change to the **statement** clears every approval, and so does re-opening a decided Decision.
   A body edit does not *(OD-2, provisional)*.
-- There is **no override**. A person with edit access may remove a required approver; the removal
-  is written to the activity feed and the approver is told *(OD-1, provisional; the rule is one
-  function, `canRemoveApprover`)*. Removing the last un-approved approver does not accept the
+- There is **no override**. Only a workspace admin (or the workspace owner) may remove a required
+  approver; edit access is not enough, and neither is owning the Decision. The removal is written
+  to the activity feed and the approver is told *(OD-1, decided by James on 2026-12-07; the rule
+  is one function, `canRemoveApprover`)*. Removing the last un-approved approver does not accept the
   Decision.
 - Approvers are asked all at once *(OD-4, provisional)* and reminded once after two working days
   *(OD-3, provisional: a constant, not a workspace setting)*.

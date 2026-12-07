@@ -36,6 +36,7 @@ import {
   updateDecision,
 } from "~/server/services/decisions/decisionService";
 import {
+  canRemoveApprover,
   loadApprovalView,
   respondToApproval,
   setApprovers,
@@ -461,6 +462,14 @@ export const decisionRouter = createTRPCRouter({
         ...approval,
         // Approvers are named and removed only while the decision is undecided.
         canEditApprovers: canEdit && (decision.status === "OPEN" || decision.status === "PROPOSED"),
+        // Removing one is a workspace admin's act (OD-1, `canRemoveApprover`).
+        canRemoveApprovers:
+          (decision.status === "OPEN" || decision.status === "PROPOSED") &&
+          canRemoveApprover({
+            canEdit,
+            isOwner: decision.ownerId === ctx.session.user.id,
+            workspaceRole: access.workspaceRole,
+          }),
         label: formatDecisionLabel(decision.number),
         supersededBy: decision.supersededBy
           ? { ...decision.supersededBy, label: formatDecisionLabel(decision.supersededBy.number) }

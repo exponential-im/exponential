@@ -337,7 +337,7 @@ describe("decision approvals (ADR-0090)", () => {
     });
 
     it("removes an approver by row id", async () => {
-      withWorkspaceRole(db, "member");
+      withWorkspaceRole(db, "admin");
       withDecision(db, [approver({ userId: OTHER_ID, label: "Pat Reviewer" })]);
 
       const result = await caller(db).decision.setApprovers({
@@ -751,7 +751,7 @@ describe("decision approvals (ADR-0090)", () => {
     });
 
     it("a blocked row is cleared by removing it; the decision can then be accepted by hand", async () => {
-      withWorkspaceRole(db, "member");
+      withWorkspaceRole(db, "admin");
       withDecision(db, [positionApprover([])]);
 
       const result = await caller(db).decision.setApprovers({
@@ -1005,7 +1005,7 @@ describe("decision approvals (ADR-0090)", () => {
     });
 
     it("an edit that lost the race to the last approval is refused: the decision is decided", async () => {
-      withWorkspaceRole(db, "member");
+      withWorkspaceRole(db, "admin");
       const row = withDecision(db, [PAT_ROW]);
       db.$queryRaw.mockImplementation((() => {
         row.status = "ACCEPTED";
@@ -1018,8 +1018,18 @@ describe("decision approvals (ADR-0090)", () => {
       expect(db.decisionApprover.deleteMany).not.toHaveBeenCalled();
     });
 
-    it("OD-1: a person with edit access removes an approver, and it is logged", async () => {
+    it("OD-1: a member with edit access cannot remove an approver", async () => {
       withWorkspaceRole(db, "member");
+      withDecision(db, [PAT_ROW]);
+
+      await expect(
+        caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, remove: ["appr-1"] }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(db.decisionApprover.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("OD-1: a workspace admin removes an approver, and it is logged", async () => {
+      withWorkspaceRole(db, "admin");
       withDecision(db, [PAT_ROW]);
 
       const result = await caller(db).decision.setApprovers({
@@ -1038,7 +1048,7 @@ describe("decision approvals (ADR-0090)", () => {
     });
 
     it("removing the last approver who had not approved does not accept the decision", async () => {
-      withWorkspaceRole(db, "member");
+      withWorkspaceRole(db, "admin");
       withDecision(db, [approver({ state: "APPROVED" }), approver({ id: "appr-2", userId: OTHER_ID, label: "Pat Reviewer" })]);
 
       await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, remove: ["appr-2"] });
@@ -1064,7 +1074,7 @@ describe("decision approvals (ADR-0090)", () => {
     });
 
     it("nothing is logged for a draft: the feed has no per-decision access check", async () => {
-      withWorkspaceRole(db, "member");
+      withWorkspaceRole(db, "admin");
       withDecision(db, [PAT_ROW], { reviewState: "DRAFT", source: "AGENT" });
       db.user.findMany.mockResolvedValue([{ ...PAT, id: "user-3", name: "Cy" }] as never);
       withMembers(db, [USER_ID, OTHER_ID, "user-3"]);
@@ -1729,7 +1739,7 @@ describe("decision approvals (ADR-0090)", () => {
     });
 
     it("a removed approver is told who removed them", async () => {
-      withWorkspaceRole(db, "member");
+      withWorkspaceRole(db, "admin");
       withDecision(db, [PAT_ROW]);
 
       await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, remove: ["appr-1"] });
@@ -1746,7 +1756,7 @@ describe("decision approvals (ADR-0090)", () => {
     });
 
     it("removing an approver from a draft tells nobody", async () => {
-      withWorkspaceRole(db, "member");
+      withWorkspaceRole(db, "admin");
       withDecision(db, [PAT_ROW], { reviewState: "DRAFT", source: "AGENT" });
 
       await caller(db).decision.setApprovers({ workspaceId: WORKSPACE_ID, decisionId: DECISION_ID, remove: ["appr-1"] });
@@ -1898,6 +1908,8 @@ describe("decision approvals (ADR-0090)", () => {
       expect(result.canRespond).toBe(true);
       expect(result.approvalsLive).toBe(true);
       expect(result.canEditApprovers).toBe(true);
+      // A member names approvers but does not remove them (OD-1).
+      expect(result.canRemoveApprovers).toBe(false);
     });
 
     it("a decision with no approvers reads as before, with empty approval fields", async () => {
@@ -1924,12 +1936,17 @@ describe("decision approvals (ADR-0090)", () => {
   });
 });
 
-describe("canRemoveApprover (OD-1, provisional)", () => {
-  // The rule is one function so it can be tightened in one line. These cases
-  // pin today's default: edit access is what counts, and nothing else does.
-  it("lets any person with edit access remove a required approver", () => {
-    expect(canRemoveApprover({ canEdit: true, isOwner: false, workspaceRole: "member" })).toBe(true);
-    expect(canRemoveApprover({ canEdit: true, isOwner: true, workspaceRole: "admin" })).toBe(true);
+describe("canRemoveApprover (OD-1)", () => {
+  // Decided 2026-12-07: a workspace admin or owner removes a required
+  // approver, and nobody else does.
+  it("lets a workspace admin or owner remove a required approver", () => {
+    expect(canRemoveApprover({ canEdit: true, isOwner: false, workspaceRole: "admin" })).toBe(true);
+    expect(canRemoveApprover({ canEdit: true, isOwner: false, workspaceRole: "owner" })).toBe(true);
+  });
+
+  it("refuses a member with edit access, even the Decision's owner", () => {
+    expect(canRemoveApprover({ canEdit: true, isOwner: false, workspaceRole: "member" })).toBe(false);
+    expect(canRemoveApprover({ canEdit: true, isOwner: true, workspaceRole: "member" })).toBe(false);
   });
 
   it("refuses someone without edit access, whatever else they are", () => {

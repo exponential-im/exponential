@@ -12,8 +12,9 @@ import { api, type RouterOutputs } from "~/trpc/react";
 /**
  * Required approvers on a Decision (ADR-0090): who must approve before it
  * can be accepted, where each of them stands, and the viewer's own Approve
- * button when they are one of them. People with edit access name and remove
- * approvers here while the decision is still undecided. Rendered inside
+ * button when they are one of them. People with edit access name approvers
+ * here while the decision is still undecided; only a workspace admin removes
+ * one. Rendered inside
  * `DecisionDetail`, so the full page, the Decision Log peek and the Inbox
  * peek all carry it.
  */
@@ -48,7 +49,7 @@ export function DecisionApprovalsPanel({
   workspaceId: string;
   decision: Pick<
     DecisionDetailData,
-    "id" | "status" | "approvers" | "waitingOn" | "blocked" | "canRespond" | "approvalsLive" | "canEditApprovers"
+    "id" | "status" | "approvers" | "waitingOn" | "blocked" | "canRespond" | "approvalsLive" | "canEditApprovers" | "canRemoveApprovers"
   >;
 }) {
   const utils = api.useUtils();
@@ -56,7 +57,7 @@ export function DecisionApprovalsPanel({
   // The decline form: closed, or open with the reason being written.
   const [declining, setDeclining] = useState(false);
   const [declineComment, setDeclineComment] = useState("");
-  const { approvers, canEditApprovers } = decision;
+  const { approvers, canEditApprovers, canRemoveApprovers } = decision;
 
   const refresh = async () => {
     await Promise.all([
@@ -192,7 +193,7 @@ export function DecisionApprovalsPanel({
                       ? `${approver.respondedByName && approver.respondedByName !== approver.label ? `${approver.respondedByName} · ` : ""}${formatDate(approver.respondedAt)}`
                       : ""}
                 </Text>
-                {canEditApprovers ? (
+                {canRemoveApprovers ? (
                   <ActionIcon
                     variant="subtle"
                     color="gray"
