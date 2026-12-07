@@ -13,10 +13,12 @@ import {
   generateApprovalReminders,
 } from "~/server/services/decisions/decisionApprovals";
 import { emitNotification } from "~/server/services/notifications/emit/emitNotification";
+import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServer";
 
 vi.mock("~/server/services/notifications/emit/emitNotification", () => ({
   emitNotification: vi.fn().mockResolvedValue([]),
 }));
+vi.mock("~/server/utils/reportHandledErrorServer", () => ({ reportHandledErrorServer: vi.fn() }));
 
 const db = mockDeep<PrismaClient>();
 
@@ -207,10 +209,76 @@ describe("generateApprovalReminders", () => {
     db.decisionApprover.findMany.mockResolvedValue([
       row({ decision: { id: "dec-1", workspaceId: "ws-1", ownerId: null, createdById: "creator", ...decision } }),
     ] as never);
+    // The adder is a person.
+    db.user.findFirst.mockResolvedValue({ id: "adder" } as never);
 
     await generateApprovalReminders(db, NOW);
 
     expect(emitted().find((subject) => subject.kind === "overdue")?.recipientUserIds).toEqual([recipient]);
+  });
+
+  describe("no owner, and an agent both logged it and named the approver", () => {
+    const agentLogged = () =>
+      row({
+        decision: { id: "dec-1", workspaceId: "ws-1", ownerId: null, createdById: "agent", createdBy: { isAgent: true } },
+      });
+    const overdueRecipients = () => emitted().find((subject) => subject.kind === "overdue")?.recipientUserIds;
+
+    /** Membership checks ask by `userId`; the admin fallback asks by `role`. */
+    function withMembersAndAdmins(memberIds: string[], adminIds: string[]) {
+      db.workspaceUser.findMany.mockImplementation(((args: { where: { role?: unknown } }) =>
+        Promise.resolve((args.where.role ? adminIds : memberIds).map((userId) => ({ userId })))) as never);
+    }
+
+    beforeEach(() => {
+      db.decisionApprover.findMany.mockResolvedValue([agentLogged()] as never);
+      // The adder is not a person.
+      db.user.findFirst.mockResolvedValue(null);
+    });
+
+    it("the overdue notice goes to the people among the deciders", async () => {
+      db.decisionDecider.findMany.mockResolvedValue([{ userId: "dana" }, { userId: "eli" }, { userId: "dana" }] as never);
+
+      await generateApprovalReminders(db, NOW);
+
+      expect(db.decisionDecider.findMany).toHaveBeenCalledWith({
+        where: { decisionId: "dec-1", userId: { not: null }, user: { isAgent: false } },
+        select: { userId: true },
+      });
+      expect(overdueRecipients()).toEqual(["dana", "eli"]);
+      expect(reportHandledErrorServer).not.toHaveBeenCalled();
+    });
+
+    it("with no person among the deciders, it goes to the workspace's owners and admins", async () => {
+      db.decisionDecider.findMany.mockResolvedValue([] as never);
+      withMembersAndAdmins(["pat"], ["admin-1", "owner-1"]);
+
+      await generateApprovalReminders(db, NOW);
+
+      expect(db.workspaceUser.findMany).toHaveBeenCalledWith({
+        where: { workspaceId: "ws-1", role: { in: ["owner", "admin"] }, user: { isAgent: false } },
+        select: { userId: true },
+      });
+      expect(overdueRecipients()).toEqual(["admin-1", "owner-1"]);
+    });
+
+    it("with nobody at all, nothing is sent to the owner side, it is reported, and the row is still stamped", async () => {
+      db.decisionDecider.findMany.mockResolvedValue([] as never);
+      withMembersAndAdmins(["pat"], []);
+
+      const result = await generateApprovalReminders(db, NOW);
+
+      expect(result).toEqual({ reminded: 1 });
+      expect(emitted().map((subject) => subject.kind)).toEqual(["reminder"]);
+      expect(reportHandledErrorServer).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          area: "decisions.approvalOwnerRecipients",
+          context: { decisionId: "dec-1", workspaceId: "ws-1", approverId: "appr-1" },
+        }),
+      );
+      expect(db.decisionApprover.updateMany).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("does nothing, and loads no member, when no row is due", async () => {
