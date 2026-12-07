@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDecisionLabel, parseDecisionLabel } from "../decision-label";
+import { decisionPath, formatDecisionLabel, parseDecisionLabel } from "../decision-label";
 
 describe("parseDecisionLabel", () => {
   it("reads a D-number in any case and any padding", () => {
@@ -17,5 +17,17 @@ describe("parseDecisionLabel", () => {
     expect(parseDecisionLabel("D-12a")).toBeNull();
     expect(parseDecisionLabel("API-0003")).toBeNull();
     expect(parseDecisionLabel("D-99999999999")).toBeNull();
+  });
+});
+
+describe("decisionPath", () => {
+  it("addresses the Decision page by label, from a number or a label", () => {
+    expect(decisionPath("clear", 344)).toBe("/w/clear/decisions/d/D-0344");
+    expect(decisionPath("clear", "D-0344")).toBe("/w/clear/decisions/d/D-0344");
+  });
+
+  it("writes a path the route reads back as the same number", () => {
+    const label = decisionPath("clear", 12345).split("/").pop()!;
+    expect(parseDecisionLabel(label)).toBe(12345);
   });
 });

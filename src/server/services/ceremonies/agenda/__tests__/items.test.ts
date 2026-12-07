@@ -300,7 +300,7 @@ describe("addAgendaItem kind decision", () => {
       .mockResolvedValueOnce(occ as never)
       .mockResolvedValueOnce({ agenda: JSON.parse(JSON.stringify(agenda)) } as never);
     db.ceremonyOccurrence.update.mockResolvedValue({} as never);
-    db.decision.findFirst.mockResolvedValue({ id: "d-150", statement: "Ship CSV export?" } as never);
+    db.decision.findFirst.mockResolvedValue({ id: "d-150", number: 150, statement: "Ship CSV export?" } as never);
     db.decision.count.mockResolvedValue(1);
 
     const res = await addAgendaItem(db, "occ-1", { kind: "decision", sectionKey: "blk", title: "", userId: "u-1", decisionNumber: 150 }, now);
@@ -311,7 +311,7 @@ describe("addAgendaItem kind decision", () => {
       refType: "decision",
       refId: "d-150",
       title: "Ship CSV export?",
-      href: "/w/clear/decisions/d/d-150",
+      href: "/w/clear/decisions/d/D-0150",
       addedByUserId: "u-1",
     });
     expect(db.decision.create).not.toHaveBeenCalled();

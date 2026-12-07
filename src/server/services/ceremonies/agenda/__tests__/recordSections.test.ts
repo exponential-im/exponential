@@ -100,7 +100,7 @@ describe("decisions_made", () => {
         refId: "d-160",
         title: "Drop the CSV export",
         detail: "D-0160 · accepted · owner Zineb",
-        href: "/w/clear/decisions/d/d-160",
+        href: "/w/clear/decisions/d/D-0160",
       }),
     ]);
   });

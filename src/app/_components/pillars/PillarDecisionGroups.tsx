@@ -1,5 +1,6 @@
 "use client";
 
+import { decisionPath } from "~/lib/decision-label";
 import Link from "next/link";
 import { useState } from "react";
 import { Text, UnstyledButton } from "@mantine/core";
@@ -115,7 +116,7 @@ function DecisionRow({ decision, workspaceSlug }: { decision: PillarDecision; wo
       </Text>
       <div className="min-w-0 flex-1">
         <Link
-          href={`/w/${workspaceSlug}/decisions/d/${decision.id}`}
+          href={decisionPath(workspaceSlug, decision.label)}
           className={`block truncate text-sm hover:underline ${
             replaced ? "text-text-muted line-through" : "text-text-primary"
           }`}

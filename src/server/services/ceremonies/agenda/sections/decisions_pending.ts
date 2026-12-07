@@ -11,6 +11,7 @@
  * its occurrence page is readable by every workspace member, so the
  * project's own pending Decisions are left out.
  */
+import { formatDecisionLabel } from "~/lib/decision-label";
 import type { AgendaItem, SectionModule } from "../types";
 import { readAgendaSnapshot } from "../types";
 import { buildWorkspaceAudienceDecisionWhere } from "~/server/services/access/resolvers/decisionResolver";
@@ -56,7 +57,7 @@ export const decisionsPendingSection: SectionModule = {
       }
     }
     return decisions.map<AgendaItem>((d, index) => {
-      const label = `D-${String(d.number).padStart(4, "0")}`;
+      const label = formatDecisionLabel(d.number);
       const times = carried.get(d.id) ?? 0;
       const parts = [label, d.status === "OPEN" ? "open question" : "proposed", d.owner?.name ? `owner ${d.owner.name}` : null, times > 0 ? `carried ${times} time${times === 1 ? "" : "s"}` : null];
       return {
@@ -72,7 +73,7 @@ export const decisionsPendingSection: SectionModule = {
         keyResultTitle: d.keyResult?.title ?? null,
         order: index,
         detail: parts.filter(Boolean).join(" · "),
-        href: `${ctx.workspacePath}/decisions/d/${d.id}`,
+        href: `${ctx.workspacePath}/decisions/d/${label}`,
       };
     });
   },

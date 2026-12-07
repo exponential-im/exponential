@@ -1,5 +1,6 @@
 "use client";
 
+import { decisionPath } from "~/lib/decision-label";
 import {
   Alert,
   Anchor,
@@ -140,7 +141,7 @@ export function DecisionDetail({
   const evidence = parseEvidence(decision.evidence);
   const meeting = decision.transcriptionSession;
   const decided = formatDate(decision.decidedAt);
-  const decisionHref = (id: string) => `/w/${workspaceSlug}/decisions/d/${id}`;
+  const decisionHref = (label: string) => decisionPath(workspaceSlug, label);
   const statusBadge = decisionStatusBadge(decision.status);
 
   return (
@@ -317,7 +318,7 @@ export function DecisionDetail({
         {decision.supersededBy ? (
           <Text size="sm" className="text-text-secondary">
             Superseded by{" "}
-            <Anchor component={Link} href={decisionHref(decision.supersededBy.id)} size="sm">
+            <Anchor component={Link} href={decisionHref(decision.supersededBy.label)} size="sm">
               {decision.supersededBy.label}
             </Anchor>{" "}
             — {decisionRowText(decision.supersededBy)}
@@ -326,7 +327,7 @@ export function DecisionDetail({
         {decision.supersedes.map((d) => (
           <Text key={d.id} size="sm" className="text-text-secondary">
             Supersedes{" "}
-            <Anchor component={Link} href={decisionHref(d.id)} size="sm">
+            <Anchor component={Link} href={decisionHref(d.label)} size="sm">
               {d.label}
             </Anchor>{" "}
             — {decisionRowText(d)}
