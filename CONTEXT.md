@@ -355,6 +355,10 @@ _Avoid_: Session (reserved — see **Meeting**), thread (that is the whole conve
 The morning routine that reads yesterday's Claude Desktop conversations, cuts them into **Worklog segments**, resolves each conversation to a **Ticket** (by branch or PR), else a **Product** (by repository), else the workspace alone, and writes one Action per conversation and one **Proposed time** entry per segment. Idempotent: the conversation is the Action's source, so a re-run updates rather than duplicates. Its output is read on the `/time` day view and as a Yesterday line in the **Daily summary**; it writes no page of its own (decision 2026-09-12: one source of truth).
 _Avoid_: Timesheet, standup report, activity import.
 
+**Team time**:
+A workspace's time, for its owners and admins only (`/w/<slug>/time`, decision 2026-12-02): the team's total over a range and each person who logged time there, each person's figure being exactly what their own `/time` shows with that workspace picked — their **share** in **Attention hours**, proposed time included. A person's row opens their `/time` for that workspace, read-only: confirming, editing and placing time stay the person's own acts. Nothing about the person's time in other workspaces is shown.
+_Avoid_: Timesheets, workspace time (the person's own `/time` filtered to a workspace is that), utilisation.
+
 ### Product
 
 **Product**:
