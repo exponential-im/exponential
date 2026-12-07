@@ -157,8 +157,9 @@ test.describe("Pillars and labels on Decisions", () => {
     await expect(decisions).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
     await expect(decisions.getByRole("link", { name: names.tagged })).toHaveAttribute(
       "href",
-      // Links carry the label, not the row id.
-      `/w/${fixture.workspaceSlug}/decisions/d/D-${seeded!.taggedNumber}`,
+      // Links carry the label, not the row id. Padded as `formatDecisionLabel`
+      // pads, though this spec's numbers are seeded past a million.
+      `/w/${fixture.workspaceSlug}/decisions/d/D-${String(seeded!.taggedNumber).padStart(4, "0")}`,
     );
     await expect(decisions.getByText(names.untagged)).toHaveCount(0);
     await attachScreenshot(page, "pillar-page-decisions");
