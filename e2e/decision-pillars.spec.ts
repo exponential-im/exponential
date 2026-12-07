@@ -32,7 +32,7 @@ test.describe("Pillars and labels on Decisions", () => {
   test.describe.configure({ mode: "serial" });
 
   let db: PrismaClient;
-  let seeded: { tagIds: string[]; pillarSlug: string; taggedId: string; untaggedId: string } | undefined;
+  let seeded: { tagIds: string[]; pillarSlug: string; taggedId: string; taggedNumber: number; untaggedId: string } | undefined;
 
   test.beforeAll(async () => {
     loadDevEnvOrThrow();
@@ -82,6 +82,7 @@ test.describe("Pillars and labels on Decisions", () => {
       tagIds: [pillar.id, label.id],
       pillarSlug,
       taggedId: tagged.id,
+      taggedNumber: tagged.number,
       untaggedId: untagged.id,
     };
   });
@@ -99,6 +100,8 @@ test.describe("Pillars and labels on Decisions", () => {
     await expect(page.getByRole("heading", { name: names.tagged })).toBeVisible({
       timeout: FIRST_PAINT_TIMEOUT,
     });
+    // Opened by row id; the address settles on the label people can read.
+    await expect(page).toHaveURL(/\/decisions\/d\/D-\d{4,}$/);
 
     await page.getByRole("button", { name: "Add Pillars or labels" }).click();
     const picker = page.locator(".mantine-Popover-dropdown");
@@ -154,7 +157,8 @@ test.describe("Pillars and labels on Decisions", () => {
     await expect(decisions).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
     await expect(decisions.getByRole("link", { name: names.tagged })).toHaveAttribute(
       "href",
-      `/w/${fixture.workspaceSlug}/decisions/d/${seeded!.taggedId}`,
+      // Links carry the label, not the row id.
+      `/w/${fixture.workspaceSlug}/decisions/d/D-${seeded!.taggedNumber}`,
     );
     await expect(decisions.getByText(names.untagged)).toHaveCount(0);
     await attachScreenshot(page, "pillar-page-decisions");
