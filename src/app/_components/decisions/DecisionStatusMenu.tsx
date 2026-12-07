@@ -45,18 +45,14 @@ export function DecisionStatusMenu({ workspaceId, decision, targetLabel = "Chang
 
   const setStatus = api.decision.setStatus.useMutation({
     onSuccess: (updated) => {
-      void utils.decision.get.invalidate({ workspaceId, decisionId: decision.id });
+      // By workspace, not by decision: the page may hold this row under its
+      // id or its `D-0344` label, and a successor's page changes too.
+      void utils.decision.get.invalidate({ workspaceId });
       void utils.decision.list.invalidate();
       void utils.decision.listForMeeting.invalidate();
       // A status change may have enqueued a room post (ADR-0075); the detail page's
       // "Posted to" line polls while it is pending.
-      void utils.decision.outboundPosts.invalidate({ workspaceId, decisionId: decision.id });
-      if (updated.supersededById) {
-        void utils.decision.get.invalidate({
-          workspaceId,
-          decisionId: updated.supersededById,
-        });
-      }
+      void utils.decision.outboundPosts.invalidate({ workspaceId });
       setSupersedeOpen(false);
       setSuccessorId(null);
       onChanged?.(updated.status);

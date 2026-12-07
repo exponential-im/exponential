@@ -1,5 +1,6 @@
 "use client";
 
+import { decisionPath } from "~/lib/decision-label";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { decisionRowText } from "~/lib/decision-groups";
 import { formatNameList } from "~/app/_components/decisions/DecisionApprovalsPanel";
@@ -331,7 +332,7 @@ function DecisionLogRow({
 
   return (
     <Link
-      href={`/w/${workspaceSlug}/decisions/d/${decision.id}`}
+      href={decisionPath(workspaceSlug, decision.label)}
       className="dec-row"
       data-kind="decision"
       {...peekLink}

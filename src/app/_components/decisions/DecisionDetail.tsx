@@ -1,5 +1,6 @@
 "use client";
 
+import { decisionPath } from "~/lib/decision-label";
 import {
   Alert,
   Anchor,
@@ -87,6 +88,8 @@ export function DecisionDetail({
     isLoading,
     error,
   } = api.decision.get.useQuery(
+    // `decisionId` is the row id or the `D-0344` label, whichever the link
+    // carried, so edits invalidate `decision.get` by workspace, never by one key.
     { workspaceId, decisionId },
     { enabled: !!workspaceId && !!decisionId },
   );
@@ -111,8 +114,8 @@ export function DecisionDetail({
   const confirmDraft = api.decision.confirmDraft.useMutation({
     onSuccess: async () => {
       await Promise.all([
-        utils.decision.get.invalidate({ workspaceId, decisionId }),
-        utils.decision.outboundPosts.invalidate({ workspaceId, decisionId }),
+        utils.decision.get.invalidate({ workspaceId }),
+        utils.decision.outboundPosts.invalidate({ workspaceId }),
         utils.decision.list.invalidate(),
         utils.inbox.invalidate(),
       ]);
@@ -144,7 +147,7 @@ export function DecisionDetail({
   const evidence = parseEvidence(decision.evidence);
   const meeting = decision.transcriptionSession;
   const decided = formatDate(decision.decidedAt);
-  const decisionHref = (id: string) => `/w/${workspaceSlug}/decisions/d/${id}`;
+  const decisionHref = (label: string) => decisionPath(workspaceSlug, label);
   const statusBadge = decisionStatusBadge(decision.status);
   // Required approvers who have not approved (ADR-0090): accepting is refused
   // until they have, so the controls that accept say so instead of failing.
@@ -329,7 +332,7 @@ export function DecisionDetail({
         {decision.supersededBy ? (
           <Text size="sm" className="text-text-secondary">
             Superseded by{" "}
-            <Anchor component={Link} href={decisionHref(decision.supersededBy.id)} size="sm">
+            <Anchor component={Link} href={decisionHref(decision.supersededBy.label)} size="sm">
               {decision.supersededBy.label}
             </Anchor>{" "}
             — {decisionRowText(decision.supersededBy)}
@@ -338,7 +341,7 @@ export function DecisionDetail({
         {decision.supersedes.map((d) => (
           <Text key={d.id} size="sm" className="text-text-secondary">
             Supersedes{" "}
-            <Anchor component={Link} href={decisionHref(d.id)} size="sm">
+            <Anchor component={Link} href={decisionHref(d.label)} size="sm">
               {d.label}
             </Anchor>{" "}
             — {decisionRowText(d)}

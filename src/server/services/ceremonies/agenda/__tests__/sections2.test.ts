@@ -89,7 +89,7 @@ describe("decisions_pending", () => {
       buildWorkspaceAudienceDecisionWhere("ws-1"),
       { OR: [{ productId: "prod-1" }, { productId: null }] },
     ]);
-    expect(items[0]).toMatchObject({ id: "dec:decision:d-1", href: "/w/ws/decisions/d/d-1", carryCount: 2, detail: "D-0003 · open question · owner Zineb · carried 2 times" });
+    expect(items[0]).toMatchObject({ id: "dec:decision:d-1", href: "/w/ws/decisions/d/D-0003", carryCount: 2, detail: "D-0003 · open question · owner Zineb · carried 2 times" });
     expect(items[1]!.detail).toBe("D-0007 · proposed");
     expect(items[0]).toMatchObject({ goalId: 4, goalTitle: "Grow", keyResultId: "kr-1", keyResultTitle: "100 customers" });
     expect(items[1]).toMatchObject({ goalId: null, keyResultId: null });

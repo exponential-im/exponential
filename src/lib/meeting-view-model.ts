@@ -1,3 +1,4 @@
+import { decisionPath } from "~/lib/decision-label";
 import type { RouterOutputs } from "~/trpc/react";
 import { getInitial } from "~/utils/avatarColors";
 import { parseFirefliesSummary, isEmptyFirefliesSummary } from "~/lib/fireflies-summary";
@@ -282,7 +283,11 @@ export function buildMeetingViewModel(
     decidedAt: d.decidedAt,
     evidenceCount: d.evidenceCount,
     body: d.body ?? null,
-    href: workspaceSlug ? `/w/${workspaceSlug}/decisions/d/${d.id}` : null,
+    // Only a confirmed row is addressed by label: a rejected draft never
+    // resolves by one. A row with no `reviewState` is confirmed (see the input).
+    href: workspaceSlug
+      ? decisionPath(workspaceSlug, (d.reviewState ?? "CONFIRMED") === "CONFIRMED" ? d.label : d.id)
+      : null,
   });
   // Drafts never count as decisions or questions (ADR-0060): they render in
   // their own review block until a person confirms them.

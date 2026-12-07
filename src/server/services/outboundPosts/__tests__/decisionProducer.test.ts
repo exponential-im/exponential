@@ -48,13 +48,13 @@ describe("renderDecisionMessage", () => {
         "D-0030 · Open question",
         "Bid on the NRC/IDMC tender?",
         "Deciders: James, Andi, Pat (NRC)",
-        "https://app.test/w/syntrofi/decisions/d/dec-1",
+        "https://app.test/w/syntrofi/decisions/d/D-0030",
       ].join("\n"),
     );
     expect(m.html).toContain("<strong>D-0030 · Open question</strong>");
     expect(m.html).toContain('<a href="https://matrix.to/#/%40james%3Aexample.org">James</a>');
     expect(m.html).toContain("Andi, Pat (NRC)");
-    expect(m.html).toContain('href="https://app.test/w/syntrofi/decisions/d/dec-1"');
+    expect(m.html).toContain('href="https://app.test/w/syntrofi/decisions/d/D-0030"');
     expect(m.markdown).toContain("[James](https://matrix.to/#/%40james%3Aexample.org)");
     expect(m.markdown).toContain("**D-0030 · Open question**");
   });

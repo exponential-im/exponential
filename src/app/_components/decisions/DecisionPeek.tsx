@@ -1,5 +1,6 @@
 "use client";
 
+import { decisionPath } from "~/lib/decision-label";
 import {
   createContext,
   useContext,
@@ -216,7 +217,7 @@ export function DecisionPeekDrawer({
         peek
           ? peek.kind === "adr"
             ? `/w/${workspaceSlug}/decisions/${peek.id}`
-            : `/w/${workspaceSlug}/decisions/d/${peek.id}`
+            : decisionPath(workspaceSlug, preview?.label ?? peek.id)
           : null
       }
       onPrev={prevKey && store ? () => store.open(prevKey) : undefined}

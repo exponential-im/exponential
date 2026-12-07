@@ -67,7 +67,7 @@ describe("row mapping", () => {
       source: "meeting",
       label: "D-0001",
       title: "Park prioritisation debates for the prioritisation ceremony",
-      href: "/w/acme/decisions/d/dec-1",
+      href: "/w/acme/decisions/d/D-0001",
     });
   });
 

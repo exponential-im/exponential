@@ -1,5 +1,6 @@
 'use client';
 
+import { decisionPath } from '~/lib/decision-label';
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { Button, Checkbox, Select, Skeleton, UnstyledButton } from '@mantine/core';
@@ -39,7 +40,8 @@ function withWorkspace(workspace: WorkspaceRef | null, detail: string): string {
 const hrefs = {
   assistantQuestion: (q: WaitingOnMe['assistantQuestions'][number]) =>
     q.action.workspace ? `/w/${q.action.workspace.slug}/actions/${q.action.id}` : '/inbox?tab=delegated',
-  decision: (d: WaitingOnMe['decisions'][number]) => `/w/${d.workspace.slug}/decisions/d/${d.id}`,
+  decision: (d: WaitingOnMe['decisions'][number]) => decisionPath(d.workspace.slug, d.label),
+  // A draft may yet be rejected, and a rejected draft never resolves by label.
   agentDraft: (d: WaitingOnMe['agentDrafts'][number]) => `/w/${d.workspace.slug}/decisions/d/${d.id}`,
   draftReview: (m: WaitingOnMe['draftReviews'][number]) => `/recording/${m.id}`,
   qaTicket: (t: WaitingOnMe['qaTickets'][number]) =>

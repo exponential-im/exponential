@@ -284,7 +284,7 @@ describe("agentGuidance.context decisions", () => {
       scope: "project",
       decidedAt: decidedAt.toISOString(),
     });
-    expect(d!.url).toMatch(/\/w\/acme\/decisions\/d\/dec-1$/);
+    expect(d!.url).toMatch(/\/w\/acme\/decisions\/d\/D-0070$/);
     expect(d).not.toHaveProperty("body");
     const select = db.decision.findMany.mock.calls[0]![0]!.select!;
     expect(select).not.toHaveProperty("body");

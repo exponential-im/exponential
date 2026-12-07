@@ -64,7 +64,7 @@ export const decisionsMadeSection: SectionModule = {
       keyResultTitle: d.keyResult?.title ?? null,
       order: index,
       detail: [formatDecisionLabel(d.number), "accepted", d.owner?.name ? `owner ${d.owner.name}` : null].filter(Boolean).join(" · "),
-      href: `${ctx.workspacePath}/decisions/d/${d.id}`,
+      href: `${ctx.workspacePath}/decisions/d/${formatDecisionLabel(d.number)}`,
     }));
   },
 };

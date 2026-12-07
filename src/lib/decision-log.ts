@@ -6,6 +6,8 @@
  * a pure function the index can test.
  */
 
+import { decisionPath } from "~/lib/decision-label";
+
 export type LogStatus =
   | "OPEN"
   | "PROPOSED"
@@ -140,7 +142,7 @@ export function decisionToLogRow(decision: DecisionRowInput, workspaceSlug: stri
     productId: decision.productId,
     tagIds: (decision.tags ?? []).map((tag) => tag.id),
     group: decisionGroup(decision),
-    href: `/w/${workspaceSlug}/decisions/d/${decision.id}`,
+    href: decisionPath(workspaceSlug, decision.label),
     order: decision.number,
   };
 }

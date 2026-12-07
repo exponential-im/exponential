@@ -1,5 +1,6 @@
 "use client";
 
+import { decisionPath } from "~/lib/decision-label";
 import { useEffect, useState } from "react";
 import { DecisionTitleInput } from "~/app/_components/decisions/DecisionTitleInput";
 import {
@@ -145,7 +146,7 @@ export function LogDecisionModal({
       notifications.show({
         title: `${decision.label} logged`,
         message: workspaceSlug ? (
-          <Link href={`/w/${workspaceSlug}/decisions/d/${decision.id}`}>
+          <Link href={decisionPath(workspaceSlug, decision.label)}>
             View in the Decision Log
           </Link>
         ) : (

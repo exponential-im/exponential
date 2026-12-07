@@ -13,6 +13,7 @@
  * after the axis rather than being guessed onto it.
  */
 
+import { decisionPath } from "~/lib/decision-label";
 import {
   decisionGroup,
   type DecisionRowInput,
@@ -138,7 +139,7 @@ export function buildDecisionGraph(input: {
       decidedAt: decision.decidedAt,
       source: decision.source === "MEETING" ? "meeting" : "manual",
       laneKey: group.key,
-      href: `/w/${workspaceSlug}/decisions/d/${decision.id}`,
+      href: decisionPath(workspaceSlug, decision.label),
       order: decision.number,
     });
   }
