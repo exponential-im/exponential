@@ -35,7 +35,7 @@ export function DecisionActionsPanel({
   const utils = api.useUtils();
 
   const invalidate = async () => {
-    await utils.decision.get.invalidate({ workspaceId, decisionId });
+    await utils.decision.get.invalidate({ workspaceId });
   };
   const onError = (title: string) => (error: { message: string }) =>
     notifications.show({ title, message: error.message, color: "red" });

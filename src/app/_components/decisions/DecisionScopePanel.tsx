@@ -58,7 +58,7 @@ export function DecisionScopePanel({
 
   const update = api.decision.update.useMutation({
     onSuccess: async () => {
-      await utils.decision.get.invalidate({ workspaceId, decisionId: decision.id });
+      await utils.decision.get.invalidate({ workspaceId });
       await utils.decision.list.invalidate();
     },
     onError: (error) =>

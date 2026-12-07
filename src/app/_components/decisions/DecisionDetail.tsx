@@ -84,6 +84,8 @@ export function DecisionDetail({
     isLoading,
     error,
   } = api.decision.get.useQuery(
+    // `decisionId` is the row id or the `D-0344` label, whichever the link
+    // carried, so edits invalidate `decision.get` by workspace, never by one key.
     { workspaceId, decisionId },
     { enabled: !!workspaceId && !!decisionId },
   );
@@ -108,8 +110,8 @@ export function DecisionDetail({
   const confirmDraft = api.decision.confirmDraft.useMutation({
     onSuccess: async () => {
       await Promise.all([
-        utils.decision.get.invalidate({ workspaceId, decisionId }),
-        utils.decision.outboundPosts.invalidate({ workspaceId, decisionId }),
+        utils.decision.get.invalidate({ workspaceId }),
+        utils.decision.outboundPosts.invalidate({ workspaceId }),
         utils.decision.list.invalidate(),
         utils.inbox.invalidate(),
       ]);

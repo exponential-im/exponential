@@ -66,7 +66,7 @@ export function EditDecisionTitleButton({
   const [value, setValue] = useState(title ?? "");
   const update = api.decision.update.useMutation({
     onSuccess: async () => {
-      await utils.decision.get.invalidate({ workspaceId, decisionId });
+      await utils.decision.get.invalidate({ workspaceId });
       await utils.decision.list.invalidate();
       setOpened(false);
     },
