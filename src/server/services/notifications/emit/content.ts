@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { NOTIFICATION_CATEGORIES } from "./constants";
 import { buildMentionContent } from "./mention";
-import { formatDecisionLabel } from "~/lib/decision-label";
+import { decisionPath, formatDecisionLabel } from "~/lib/decision-label";
 import { ticketUrlId } from "~/lib/fun-ids";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { getPublicBaseUrlFromEnv } from "~/lib/urls";
@@ -381,7 +381,7 @@ export async function buildContent(
         category: NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
         title: copy[kind].title,
         message: copy[kind].message,
-        deeplink: `/w/${ws.slug}/decisions/d/${decisionId}`,
+        deeplink: decisionPath(ws.slug, decision.number),
         metadata: {
           decisionId,
           decisionLabel: label,

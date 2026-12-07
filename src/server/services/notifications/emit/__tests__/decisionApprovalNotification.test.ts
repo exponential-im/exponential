@@ -135,7 +135,7 @@ describe("decision_approval notifications", () => {
         category: "decision_approval",
         title: "James asked for your approval",
         message: "D-0007 The classifier may raise an Alert",
-        deeplink: "/w/acme/decisions/d/dec-1",
+        deeplink: "/w/acme/decisions/d/D-0007",
         metadata: {
           decisionId: "dec-1",
           decisionLabel: "D-0007",
@@ -174,7 +174,7 @@ describe("decision_approval notifications", () => {
       withDecision();
 
       const content = await buildContent(input({ kind }), "pat");
-      expect(content).toMatchObject({ title, message, deeplink: "/w/acme/decisions/d/dec-1" });
+      expect(content).toMatchObject({ title, message, deeplink: "/w/acme/decisions/d/D-0007" });
       expect(content?.dedupeKey).toBe(`decision_approval:${kind}:appr-1:${WINDOW}`);
     });
 
