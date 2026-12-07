@@ -283,8 +283,11 @@ export function buildMeetingViewModel(
     decidedAt: d.decidedAt,
     evidenceCount: d.evidenceCount,
     body: d.body ?? null,
-    // A rejected draft never resolves by label, so it keeps its id.
-    href: workspaceSlug ? decisionPath(workspaceSlug, d.reviewState === "REJECTED" ? d.id : d.label) : null,
+    // Only a confirmed row is addressed by label: a rejected draft never
+    // resolves by one. A row with no `reviewState` is confirmed (see the input).
+    href: workspaceSlug
+      ? decisionPath(workspaceSlug, (d.reviewState ?? "CONFIRMED") === "CONFIRMED" ? d.label : d.id)
+      : null,
   });
   // Drafts never count as decisions or questions (ADR-0060): they render in
   // their own review block until a person confirms them.
