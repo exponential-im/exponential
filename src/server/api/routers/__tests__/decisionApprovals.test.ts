@@ -1826,6 +1826,8 @@ describe("decision approvals (ADR-0090)", () => {
     ])("a decline tells %s, with the reason", async (_who, overrides, recipient) => {
       withWorkspaceRole(db, "member");
       withDecision(db, [approver({ addedById: "adder-1" })], overrides);
+      // The adder is a person.
+      db.user.findFirst.mockResolvedValue({ id: "adder-1" } as never);
 
       await caller(db).decision.respondToApproval({
         workspaceId: WORKSPACE_ID,
@@ -1842,6 +1844,28 @@ describe("decision approvals (ADR-0090)", () => {
           recipientUserIds: [recipient],
           comment: "No human review step",
         }),
+      ]);
+    });
+
+    it("a decline on a decision an agent logged and named the approver on tells the deciders", async () => {
+      withWorkspaceRole(db, "member");
+      withDecision(db, [approver({ addedById: "agent-user" })], {
+        ownerId: null,
+        createdById: "agent-user",
+        createdBy: { isAgent: true },
+      });
+      db.user.findFirst.mockResolvedValue(null);
+      db.decisionDecider.findMany.mockResolvedValue([{ userId: "decider-1" }] as never);
+
+      await caller(db).decision.respondToApproval({
+        workspaceId: WORKSPACE_ID,
+        decisionId: DECISION_ID,
+        response: "DECLINE",
+        comment: "No human review step",
+      });
+
+      expect(await emittedApprovals()).toEqual([
+        expect.objectContaining({ kind: "declined", recipientUserIds: ["decider-1"] }),
       ]);
     });
 

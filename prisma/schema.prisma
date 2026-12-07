@@ -6948,6 +6948,8 @@ model DecisionApprover {
   @@unique([decisionId, positionId])
   @@index([userId, state])
   @@index([positionId])
+  /// The reminder cron's scan: pending, not yet reminded, oldest window first.
+  @@index([state, remindedAt, requestedAt])
 }
 
 /// "Implemented by" links to tickets, features, scopes and actions (mirrors

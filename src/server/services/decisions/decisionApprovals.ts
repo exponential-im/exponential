@@ -303,12 +303,73 @@ export async function notifyApprovalsCleared(
  * decline, an approver who has not answered): its owner. Many Decisions have
  * no owner, so the fallback is the person who logged it, and when an agent
  * logged it, whoever named this approver.
+ *
+ * An agent can be both, and a notice addressed to an agent reaches nobody
+ * (the pipeline drops agent recipients). So when the adder is an agent too,
+ * the notice goes to the people among the Decision's deciders, and failing
+ * that to the workspace's owners and admins. With none of those there is no
+ * one to tell: that is reported, and the list is empty.
  */
-function approvalOwnerRecipient(
-  decision: { ownerId: string | null; createdById: string; createdBy?: { isAgent: boolean } | null },
+async function approvalOwnerRecipients(
+  db: PrismaClient,
+  decision: {
+    id: string;
+    workspaceId: string;
+    ownerId: string | null;
+    createdById: string;
+    createdBy?: { isAgent: boolean } | null;
+  },
   row: { addedById: string },
-): string {
-  return decision.ownerId ?? (decision.createdBy?.isAgent === false ? decision.createdById : row.addedById);
+  /** One per loop over approver rows: the Decision-level fallback is resolved once per Decision. */
+  fallbacks: DecisionFallbackRecipients,
+): Promise<string[]> {
+  if (decision.ownerId) return [decision.ownerId];
+  if (decision.createdBy?.isAgent === false) return [decision.createdById];
+
+  const adder = await db.user.findFirst({ where: { id: row.addedById, isAgent: false }, select: { id: true } });
+  if (adder) return [adder.id];
+
+  let fallback = fallbacks.get(decision.id);
+  if (!fallback) {
+    fallback = decisionFallbackRecipients(db, decision);
+    fallbacks.set(decision.id, fallback);
+  }
+  return fallback;
+}
+
+type DecisionFallbackRecipients = Map<string, Promise<string[]>>;
+
+/** The part of {@link approvalOwnerRecipients} that depends only on the Decision. */
+async function decisionFallbackRecipients(
+  db: PrismaClient,
+  decision: { id: string; workspaceId: string },
+): Promise<string[]> {
+  const deciders = await db.decisionDecider.findMany({
+    where: { decisionId: decision.id, userId: { not: null }, user: { isAgent: false } },
+    select: { userId: true },
+  });
+  const deciderIds = uniqueUserIds(deciders);
+  if (deciderIds.length > 0) return deciderIds;
+
+  const admins = await db.workspaceUser.findMany({
+    where: { workspaceId: decision.workspaceId, role: { in: ["owner", "admin"] }, user: { isAgent: false } },
+    select: { userId: true },
+  });
+  const adminIds = uniqueUserIds(admins);
+  if (adminIds.length > 0) return adminIds;
+
+  // Loaded here, not at the top: it pulls in the database client, which this
+  // module's other importers do not need.
+  const { reportHandledErrorServer } = await import("~/server/utils/reportHandledErrorServer");
+  reportHandledErrorServer(new Error("No person to tell about a Decision approval that needs attention"), {
+    area: "decisions.approvalOwnerRecipients",
+    context: { decisionId: decision.id, workspaceId: decision.workspaceId },
+  });
+  return [];
+}
+
+function uniqueUserIds(rows: Array<{ userId: string | null }>): string[] {
+  return Array.from(new Set(rows.flatMap((row) => (row.userId ? [row.userId] : []))));
 }
 
 /**
@@ -375,6 +436,7 @@ export async function generateApprovalReminders(
   }
 
   let reminded = 0;
+  const fallbacks: DecisionFallbackRecipients = new Map();
   for (const [workspaceId, workspaceRows] of byWorkspace) {
     for (const row of await resolveApprovers(db, workspaceId, workspaceRows)) {
       const decision = decisionOf.get(row.id);
@@ -396,12 +458,15 @@ export async function generateApprovalReminders(
           subject: { ...subject, kind: "reminder", recipientUserIds: row.eligibleUserIds },
         });
       }
-      await emit({
-        db,
-        actorUserId: null,
-        category: NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
-        subject: { ...subject, kind: "overdue", recipientUserIds: [approvalOwnerRecipient(decision, row)] },
-      });
+      const ownerRecipients = await approvalOwnerRecipients(db, decision, row, fallbacks);
+      if (ownerRecipients.length > 0) {
+        await emit({
+          db,
+          actorUserId: null,
+          category: NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
+          subject: { ...subject, kind: "overdue", recipientUserIds: ownerRecipients },
+        });
+      }
       // Only this window: a row cleared and asked again meanwhile keeps its
       // new window un-reminded.
       await db.decisionApprover.updateMany({
@@ -1187,15 +1252,17 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
   if (!approving) {
     // The owner has to change something, so the owner is told. With no
     // owner: whoever logged it when that was a person, else whoever named
-    // this approver.
+    // this approver, else the deciders, else the workspace's admins.
+    const fallbacks: DecisionFallbackRecipients = new Map();
     for (const row of changing) {
-      const recipient = approvalOwnerRecipient(decision, row);
+      const recipientUserIds = await approvalOwnerRecipients(db, decision, row, fallbacks);
+      if (recipientUserIds.length === 0) continue;
       notifyApproval(db, input.userId, {
         decisionId: decision.id,
         kind: "declined",
         approverId: row.id,
         approverLabel: row.label,
-        recipientUserIds: [recipient],
+        recipientUserIds,
         eventKey: String(now.getTime()),
         comment: comment ?? undefined,
       });
