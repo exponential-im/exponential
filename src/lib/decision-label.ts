@@ -23,3 +23,16 @@ export function parseDecisionLabel(value: string): number | null {
   if (!Number.isSafeInteger(number) || number < 1 || number > MAX_DECISION_NUMBER) return null;
   return number;
 }
+
+/**
+ * The Decision page's path, addressed by label (`/w/acme/decisions/d/D-0042`)
+ * rather than by row id: the label is what people read, say and paste, and
+ * the route resolves either. Takes the number, or the label a row already
+ * carries. A rejected draft never resolves by label (see
+ * `loadDecisionSubject`), so link those, and drafts that may yet be
+ * rejected, by id.
+ */
+export function decisionPath(workspaceSlug: string, ref: number | string): string {
+  const label = typeof ref === "number" ? formatDecisionLabel(ref) : ref;
+  return `/w/${workspaceSlug}/decisions/d/${label}`;
+}

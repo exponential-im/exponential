@@ -9,7 +9,7 @@
  */
 
 import type { DecisionStatus, PrismaClient } from "@prisma/client";
-import { formatDecisionLabel } from "~/lib/decision-label";
+import { decisionPath, formatDecisionLabel } from "~/lib/decision-label";
 import { markdownToPlainText } from "~/server/services/matrix/renderMeetingSummary";
 import type { OutboundSubject, Producer, RenderContext, RenderedMessage } from "../types";
 
@@ -81,8 +81,8 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-export function decisionUrl(baseUrl: string, workspaceSlug: string, decisionId: string): string {
-  return `${baseUrl.replace(/\/+$/, "")}/w/${workspaceSlug}/decisions/d/${decisionId}`;
+export function decisionUrl(baseUrl: string, workspaceSlug: string, number: number): string {
+  return `${baseUrl.replace(/\/+$/, "")}${decisionPath(workspaceSlug, number)}`;
 }
 
 /** Pure: the three formats a poster may need, plus who to ping. */
@@ -105,7 +105,7 @@ export function renderDecisionMessage(
             ? "Deprecated"
             : decisionStatusLabel(subject);
   const header = `${label} · ${headline}`;
-  const url = decisionUrl(ctx.baseUrl, subject.workspaceSlug, subject.id);
+  const url = decisionUrl(ctx.baseUrl, subject.workspaceSlug, subject.number);
 
   const deciders = subject.deciders.map((d) => {
     const identity = d.userId ? ctx.mentions.get(d.userId) : undefined;

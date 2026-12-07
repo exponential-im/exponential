@@ -85,7 +85,7 @@ describe("buildDecisionGraph", () => {
       source: "meeting",
       laneKey: "ceremony:cer-1",
       title: "Park prioritisation debates",
-      href: "/w/acme/decisions/d/dec-1",
+      href: "/w/acme/decisions/d/D-0001",
     });
   });
 

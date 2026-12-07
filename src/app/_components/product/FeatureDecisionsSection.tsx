@@ -1,5 +1,6 @@
 "use client";
 
+import { decisionPath } from "~/lib/decision-label";
 import Link from "next/link";
 import { ActionIcon, Badge, Text, Tooltip } from "@mantine/core";
 import { IconX } from "@tabler/icons-react";
@@ -117,7 +118,7 @@ export function DecisionGroup<T extends DecisionRow>({
           return (
             <Link
               key={decision.id}
-              href={`/w/${workspaceSlug}/decisions/d/${decision.id}`}
+              href={decisionPath(workspaceSlug ?? "", decision.label)}
               className={`group flex items-center gap-3 px-3 py-2.5 no-underline transition-colors hover:bg-surface-hover ${i < decisions.length - 1 ? "border-b border-border-primary" : ""}`}
             >
               <Text size="xs" className="text-text-muted font-mono w-14 shrink-0">

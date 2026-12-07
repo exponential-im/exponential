@@ -3,6 +3,7 @@
  * the CAPTURED transition when a linked recording is summarised, and the
  * carry-over of unresolved items into the next occurrence.
  */
+import { decisionPath } from "~/lib/decision-label";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
 import { readAgendaSnapshot, type AgendaItem, type AgendaItemKind, type AgendaSnapshot } from "./types";
@@ -206,7 +207,7 @@ export async function addAgendaItem(
     // found, as the decision router would answer) …
     const decision = await db.decision.findFirst({
       where: { ...ref, AND: [buildDecisionAccessWhere(input.userId, occurrence.workspaceId)] },
-      select: { id: true, statement: true },
+      select: { id: true, number: true, statement: true },
     });
     if (!decision) throw new TRPCError({ code: "NOT_FOUND", message: "Decision not found in this workspace" });
     // … and so must everyone else: the statement is copied into a snapshot
@@ -230,7 +231,7 @@ export async function addAgendaItem(
       addedByUserId: input.userId,
       // The D-number and live status render from `live` (enrichAgendaLive).
       detail,
-      href: `/w/${occurrence.ceremony.workspace.slug}/decisions/d/${decision.id}`,
+      href: decisionPath(occurrence.ceremony.workspace.slug, decision.number),
     }));
   }
 

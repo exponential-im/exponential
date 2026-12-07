@@ -13,7 +13,7 @@
 import crypto from "crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
-import { formatDecisionLabel } from "~/lib/decision-label";
+import { decisionPath, formatDecisionLabel } from "~/lib/decision-label";
 import { getPublicBaseUrlFromEnv } from "~/lib/urls";
 import {
   buildDecisionAccessWhere,
@@ -281,7 +281,7 @@ export async function loadProjectDecisions(
       statement: d.statement,
       scope: d.projectId === project.id ? "project" : "product",
       decidedAt: d.decidedAt ? d.decidedAt.toISOString() : null,
-      url: `${base}/w/${opts.workspace.slug}/decisions/d/${d.id}`,
+      url: `${base}${decisionPath(opts.workspace.slug, d.number)}`,
     })),
     omitted: Math.max(0, (total ?? list.length) - list.length),
   };

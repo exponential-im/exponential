@@ -1,5 +1,6 @@
 "use client";
 
+import { decisionPath } from "~/lib/decision-label";
 import {
   Anchor,
   Badge,
@@ -168,7 +169,7 @@ export function AdrDetail({
               Decided in{" "}
               <Anchor
                 component={Link}
-                href={`/w/${workspaceSlug}/decisions/d/${d.id}`}
+                href={decisionPath(workspaceSlug, d.label)}
                 size="sm"
               >
                 {d.label}

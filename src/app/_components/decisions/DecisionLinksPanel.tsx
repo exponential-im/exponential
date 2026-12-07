@@ -78,7 +78,7 @@ export function DecisionLinksPanel({
   );
 
   const invalidate = async () => {
-    await utils.decision.get.invalidate({ workspaceId, decisionId });
+    await utils.decision.get.invalidate({ workspaceId });
     await utils.decision.list.invalidate();
   };
   const onError = (title: string) => (error: { message: string }) =>
