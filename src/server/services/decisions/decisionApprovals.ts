@@ -34,7 +34,6 @@ import type { DecisionApprovalSubject } from "~/server/services/notifications/em
 type EmitNotification = typeof emitNotificationFn;
 import { formatDecisionLabel } from "~/lib/decision-label";
 import { addWorkingDays } from "~/lib/working-days";
-import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServer";
 import { filterWorkspaceMembers } from "~/server/services/access/resolvers/workspaceResolver";
 import {
   activityTitle,
@@ -320,7 +319,9 @@ async function approvalOwnerRecipients(
     createdById: string;
     createdBy?: { isAgent: boolean } | null;
   },
-  row: { id: string; addedById: string },
+  row: { addedById: string },
+  /** One per loop over approver rows: the Decision-level fallback is resolved once per Decision. */
+  fallbacks: DecisionFallbackRecipients,
 ): Promise<string[]> {
   if (decision.ownerId) return [decision.ownerId];
   if (decision.createdBy?.isAgent === false) return [decision.createdById];
@@ -328,6 +329,21 @@ async function approvalOwnerRecipients(
   const adder = await db.user.findFirst({ where: { id: row.addedById, isAgent: false }, select: { id: true } });
   if (adder) return [adder.id];
 
+  let fallback = fallbacks.get(decision.id);
+  if (!fallback) {
+    fallback = decisionFallbackRecipients(db, decision);
+    fallbacks.set(decision.id, fallback);
+  }
+  return fallback;
+}
+
+type DecisionFallbackRecipients = Map<string, Promise<string[]>>;
+
+/** The part of {@link approvalOwnerRecipients} that depends only on the Decision. */
+async function decisionFallbackRecipients(
+  db: PrismaClient,
+  decision: { id: string; workspaceId: string },
+): Promise<string[]> {
   const deciders = await db.decisionDecider.findMany({
     where: { decisionId: decision.id, userId: { not: null }, user: { isAgent: false } },
     select: { userId: true },
@@ -342,9 +358,12 @@ async function approvalOwnerRecipients(
   const adminIds = uniqueUserIds(admins);
   if (adminIds.length > 0) return adminIds;
 
+  // Loaded here, not at the top: it pulls in the database client, which this
+  // module's other importers do not need.
+  const { reportHandledErrorServer } = await import("~/server/utils/reportHandledErrorServer");
   reportHandledErrorServer(new Error("No person to tell about a Decision approval that needs attention"), {
     area: "decisions.approvalOwnerRecipients",
-    context: { decisionId: decision.id, workspaceId: decision.workspaceId, approverId: row.id },
+    context: { decisionId: decision.id, workspaceId: decision.workspaceId },
   });
   return [];
 }
@@ -417,6 +436,7 @@ export async function generateApprovalReminders(
   }
 
   let reminded = 0;
+  const fallbacks: DecisionFallbackRecipients = new Map();
   for (const [workspaceId, workspaceRows] of byWorkspace) {
     for (const row of await resolveApprovers(db, workspaceId, workspaceRows)) {
       const decision = decisionOf.get(row.id);
@@ -438,7 +458,7 @@ export async function generateApprovalReminders(
           subject: { ...subject, kind: "reminder", recipientUserIds: row.eligibleUserIds },
         });
       }
-      const ownerRecipients = await approvalOwnerRecipients(db, decision, row);
+      const ownerRecipients = await approvalOwnerRecipients(db, decision, row, fallbacks);
       if (ownerRecipients.length > 0) {
         await emit({
           db,
@@ -1233,8 +1253,9 @@ export async function respondToApproval(db: PrismaClient, input: RespondToApprov
     // The owner has to change something, so the owner is told. With no
     // owner: whoever logged it when that was a person, else whoever named
     // this approver, else the deciders, else the workspace's admins.
+    const fallbacks: DecisionFallbackRecipients = new Map();
     for (const row of changing) {
-      const recipientUserIds = await approvalOwnerRecipients(db, decision, row);
+      const recipientUserIds = await approvalOwnerRecipients(db, decision, row, fallbacks);
       if (recipientUserIds.length === 0) continue;
       notifyApproval(db, input.userId, {
         decisionId: decision.id,

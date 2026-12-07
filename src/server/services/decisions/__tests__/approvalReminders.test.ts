@@ -274,10 +274,21 @@ describe("generateApprovalReminders", () => {
         expect.any(Error),
         expect.objectContaining({
           area: "decisions.approvalOwnerRecipients",
-          context: { decisionId: "dec-1", workspaceId: "ws-1", approverId: "appr-1" },
+          context: { decisionId: "dec-1", workspaceId: "ws-1" },
         }),
       );
       expect(db.decisionApprover.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it("two overdue rows on one decision look the fallback up once, and report once", async () => {
+      db.decisionApprover.findMany.mockResolvedValue([agentLogged(), { ...agentLogged(), id: "appr-2", userId: "quinn" }] as never);
+      db.decisionDecider.findMany.mockResolvedValue([] as never);
+      withMembersAndAdmins(["pat", "quinn"], []);
+
+      expect(await generateApprovalReminders(db, NOW)).toEqual({ reminded: 2 });
+
+      expect(db.decisionDecider.findMany).toHaveBeenCalledTimes(1);
+      expect(reportHandledErrorServer).toHaveBeenCalledTimes(1);
     });
   });
 
