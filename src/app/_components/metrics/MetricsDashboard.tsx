@@ -38,6 +38,7 @@ import {
 } from './MachineFiledSwitch';
 import { StatCard } from './StatCard';
 import { DeliveryFlowSection } from './DeliveryFlowSection';
+import { BugFlowSection } from './BugFlowSection';
 import { LabelBreakdownSection } from './LabelBreakdownSection';
 
 /** People-scope value for "every cycle"; cycle ids are cuids, so no clash. */
@@ -52,9 +53,10 @@ const ALL_TIME = 'all';
  *     scope the whole page.
  *  2. **Delivery flow** — weekly throughput and cycle time from the activity
  *     event log; needs neither cycles nor points.
- *  3. **Where the work goes** — tickets, points or time by label / Pillar.
- *  4. **Trends** — every metric plotted per cycle.
- *  5. **People** — the Contributors table and per-person trend chart, scoped
+ *  3. **Bug flow** — open bugs, and bugs opened against bugs closed per week.
+ *  4. **Where the work goes** — tickets, points or time by label / Pillar.
+ *  5. **Trends** — every metric plotted per cycle.
+ *  6. **People** — the Contributors table and per-person trend chart, scoped
  *     together to one cycle or all time.
  *
  * All numbers are computed live over Tickets; see ADR-0047.
@@ -194,6 +196,10 @@ export function MetricsDashboard() {
         <Divider className="border-border-primary" />
 
         <DeliveryFlowSection workspaceId={workspaceId} memberIds={memberIds} />
+
+        <Divider className="border-border-primary" />
+
+        <BugFlowSection workspaceId={workspaceId} memberIds={memberIds} />
 
         <Divider className="border-border-primary" />
 

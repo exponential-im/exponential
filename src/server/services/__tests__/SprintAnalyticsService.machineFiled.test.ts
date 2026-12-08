@@ -40,6 +40,7 @@ function makeService(opts: {
   events?: Row[];
   errol?: boolean;
   cycles?: Row[];
+  eventsFindMany?: ReturnType<typeof vi.fn>;
 }) {
   const ticketFindMany = vi.fn((args: { where: Where }) =>
     Promise.resolve(opts.tickets?.(args.where) ?? []),
@@ -54,7 +55,9 @@ function makeService(opts: {
       findUniqueOrThrow: vi.fn().mockResolvedValue({ ...CYCLES[0], workspaceId: "ws-1" }),
     },
     workspace: { findUnique: vi.fn().mockResolvedValue({ effortUnit: "T_SHIRT" }) },
-    workspaceActivityEvent: { findMany: vi.fn().mockResolvedValue(opts.events ?? []) },
+    workspaceActivityEvent: {
+      findMany: opts.eventsFindMany ?? vi.fn().mockResolvedValue(opts.events ?? []),
+    },
     timeEntry: { findMany: timeEntryFindMany },
   };
   const prisma = new Proxy(models, {
@@ -246,6 +249,66 @@ describe("machine-filed switch: getDeliveryFlow", () => {
     await service.getDeliveryFlow("ws-1");
     expect(ticketWhere(ticketFindMany, 1)).not.toHaveProperty("createdById");
     expect(userFindUnique).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("getBugFlow", () => {
+  const closedBug = (id: string, updatedAt: Date) => ({
+    id,
+    status: "DONE",
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    completedAt: null,
+    updatedAt,
+  });
+
+  it("loads the workspace's BUG tickets, with the member filter and the switch", async () => {
+    const { service, ticketFindMany } = makeService({});
+    await service.getBugFlow("ws-1", { ...ON, memberIds: ["u1"] });
+    expect(ticketWhere(ticketFindMany)).toEqual({
+      product: { workspaceId: "ws-1" },
+      type: "BUG",
+      assigneeId: { in: ["u1"] },
+      createdById: { not: ERROL },
+    });
+  });
+
+  it("counts every bug when the switch is off, with no Errol lookup", async () => {
+    const { service, ticketFindMany, userFindUnique } = makeService({});
+    const flow = await service.getBugFlow("ws-1");
+    expect(ticketWhere(ticketFindMany)).toEqual({ product: { workspaceId: "ws-1" }, type: "BUG" });
+    expect(userFindUnique).not.toHaveBeenCalled();
+    expect(flow).toMatchObject({ weeks: 12, totalBugs: 0, openNow: 0 });
+  });
+
+  it("reads status events only for closed bugs saved inside the window", async () => {
+    const now = Date.now();
+    const eventsFindMany = vi.fn().mockResolvedValue([
+      { entityId: "recent", metadata: { to: "DONE" }, createdAt: new Date(now - 3_600_000) },
+    ]);
+    const { service } = makeService({
+      tickets: () => [
+        closedBug("recent", new Date(now - 1_800_000)),
+        closedBug("long-closed", new Date("2026-01-02T00:00:00Z")),
+        { ...closedBug("open", new Date()), status: "IN_PROGRESS" },
+      ],
+      eventsFindMany,
+    });
+
+    const flow = await service.getBugFlow("ws-1", { weeks: 8 });
+
+    expect((eventsFindMany.mock.calls[0]![0] as { where: Where }).where).toEqual({
+      workspaceId: "ws-1",
+      entityType: "ticket",
+      entityId: { in: ["recent"] },
+      action: "status_changed",
+    });
+    expect(flow).toMatchObject({
+      weeks: 8,
+      totalBugs: 3,
+      openNow: 1,
+      closedInWindow: 1,
+      closedByFallback: 0,
+    });
   });
 });
 

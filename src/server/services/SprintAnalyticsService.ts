@@ -27,6 +27,11 @@ import { ticketDisplayId, ticketUrlId } from "~/lib/fun-ids";
 import { PILLAR_CATEGORY } from "~/types/tag";
 import { effortToLabel, type EffortUnit } from "~/types/effort";
 import { findErrolId } from "~/server/services/sentry/errol";
+import {
+  computeBugFlow,
+  isOpenBug,
+  type BugFlowResult,
+} from "~/server/services/bugFlow";
 
 export interface SprintMetricsResult {
   sprintId: string;
@@ -1836,6 +1841,61 @@ export class SprintAnalyticsService {
     return computeDeliveryFlow(tickets, moves, now, weeks, {
       sizeLabel: (points) => effortToLabel(points, unit),
     });
+  }
+
+  /**
+   * Metrics page "Bug flow": open bugs now, and bugs opened against bugs
+   * closed per week over the trailing `weeks` weeks, for every ticket of type
+   * BUG in the workspace. The arithmetic is `bugFlow.ts`; this loads its rows.
+   * The member filter matches by assignee, like every ticket number.
+   */
+  async getBugFlow(
+    workspaceId: string,
+    opts?: { weeks?: number } & MetricsMemberFilter,
+  ): Promise<BugFlowResult> {
+    const weeks = opts?.weeks ?? 12;
+    const now = new Date();
+    const memberIds = filterMemberIds(opts);
+    const machineAuthorId = await this.machineAuthorId(opts);
+
+    const bugs = await this.prisma.ticket.findMany({
+      where: {
+        product: { workspaceId },
+        type: "BUG",
+        ...(memberIds ? { assigneeId: { in: memberIds } } : {}),
+        ...(machineAuthorId ? { createdById: { not: machineAuthorId } } : {}),
+      },
+      select: {
+        id: true,
+        status: true,
+        createdAt: true,
+        completedAt: true,
+        updatedAt: true,
+      },
+    });
+
+    // Only a close inside the window needs a date. A bug closed in the window
+    // was saved at or after its close, so `updatedAt >= windowStart` is a safe
+    // superset; open bugs and long-closed ones need no events at all.
+    const windowStart = flowWindowStart(now, weeks);
+    const datedIds = bugs
+      .filter((b) => !isOpenBug(b) && b.updatedAt >= windowStart)
+      .map((b) => b.id);
+    const events =
+      datedIds.length > 0
+        ? await this.prisma.workspaceActivityEvent.findMany({
+            where: {
+              workspaceId,
+              entityType: "ticket",
+              entityId: { in: datedIds },
+              action: "status_changed",
+            },
+            orderBy: { createdAt: "asc" },
+            select: { entityId: true, metadata: true, createdAt: true },
+          })
+        : [];
+
+    return computeBugFlow(bugs, statusMovesFromEvents(events), now, weeks);
   }
 
   /**

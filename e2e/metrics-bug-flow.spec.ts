@@ -1,0 +1,134 @@
+/**
+ * The Metrics page's Bug flow section (ticket ruby.gust): the open-bug
+ * headline and the opened / closed per week chart, the empty state, and that
+ * the section honours the machine-filed switch.
+ *
+ * The fixture seeds no BUG tickets, so this spec makes its own and removes
+ * them by id afterwards.
+ */
+import { test, expect, type Page } from "@playwright/test";
+import type { PrismaClient } from "@prisma/client";
+import { loadDevEnvOrThrow } from "../scripts/dev-fixture/env";
+import { loadFixture } from "./fixture-data";
+
+const fixture = loadFixture();
+const FIRST_PAINT_TIMEOUT = 60_000;
+const DAY = 86_400_000;
+const CLOSED = ["DONE", "DEPLOYED", "ARCHIVED"] as const;
+
+let db: PrismaClient;
+let workspaceId: string;
+let errolId: string;
+const created: string[] = [];
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeAll(async () => {
+  loadDevEnvOrThrow();
+  const { PrismaClient: Client } = await import("@prisma/client");
+  db = new Client();
+  workspaceId = (
+    await db.workspace.findUniqueOrThrow({ where: { slug: fixture.workspaceSlug }, select: { id: true } })
+  ).id;
+  // Errol as the app resolves it (src/server/services/sentry/errol.ts).
+  const email = process.env.SENTRY_BOT_EMAIL ?? "errol@bots.exponential.im";
+  errolId = (
+    await db.user.upsert({ where: { email }, create: { email, name: "Errol" }, update: {}, select: { id: true } })
+  ).id;
+});
+
+test.afterAll(async () => {
+  if (created.length) await db.ticket.deleteMany({ where: { id: { in: created } } });
+  await db.$disconnect();
+});
+
+const openBugs = (opts: { withMachineFiled: boolean }) =>
+  db.ticket.count({
+    where: {
+      product: { workspaceId },
+      type: "BUG",
+      status: { notIn: [...CLOSED] },
+      ...(opts.withMachineFiled ? {} : { createdById: { not: errolId } }),
+    },
+  });
+
+async function openMetrics(page: Page, query = "") {
+  await page.goto(`/w/${fixture.workspaceSlug}/metrics${query}`);
+  const section = page.getByTestId("bug-flow");
+  await expect(section).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  return section;
+}
+
+test("shows an empty state when the workspace has no bugs", async ({ page }) => {
+  const bugs = await db.ticket.count({ where: { product: { workspaceId }, type: "BUG" } });
+  test.skip(bugs > 0, "the local fixture workspace already holds BUG tickets");
+
+  const section = await openMetrics(page, "?machine=include");
+  await expect(section.getByText("No bugs to show")).toBeVisible();
+  await expect(section.getByText("This workspace has no ticket of type Bug yet.")).toBeVisible();
+});
+
+test("shows open bugs and opened vs closed per week, below Delivery flow, and honours the machine-filed switch", async ({ page }) => {
+  const product = await db.product.findFirstOrThrow({
+    where: { workspaceId },
+    select: { id: true, tickets: { take: 1, select: { createdById: true } } },
+  });
+  const personId = product.tickets[0]!.createdById;
+  const now = Date.now();
+  const RUN = now.toString(36);
+  const specs = [
+    { status: "BACKLOG", createdById: personId, ageDays: 2 },
+    { status: "IN_PROGRESS", createdById: personId, ageDays: 20 },
+    { status: "DONE", createdById: personId, ageDays: 30, closedDaysAgo: 9 },
+    { status: "ARCHIVED", createdById: personId, ageDays: 40, closedDaysAgo: 16 },
+    // Machine-filed: left out while the switch is on.
+    { status: "BACKLOG", createdById: errolId, ageDays: 3 },
+  ] as const;
+  for (const [i, spec] of specs.entries()) {
+    const closedAt = "closedDaysAgo" in spec ? new Date(now - spec.closedDaysAgo * DAY) : null;
+    const ticket = await db.ticket.create({
+      data: {
+        productId: product.id,
+        number: 900_000 + (now % 90_000) + i,
+        title: `Bug flow e2e ${RUN} ${i}`,
+        type: "BUG",
+        status: spec.status,
+        createdById: spec.createdById,
+        createdAt: new Date(now - spec.ageDays * DAY),
+        completedAt: closedAt,
+      },
+      select: { id: true },
+    });
+    created.push(ticket.id);
+  }
+
+  const human = await openBugs({ withMachineFiled: false });
+  const all = await openBugs({ withMachineFiled: true });
+  expect(all).toBe(human + 1);
+
+  const section = await openMetrics(page);
+  await expect(section.getByText("Open bugs", { exact: true })).toBeVisible();
+  await expect(section.getByText("open now")).toBeVisible();
+  await expect(section.getByText(String(human), { exact: true }).first()).toBeVisible();
+  await expect(section.getByText("Opened and closed per week")).toBeVisible();
+  await expect(section.getByText("tickets of type Bug that a person filed")).toBeVisible();
+  // No status event was written for the closed bugs, and the section says so.
+  await expect(section.getByText(/no status event/)).toBeVisible();
+
+  // Below Delivery flow, above Where the work goes.
+  const y = async (text: string) =>
+    (await page.getByText(text, { exact: true }).first().boundingBox())!.y;
+  expect(await y("Delivery flow")).toBeLessThan(await y("Bug flow"));
+  expect(await y("Bug flow")).toBeLessThan(await y("Where the work goes"));
+
+  await test.info().attach("metrics-bug-flow", {
+    body: await section.screenshot(),
+    contentType: "image/png",
+  });
+
+  // Switch off: the machine-filed bug is counted.
+  await page.getByText("Leave out machine-filed tickets").click();
+  await expect(page).toHaveURL(/[?&]machine=include/);
+  await expect(section.getByText("every ticket of type Bug")).toBeVisible();
+  await expect(section.getByText(String(all), { exact: true }).first()).toBeVisible();
+});
