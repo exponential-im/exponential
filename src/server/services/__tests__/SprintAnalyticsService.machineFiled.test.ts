@@ -39,6 +39,7 @@ function makeService(opts: {
   tickets?: (where: Where) => Row[];
   events?: Row[];
   errol?: boolean;
+  cycles?: Row[];
 }) {
   const ticketFindMany = vi.fn((args: { where: Where }) =>
     Promise.resolve(opts.tickets?.(args.where) ?? []),
@@ -49,7 +50,7 @@ function makeService(opts: {
     ticket: { findMany: ticketFindMany },
     user: { findUnique: userFindUnique, findMany: vi.fn().mockResolvedValue([]) },
     list: {
-      findMany: vi.fn().mockResolvedValue(CYCLES),
+      findMany: vi.fn().mockResolvedValue(opts.cycles ?? CYCLES),
       findUniqueOrThrow: vi.fn().mockResolvedValue({ ...CYCLES[0], workspaceId: "ws-1" }),
     },
     workspace: { findUnique: vi.fn().mockResolvedValue({ effortUnit: "T_SHIRT" }) },
@@ -166,6 +167,34 @@ describe("machine-filed switch: getContributions", () => {
     const counts = assigned(result.rows);
     expect(counts.u1).toBe(1);
     expect(counts.unassigned ?? 0).toBe(0);
+  });
+});
+
+describe("machine-filed switch: getContributions time", () => {
+  // Dated, so the time lookup runs.
+  const cycles = [
+    { ...CYCLES[0], startDate: new Date("2026-01-01"), endDate: new Date("2026-01-14") },
+  ];
+  const tickets = () => [
+    { cycleId: "c1", status: "DONE", points: 1, assigneeId: "u1", createdById: "u1" },
+  ];
+  const timeWhere = (mock: ReturnType<typeof makeService>["timeEntryFindMany"]) =>
+    (mock.mock.calls[0]![0] as { where: Where }).where;
+
+  it("leaves out time logged on Errol's tickets when on, and keeps time with no ticket", async () => {
+    const { service, timeEntryFindMany } = makeService({ tickets, cycles });
+    await service.getContributions("ws-1", undefined, ON);
+    // NOT over the relation: an Action with no ticket does not match it.
+    expect(timeWhere(timeEntryFindMany)).toMatchObject({
+      workspaceId: "ws-1",
+      NOT: { action: { ticket: { createdById: ERROL } } },
+    });
+  });
+
+  it("does not restrict the time query when off", async () => {
+    const { service, timeEntryFindMany } = makeService({ tickets, cycles });
+    await service.getContributions("ws-1");
+    expect(timeWhere(timeEntryFindMany)).not.toHaveProperty("NOT");
   });
 });
 

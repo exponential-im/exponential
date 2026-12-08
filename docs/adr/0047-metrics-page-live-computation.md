@@ -167,8 +167,9 @@ team's delivery.
   without creating the user.
 - The switch is **page-wide**. One control in the page header, next to the member filter, applies
   to every ticket-based number: the current cycle cards, Delivery flow (throughput, cycle time,
-  completed per week, size versus actual), Where the work goes (and the time logged on those
-  tickets), Trends and People. It is one option, `excludeMachineFiled`, on the same filter object as
+  completed per week, size versus actual), Where the work goes, Trends and People. Time logged on a
+  machine-filed ticket is left out with the ticket, in Where the work goes and in People; time on
+  an Action with no ticket stays. It is one option, `excludeMachineFiled`, on the same filter object as
   `memberIds`, so the two combine. PR turnaround is not ticket-based and does not change.
 - The state is in the URL, like `?members=`. The default needs no parameter; `?machine=include`
   turns the switch off.

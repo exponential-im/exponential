@@ -1369,6 +1369,11 @@ export class SprintAnalyticsService {
               // Exclusive end, matching the cycle's untracked-work metric.
               startedAt: { gte: span.start, lt: span.end },
               endedAt: { not: null },
+              // Time on a machine-filed ticket goes with the ticket, as in
+              // "Where the work goes". Time on an Action with no ticket stays.
+              ...(machineAuthorId
+                ? { NOT: { action: { ticket: { createdById: machineAuthorId } } } }
+                : {}),
             },
             select: { userId: true, startedAt: true, endedAt: true },
           })
