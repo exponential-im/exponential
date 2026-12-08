@@ -53,7 +53,8 @@ test("the machine-filed switch is on by default, lives in the URL and says what 
   await expect(label).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
   await expect(toggle).toBeChecked();
   expect(new URL(page.url()).searchParams.has("machine")).toBe(false);
-  await expect(page.getByTestId("machine-filed-note")).toContainText("machine-filed tickets");
+  // "1 machine-filed ticket" or "N machine-filed tickets", whatever the local data holds.
+  await expect(page.getByTestId("machine-filed-note")).toContainText(/machine-filed tickets?/);
 
   await label.click();
   await expect(page).toHaveURL(/[?&]machine=include/);

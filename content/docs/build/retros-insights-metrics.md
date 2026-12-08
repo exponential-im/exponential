@@ -56,6 +56,15 @@ Insights also arrive on their own: a public [form](/docs/crm/pipeline-forms-broa
 
 **Metrics by cycle** draws the trend once two cycles have tickets; **Cycle breakdown** repeats the numbers for one chosen cycle. Turnaround stays empty until a tracked repository sends pull request events; see [GitHub, Google & Monday.com](/docs/integrations/github-google-monday).
 
+### Bug flow
+
+**Bug flow** sits below Delivery flow. It counts tickets of type **Bug** in the workspace.
+
+- **Open bugs** is the number of bugs open now. A bug is open until it is Done, Deployed or Archived.
+- **Opened and closed per week** covers the last 12 weeks, oldest first. Opened is the day the bug was created. Closed is the day it last moved to Done, Deployed or Archived. A bug that was reopened and closed again counts once, at its later close. The last week ends today and is marked with `*`, because it is not over yet.
+
+When more bugs are opened than closed for several weeks, the number of open bugs grows. The section follows the member filter and the machine-filed switch.
+
 ### Leave out machine-filed tickets
 
 The page header has a switch, **Leave out machine-filed tickets**, next to the member filter. A machine-filed ticket is one that an integration created from an alert or an error report, for example a Sentry bug. These tickets are filed by a system user called Errol.

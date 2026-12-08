@@ -188,3 +188,28 @@ team's delivery.
 **Consequences.** Still computed live; nothing is stored. A workspace where Errol has filed nothing
 sees the same page with the switch on or off. A ticket that a person files by hand from an alert
 counts as person-filed, which is the intent: someone chose to file it.
+
+## Amendment (2026-12-08): Bug flow
+
+**Problem.** The page showed how much work is delivered. It did not show whether a team keeps up
+with its bugs.
+
+**Decision.**
+- A new tier, **Bug flow**, sits below Delivery flow. It covers tickets of type `BUG` in the
+  workspace: the number of bugs open now, and bugs opened against bugs closed per week over the same
+  trailing 12 weekly windows as Delivery flow. New procedure `sprintAnalytics.getBugFlow` →
+  `SprintAnalyticsService.getBugFlow`.
+- The arithmetic lives in **one module**, `src/server/services/bugFlow.ts`, as pure functions that
+  reuse the week buckets and event reading of `deliveryFlow.ts`.
+- **Closed** and **fixed** are different words. A bug is *closed* when it is `DONE`, `DEPLOYED` or
+  `ARCHIVED`, and *open* otherwise. It is *fixed* only when it is `DONE` or `DEPLOYED`: an archived
+  bug was closed without a fix.
+- **Opened** is the creation date. **Closed** is the first move into a closed status after the last
+  reopen, read from the event log. The ticket's current status decides whether a bug is closed; the
+  log only dates it. A closed bug with no usable status event is dated by `completedAt`, then by its
+  last save, and the section says how many were dated that way. A reopened bug is open again, and its
+  later close counts once.
+- The section honours the member filter (by assignee) and the machine-filed switch.
+
+**Consequences.** Still computed live; nothing is stored. The last weekly window ends at the end of
+today, so the section marks it as not over yet.

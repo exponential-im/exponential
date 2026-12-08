@@ -21,6 +21,7 @@ import {
 } from "~/server/services/SprintAnalyticsService";
 import { githubActivityService } from "~/server/services/GitHubActivityService";
 import type { DeliveryFlowResult } from "~/server/services/deliveryFlow";
+import type { BugFlowResult } from "~/server/services/bugFlow";
 import type { LabelBreakdownResult, LabelTrendPoint } from "~/server/services/labelBreakdown";
 
 /**
@@ -252,6 +253,29 @@ export const sprintAnalyticsRouter = createTRPCRouter({
       await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
 
       return sprintAnalyticsService.getDeliveryFlow(input.workspaceId, {
+        weeks: input.weeks,
+        memberIds: input.memberIds,
+        excludeMachineFiled: input.excludeMachineFiled,
+      });
+    }),
+
+  /**
+   * Metrics page (UI): Bug flow — open bugs now, and bugs opened against bugs
+   * closed per week over the trailing window, for tickets of type BUG. Honours
+   * the member filter and the machine-filed switch. Enforces membership.
+   */
+  getBugFlow: protectedProcedure
+    .input(
+      z.object({
+        workspaceId: z.string().min(1),
+        weeks: z.number().int().min(4).max(26).optional(),
+        memberIds: memberIdsInput,
+        excludeMachineFiled: excludeMachineFiledInput,
+      }),
+    )
+    .query(async ({ ctx, input }): Promise<BugFlowResult> => {
+      await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
+      return sprintAnalyticsService.getBugFlow(input.workspaceId, {
         weeks: input.weeks,
         memberIds: input.memberIds,
         excludeMachineFiled: input.excludeMachineFiled,
