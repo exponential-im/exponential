@@ -9,9 +9,11 @@ import {
 import {
   computeDeliveryFlow,
   flowWindowStart,
+  completedInWindowIds,
   statusMovesFromEvents,
   type DeliveryFlowResult,
   type DeliveryFlowTicket,
+  type StatusMove,
 } from "~/server/services/deliveryFlow";
 import {
   computeLabelBreakdown,
@@ -24,6 +26,7 @@ import {
 import { ticketDisplayId, ticketUrlId } from "~/lib/fun-ids";
 import { PILLAR_CATEGORY } from "~/types/tag";
 import { effortToLabel, type EffortUnit } from "~/types/effort";
+import { findErrolId } from "~/server/services/sentry/errol";
 
 export interface SprintMetricsResult {
   sprintId: string;
@@ -175,9 +178,26 @@ export interface AllCyclesMetricsResult {
  * the member it's **assigned** to; a PR/commit toward the member whose GitHub
  * login authored it (see `resolveGithubLogins`); a time entry toward the
  * member who logged it. Absent or empty `memberIds` means the whole workspace.
+ *
+ * `excludeMachineFiled` leaves out every ticket the Errol system user created
+ * (alerts and error reports filed by an integration), and the time logged on
+ * those tickets. It is the page-wide switch of ADR-0047; off means every
+ * number is computed exactly as before the switch existed.
  */
 export interface MetricsMemberFilter {
   memberIds?: string[];
+  excludeMachineFiled?: boolean;
+}
+
+/** What the machine-filed switch leaves out over the trailing window. */
+export interface MachineFiledSummary {
+  weeks: number;
+  /** Machine-filed tickets created or completed in the window. */
+  tickets: number;
+  /** Of those, created in the window. */
+  created: number;
+  /** Of those, completed in the window (same dating as Delivery flow). */
+  completed: number;
 }
 
 /** One person's contribution over the chosen cycle(s). */
@@ -355,6 +375,15 @@ export class SprintAnalyticsService {
     if (!memberIds) return null;
     const logins = await resolveGithubLogins(this.prisma, workspaceId, memberIds);
     return new Set([...logins.values()].map((l) => l.toLowerCase()));
+  }
+
+  /**
+   * Errol's user id when the machine-filed switch is on, else null. Null also
+   * when Errol does not exist yet: nothing was machine-filed, so there is
+   * nothing to leave out. Off costs no query.
+   */
+  private async machineAuthorId(filter?: MetricsMemberFilter): Promise<string | null> {
+    return filter?.excludeMachineFiled ? findErrolId(this.prisma) : null;
   }
 
   /**
@@ -1116,10 +1145,19 @@ export class SprintAnalyticsService {
     // where they had nothing) instead of silently dropping cycles.
     const tickets = await this.prisma.ticket.findMany({
       where: { cycleId: { in: cycles.map((c) => c.id) } },
-      select: { cycleId: true, status: true, points: true, assigneeId: true },
+      select: {
+        cycleId: true,
+        status: true,
+        points: true,
+        assigneeId: true,
+        createdById: true,
+      },
     });
     const memberIds = filterMemberIds(filter);
     const memberSet = memberIds ? new Set(memberIds) : null;
+    // Like the member filter, machine-filed tickets are dropped after the
+    // fetch: a cycle holding only those stays on the chart, at zero.
+    const machineAuthorId = await this.machineAuthorId(filter);
 
     const ticketsByCycle = new Map<
       string,
@@ -1137,6 +1175,7 @@ export class SprintAnalyticsService {
       if (memberSet && !(ticket.assigneeId && memberSet.has(ticket.assigneeId))) {
         continue;
       }
+      if (machineAuthorId && ticket.createdById === machineAuthorId) continue;
       const points = ticket.points ?? 0;
       bucket.total += 1;
       bucket.totalPoints += points;
@@ -1257,7 +1296,9 @@ export class SprintAnalyticsService {
   async getContributions(
     workspaceId: string,
     cycleId?: string,
+    opts?: Pick<MetricsMemberFilter, "excludeMachineFiled">,
   ): Promise<ContributionsResult> {
+    const machineAuthorId = await this.machineAuthorId(opts);
     const cyclesInWorkspace = await this.prisma.list.findMany({
       where: {
         workspaceId,
@@ -1270,7 +1311,13 @@ export class SprintAnalyticsService {
     const [tickets, directMembers, teamMembers] = await Promise.all([
       this.prisma.ticket.findMany({
         where: { cycleId: { in: cyclesInWorkspace.map((c) => c.id) } },
-        select: { cycleId: true, status: true, points: true, assigneeId: true },
+        select: {
+          cycleId: true,
+          status: true,
+          points: true,
+          assigneeId: true,
+          createdById: true,
+        },
       }),
       this.prisma.workspaceUser.findMany({
         where: { workspaceId },
@@ -1322,6 +1369,11 @@ export class SprintAnalyticsService {
               // Exclusive end, matching the cycle's untracked-work metric.
               startedAt: { gte: span.start, lt: span.end },
               endedAt: { not: null },
+              // Time on a machine-filed ticket goes with the ticket, as in
+              // "Where the work goes". Time on an Action with no ticket stays.
+              ...(machineAuthorId
+                ? { NOT: { action: { ticket: { createdById: machineAuthorId } } } }
+                : {}),
             },
             select: { userId: true, startedAt: true, endedAt: true },
           })
@@ -1377,6 +1429,9 @@ export class SprintAnalyticsService {
 
     for (const ticket of tickets) {
       if (!ticket.cycleId || !scopedCycleIds.has(ticket.cycleId)) continue;
+      // Dropped here, not in the query: the cycle scope above mirrors the
+      // roll-up, which keeps a cycle that holds only machine-filed tickets.
+      if (machineAuthorId && ticket.createdById === machineAuthorId) continue;
       const row = rowFor(ticket.assigneeId);
       const points = ticket.points ?? 0;
       row.assignedTickets += 1;
@@ -1467,9 +1522,13 @@ export class SprintAnalyticsService {
   ): Promise<LabelBreakdownResult> {
     const memberIds = filterMemberIds(opts);
     const cycleId = opts?.cycleId;
-    const ticketScope: Prisma.TicketWhereInput = cycleId
-      ? { cycleId, product: { workspaceId } }
-      : { product: { workspaceId } };
+    const machineAuthorId = await this.machineAuthorId(opts);
+    // In the scope, so time logged on a machine-filed ticket is left out too.
+    const ticketScope: Prisma.TicketWhereInput = {
+      ...(cycleId ? { cycleId } : {}),
+      product: { workspaceId },
+      ...(machineAuthorId ? { createdById: { not: machineAuthorId } } : {}),
+    };
     const { tickets, timeEntries } = await this.loadBreakdownInputs(ticketScope, memberIds);
     return computeLabelBreakdown(tickets, timeEntries);
   }
@@ -1497,8 +1556,13 @@ export class SprintAnalyticsService {
     if (recent.length === 0) return [];
     const cycles = [...recent].reverse();
 
+    const machineAuthorId = await this.machineAuthorId(opts);
     const { tickets, timeEntries } = await this.loadBreakdownInputs(
-      { cycleId: { in: cycles.map((c) => c.id) }, product: { workspaceId } },
+      {
+        cycleId: { in: cycles.map((c) => c.id) },
+        product: { workspaceId },
+        ...(machineAuthorId ? { createdById: { not: machineAuthorId } } : {}),
+      },
       memberIds,
     );
     return computeLabelTrend(cycles, tickets, timeEntries);
@@ -1642,11 +1706,13 @@ export class SprintAnalyticsService {
     });
 
     const memberIds = filterMemberIds(filter);
+    const machineAuthorId = await this.machineAuthorId(filter);
 
     const tickets = await this.prisma.ticket.findMany({
       where: {
         cycleId: listId,
         ...(memberIds ? { assigneeId: { in: memberIds } } : {}),
+        ...(machineAuthorId ? { createdById: { not: machineAuthorId } } : {}),
       },
       select: { status: true, points: true },
     });
@@ -1754,7 +1820,7 @@ export class SprintAnalyticsService {
   ): Promise<DeliveryFlowResult> {
     const weeks = opts?.weeks ?? 12;
     const now = new Date();
-    const memberIds = filterMemberIds(opts);
+    const machineAuthorId = await this.machineAuthorId(opts);
 
     const workspace = await this.prisma.workspace.findUnique({
       where: { id: workspaceId },
@@ -1762,6 +1828,68 @@ export class SprintAnalyticsService {
     });
     const unit: EffortUnit = workspace?.effortUnit ?? "STORY_POINTS";
 
+    const { tickets, moves } = await this.loadFlowInputs(workspaceId, now, weeks, {
+      memberIds: filterMemberIds(opts),
+      createdById: machineAuthorId ? { not: machineAuthorId } : undefined,
+    });
+
+    return computeDeliveryFlow(tickets, moves, now, weeks, {
+      sizeLabel: (points) => effortToLabel(points, unit),
+    });
+  }
+
+  /**
+   * How many tickets the machine-filed switch leaves out over the trailing
+   * `weeks` weeks: Errol's tickets created in the window, plus the ones
+   * completed in it (dated exactly as Delivery flow dates them, so
+   * `completed` is the difference the switch makes to that chart). The member
+   * filter narrows it by assignee like every other number.
+   */
+  async getMachineFiledSummary(
+    workspaceId: string,
+    opts?: { weeks?: number } & Pick<MetricsMemberFilter, "memberIds">,
+  ): Promise<MachineFiledSummary> {
+    const weeks = opts?.weeks ?? 12;
+    const now = new Date();
+    const none: MachineFiledSummary = { weeks, tickets: 0, created: 0, completed: 0 };
+    const errolId = await findErrolId(this.prisma);
+    if (!errolId) return none;
+
+    const memberIds = filterMemberIds(opts);
+    const windowStart = flowWindowStart(now, weeks);
+    const [createdRows, flow] = await Promise.all([
+      this.prisma.ticket.findMany({
+        where: {
+          product: { workspaceId },
+          createdById: errolId,
+          createdAt: { gte: windowStart },
+          ...(memberIds ? { assigneeId: { in: memberIds } } : {}),
+        },
+        select: { id: true },
+      }),
+      this.loadFlowInputs(workspaceId, now, weeks, { memberIds, createdById: errolId }),
+    ]);
+
+    const completedIds = completedInWindowIds(flow.tickets, flow.moves, now, weeks);
+    const all = new Set([...createdRows.map((t) => t.id), ...completedIds]);
+    return {
+      weeks,
+      tickets: all.size,
+      created: createdRows.length,
+      completed: completedIds.length,
+    };
+  }
+
+  /**
+   * Rows behind Delivery flow: the workspace's completed tickets that could
+   * have finished in the window, and their status moves, oldest first.
+   */
+  private async loadFlowInputs(
+    workspaceId: string,
+    now: Date,
+    weeks: number,
+    scope: { memberIds: string[] | null; createdById?: Prisma.TicketWhereInput["createdById"] },
+  ): Promise<{ tickets: DeliveryFlowTicket[]; moves: StatusMove[] }> {
     // A ticket finished inside the window was saved at or after its finish,
     // so `updatedAt >= windowStart` is a safe superset of the tickets that
     // count; computeDeliveryFlow drops the ones whose finish event is older.
@@ -1770,7 +1898,8 @@ export class SprintAnalyticsService {
         product: { workspaceId },
         status: { in: ["DONE", "DEPLOYED"] },
         updatedAt: { gte: flowWindowStart(now, weeks) },
-        ...(memberIds ? { assigneeId: { in: memberIds } } : {}),
+        ...(scope.memberIds ? { assigneeId: { in: scope.memberIds } } : {}),
+        ...(scope.createdById !== undefined ? { createdById: scope.createdById } : {}),
       },
       select: {
         id: true,
@@ -1812,9 +1941,7 @@ export class SprintAnalyticsService {
           })
         : [];
 
-    return computeDeliveryFlow(tickets, statusMovesFromEvents(events), now, weeks, {
-      sizeLabel: (points) => effortToLabel(points, unit),
-    });
+    return { tickets, moves: statusMovesFromEvents(events) };
   }
 }
 

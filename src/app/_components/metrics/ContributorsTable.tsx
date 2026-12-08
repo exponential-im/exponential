@@ -23,6 +23,7 @@ import { IconBrandGithub, IconUsers } from '@tabler/icons-react';
 import { useWorkspace } from '~/providers/WorkspaceProvider';
 import { api, type RouterOutputs } from '~/trpc/react';
 import { formatMinutes } from './format';
+import { useMachineFiledFilter } from './MachineFiledSwitch';
 
 type ContributorRow =
   RouterOutputs['sprintAnalytics']['getContributions']['rows'][number];
@@ -47,9 +48,11 @@ export function ContributorsTable({
   memberIds: string[];
   onToggleMember: (userId: string) => void;
 }) {
+  const [excludeMachineFiled] = useMachineFiledFilter();
   const { data, isLoading } = api.sprintAnalytics.getContributions.useQuery({
     workspaceId,
     cycleId,
+    excludeMachineFiled,
   });
 
   const { userRole } = useWorkspace();

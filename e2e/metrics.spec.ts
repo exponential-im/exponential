@@ -44,3 +44,27 @@ test("metrics page shows delivery flow above the per-cycle trends and people", a
 
   await attachScreenshot(page, "metrics-delivery-flow");
 });
+
+test("the machine-filed switch is on by default, lives in the URL and says what it leaves out", async ({ page }) => {
+  await page.goto(`/w/${fixture.workspaceSlug}/metrics`);
+  const toggle = page.getByRole("switch", { name: "Leave out machine-filed tickets" });
+  // Mantine hides the input behind its track: wait for the label, click the label.
+  const label = page.getByText("Leave out machine-filed tickets");
+  await expect(label).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  await expect(toggle).toBeChecked();
+  expect(new URL(page.url()).searchParams.has("machine")).toBe(false);
+  await expect(page.getByTestId("machine-filed-note")).toContainText("machine-filed tickets");
+
+  await label.click();
+  await expect(page).toHaveURL(/[?&]machine=include/);
+  await expect(toggle).not.toBeChecked();
+  await attachScreenshot(page, "metrics-machine-filed-off");
+
+  // A shared link opens the same view, and the member filter is kept.
+  await page.goto(`/w/${fixture.workspaceSlug}/metrics?machine=include&members=nobody`);
+  await expect(toggle).not.toBeChecked({ timeout: FIRST_PAINT_TIMEOUT });
+  await label.click();
+  await expect(page).not.toHaveURL(/machine=/);
+  await expect(page).toHaveURL(/members=nobody/);
+  await expect(toggle).toBeChecked();
+});

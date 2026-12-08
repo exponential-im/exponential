@@ -31,6 +31,11 @@ import { ContributorTrendChart } from './ContributorTrendChart';
 import { formatHours, formatMinutes } from './format';
 import { ContributorsTable } from './ContributorsTable';
 import { MemberFilter, useMemberFilter } from './MemberFilter';
+import {
+  MachineFiledNote,
+  MachineFiledSwitch,
+  useMachineFiledFilter,
+} from './MachineFiledSwitch';
 import { StatCard } from './StatCard';
 import { DeliveryFlowSection } from './DeliveryFlowSection';
 import { LabelBreakdownSection } from './LabelBreakdownSection';
@@ -57,6 +62,7 @@ const ALL_TIME = 'all';
 export function MetricsDashboard() {
   const { workspace, workspaceId } = useWorkspace();
   const [memberIds, setMemberIds] = useMemberFilter();
+  const [excludeMachineFiled] = useMachineFiledFilter();
   // Unfiltered requests keep the exact same query key as before the filter
   // existed, so the default view shares its cache.
   const memberFilter = memberIds.length > 0 ? memberIds : undefined;
@@ -100,13 +106,14 @@ export function MetricsDashboard() {
       workspaceId: workspaceId ?? '',
       cycleId: selectedCycleId ?? undefined,
       memberIds: memberFilter,
+      excludeMachineFiled,
     },
     { enabled: !!workspaceId, placeholderData: keepWhileSameCycle(selectedCycleId ?? undefined) },
   );
 
   const { data: allCycles, isLoading: allCyclesLoading } =
     api.sprintAnalytics.getAllCyclesMetrics.useQuery(
-      { workspaceId: workspaceId ?? '', memberIds: memberFilter },
+      { workspaceId: workspaceId ?? '', memberIds: memberFilter, excludeMachineFiled },
       { enabled: !!workspaceId, placeholderData: keepPreviousData },
     );
 
@@ -165,8 +172,11 @@ export function MetricsDashboard() {
               value={memberIds}
               onChange={setMemberIds}
             />
+            <MachineFiledSwitch />
           </Group>
         </Group>
+
+        <MachineFiledNote workspaceId={workspaceId} memberIds={memberIds} />
 
         {isLoading || !workspaceId ? (
           <LoadingState />
@@ -469,9 +479,11 @@ function GithubLinkNotice({
   memberIds: string[];
 }) {
   // Same query (and cache entry) as the all-cycles Contributors table.
+  const [excludeMachineFiled] = useMachineFiledFilter();
   const { data } = api.sprintAnalytics.getContributions.useQuery({
     workspaceId,
     cycleId: undefined,
+    excludeMachineFiled,
   });
   if (memberIds.length === 0 || !data) return null;
 

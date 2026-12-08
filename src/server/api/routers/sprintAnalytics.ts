@@ -16,6 +16,7 @@ import {
   type CycleSummary,
   type CycleTicketMetricsResult,
   type CycleVelocityPoint,
+  type MachineFiledSummary,
   type PrTurnaroundResult,
 } from "~/server/services/SprintAnalyticsService";
 import { githubActivityService } from "~/server/services/GitHubActivityService";
@@ -88,6 +89,13 @@ async function resolveCycleId(
 const memberIdsInput = z.array(z.string().min(1)).max(100).optional();
 
 /**
+ * The Metrics page's machine-filed switch: true leaves out tickets the Errol
+ * system user created. Omitted means false, so a caller that never heard of
+ * the switch gets the numbers it always got. See ADR-0047.
+ */
+const excludeMachineFiledInput = z.boolean().optional();
+
+/**
  * Sprint analytics tRPC router.
  *
  * Exposes SprintAnalyticsService + GitHubActivityService as API endpoints.
@@ -127,12 +135,14 @@ export const sprintAnalyticsRouter = createTRPCRouter({
       z.object({
         workspaceId: z.string().min(1),
         memberIds: memberIdsInput,
+        excludeMachineFiled: excludeMachineFiledInput,
       }),
     )
     .query(async ({ ctx, input }): Promise<AllCyclesMetricsResult> => {
       await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
       return sprintAnalyticsService.getAllCyclesMetrics(input.workspaceId, {
         memberIds: input.memberIds,
+        excludeMachineFiled: input.excludeMachineFiled,
       });
     }),
 
@@ -147,6 +157,7 @@ export const sprintAnalyticsRouter = createTRPCRouter({
       z.object({
         workspaceId: z.string().min(1),
         cycleId: z.string().optional(),
+        excludeMachineFiled: excludeMachineFiledInput,
       }),
     )
     .query(async ({ ctx, input }): Promise<ContributionsResult> => {
@@ -159,6 +170,7 @@ export const sprintAnalyticsRouter = createTRPCRouter({
       return sprintAnalyticsService.getContributions(
         input.workspaceId,
         cycleId ?? undefined,
+        { excludeMachineFiled: input.excludeMachineFiled },
       );
     }),
 
@@ -178,6 +190,7 @@ export const sprintAnalyticsRouter = createTRPCRouter({
         workspaceId: z.string().min(1),
         cycleId: z.string().optional(),
         memberIds: memberIdsInput,
+        excludeMachineFiled: excludeMachineFiledInput,
       }),
     )
     .query(async ({ ctx, input }): Promise<CycleTicketMetricsResult | null> => {
@@ -192,6 +205,7 @@ export const sprintAnalyticsRouter = createTRPCRouter({
 
       return sprintAnalyticsService.getCycleTicketMetrics(cycleId, {
         memberIds: input.memberIds,
+        excludeMachineFiled: input.excludeMachineFiled,
       });
     }),
 
@@ -231,12 +245,35 @@ export const sprintAnalyticsRouter = createTRPCRouter({
         workspaceId: z.string().min(1),
         weeks: z.number().int().min(4).max(26).optional(),
         memberIds: memberIdsInput,
+        excludeMachineFiled: excludeMachineFiledInput,
       }),
     )
     .query(async ({ ctx, input }): Promise<DeliveryFlowResult> => {
       await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
 
       return sprintAnalyticsService.getDeliveryFlow(input.workspaceId, {
+        weeks: input.weeks,
+        memberIds: input.memberIds,
+        excludeMachineFiled: input.excludeMachineFiled,
+      });
+    }),
+
+  /**
+   * Metrics page (UI): how many machine-filed tickets (created by Errol) were
+   * created or completed in the trailing window, so the page can say what its
+   * switch leaves out. Enforces workspace membership.
+   */
+  getMachineFiledSummary: protectedProcedure
+    .input(
+      z.object({
+        workspaceId: z.string().min(1),
+        weeks: z.number().int().min(4).max(26).optional(),
+        memberIds: memberIdsInput,
+      }),
+    )
+    .query(async ({ ctx, input }): Promise<MachineFiledSummary> => {
+      await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
+      return sprintAnalyticsService.getMachineFiledSummary(input.workspaceId, {
         weeks: input.weeks,
         memberIds: input.memberIds,
       });
@@ -285,6 +322,7 @@ export const sprintAnalyticsRouter = createTRPCRouter({
         workspaceId: z.string().min(1),
         cycleId: z.string().optional(),
         memberIds: memberIdsInput,
+        excludeMachineFiled: excludeMachineFiledInput,
       }),
     )
     .query(async ({ ctx, input }): Promise<LabelBreakdownResult> => {
@@ -297,6 +335,7 @@ export const sprintAnalyticsRouter = createTRPCRouter({
       return sprintAnalyticsService.getLabelBreakdown(input.workspaceId, {
         cycleId: cycleId ?? undefined,
         memberIds: input.memberIds,
+        excludeMachineFiled: input.excludeMachineFiled,
       });
     }),
 
@@ -306,12 +345,14 @@ export const sprintAnalyticsRouter = createTRPCRouter({
       z.object({
         workspaceId: z.string().min(1),
         memberIds: memberIdsInput,
+        excludeMachineFiled: excludeMachineFiledInput,
       }),
     )
     .query(async ({ ctx, input }): Promise<LabelTrendPoint[]> => {
       await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
       return sprintAnalyticsService.getLabelTrend(input.workspaceId, {
         memberIds: input.memberIds,
+        excludeMachineFiled: input.excludeMachineFiled,
       });
     }),
 

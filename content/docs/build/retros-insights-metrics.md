@@ -4,7 +4,7 @@ description: "The rest of a product's tabs: retrospectives per cycle, the insigh
 section: build
 order: 2
 icon: IconChartBar
-updated: 2026-10-23
+updated: 2026-12-08
 ---
 
 Beyond the backlog, a product keeps three kinds of memory. **Retrospectives** record what a cycle taught you. **Insights** are the evidence behind the roadmap: pain points, feedback, personas, journeys and competitive observations, captured directly or through research sessions and public forms. **Metrics** is a read-only dashboard of how the product is delivering, cycle by cycle. All three need the Product Management plugin; see [Products](/docs/build/products).
@@ -55,6 +55,14 @@ Insights also arrive on their own: a public [form](/docs/crm/pipeline-forms-broa
 | **PRs merged** and **turnaround** | Pull requests merged in the cycle window and the average time from opened to merged, from GitHub pull request events |
 
 **Metrics by cycle** draws the trend once two cycles have tickets; **Cycle breakdown** repeats the numbers for one chosen cycle. Turnaround stays empty until a tracked repository sends pull request events; see [GitHub, Google & Monday.com](/docs/integrations/github-google-monday).
+
+### Leave out machine-filed tickets
+
+The page header has a switch, **Leave out machine-filed tickets**, next to the member filter. A machine-filed ticket is one that an integration created from an alert or an error report, for example a Sentry bug. These tickets are filed by a system user called Errol.
+
+The switch is on by default. Every ticket number on the page then leaves those tickets out: the cycle cards, Delivery flow, Where the work goes, Trends and People. A line under the header says how many machine-filed tickets were created or completed in the last 12 weeks. Turn the switch off to see the raw numbers. The switch is kept in the page address, so a link you share opens the same view, and it works together with the member filter.
+
+Pull request numbers do not change with the switch, because they count pull requests, not tickets.
 
 ## How it connects
 
