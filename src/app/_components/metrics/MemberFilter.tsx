@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Avatar, Group, MultiSelect, Text } from '@mantine/core';
 import { IconUsers } from '@tabler/icons-react';
 import { api } from '~/trpc/react';
+import { useMachineFiledFilter } from './MachineFiledSwitch';
 
 const PARAM = 'members';
 
@@ -54,8 +55,9 @@ export function MemberFilter({
 
   // Same query (and cache entry) as the all-cycles Contributors table — it
   // knows former members who still hold assigned tickets or logged time.
+  const [excludeMachineFiled] = useMachineFiledFilter();
   const { data: contributions } = api.sprintAnalytics.getContributions.useQuery(
-    { workspaceId: workspaceId ?? '' },
+    { workspaceId: workspaceId ?? '', excludeMachineFiled },
     { enabled: !!workspaceId },
   );
 

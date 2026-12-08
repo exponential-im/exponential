@@ -7,6 +7,7 @@ import { getPublicBaseUrlFromEnv } from "~/lib/urls";
 import { buildBugBody, type SentryBug } from "./sentryPayload";
 import { notifyZulipOfSentryBug } from "./sentryZulip";
 import { notifyMatrixOfSentryBug } from "./sentryMatrix";
+import { errolIdentity } from "./errol";
 
 /**
  * Ingests a normalized {@link SentryBug} as a Bug Ticket in Exponential.
@@ -34,16 +35,12 @@ export function resolveBugProductId(): string {
   return process.env.SENTRY_BUG_PRODUCT_ID ?? DEFAULT_BUG_PRODUCT_ID;
 }
 
-const DEFAULT_BOT_EMAIL = "errol@bots.exponential.im";
-const DEFAULT_BOT_NAME = "Errol";
-
 /**
  * Find-or-create the Errol system user. A real `User` row that never signs in
  * and is not a `WorkspaceUser` — it exists purely to author Sentry-filed bugs.
  */
 async function findOrCreateErrol(db: PrismaClient): Promise<{ id: string }> {
-  const email = process.env.SENTRY_BOT_EMAIL ?? DEFAULT_BOT_EMAIL;
-  const name = process.env.SENTRY_BOT_NAME ?? DEFAULT_BOT_NAME;
+  const { email, name } = errolIdentity();
 
   return db.user.upsert({
     where: { email },

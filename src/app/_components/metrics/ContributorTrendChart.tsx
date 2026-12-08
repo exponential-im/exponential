@@ -13,6 +13,7 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '~/trpc/react';
+import { useMachineFiledFilter } from './MachineFiledSwitch';
 
 type MetricKey = 'completedTickets' | 'completedPoints' | 'mergedPrs' | 'completionRate';
 
@@ -65,9 +66,14 @@ export function ContributorTrendChart({
   const focus = cycles.find((c) => c.cycleId === focusCycleId);
   const pickScope = `${focus?.cycleId ?? ''}|${[...memberIds].sort().join(',')}`;
 
+  const [excludeMachineFiled] = useMachineFiledFilter();
   const results = api.useQueries((t) =>
     cycles.map((c) =>
-      t.sprintAnalytics.getContributions({ workspaceId, cycleId: c.cycleId }),
+      t.sprintAnalytics.getContributions({
+        workspaceId,
+        cycleId: c.cycleId,
+        excludeMachineFiled,
+      }),
     ),
   );
   const isLoading = results.some((r) => r.isLoading);

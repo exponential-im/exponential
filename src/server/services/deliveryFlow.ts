@@ -269,6 +269,43 @@ export interface DeliveryFlowResult {
 }
 
 /**
+ * The completed tickets whose finish falls in the trailing `weeks` weeks.
+ * Finish time is the event-log finish, else `completedAt`, else `updatedAt`.
+ */
+function completedInWindow(
+  tickets: DeliveryFlowTicket[],
+  moves: StatusMove[],
+  now: Date,
+  weeks: number,
+): { id: string; finishedAt: Date; byEvent: boolean; ticket: DeliveryFlowTicket }[] {
+  const finished = finishedAtFromEvents(moves);
+  const endOfToday = startOfUtcDay(now) + DAY;
+  const windowStart = flowWindowStart(now, weeks).getTime();
+
+  const inWindow: { id: string; finishedAt: Date; byEvent: boolean; ticket: DeliveryFlowTicket }[] = [];
+  for (const t of tickets) {
+    if (!COMPLETED.has(t.status)) continue;
+    const byEvent = finished.get(t.id);
+    const at = byEvent ?? t.completedAt ?? t.updatedAt;
+    const ms = at.getTime();
+    if (ms >= windowStart && ms < endOfToday) {
+      inWindow.push({ id: t.id, finishedAt: at, byEvent: byEvent !== undefined, ticket: t });
+    }
+  }
+  return inWindow;
+}
+
+/** Ids of the tickets `computeDeliveryFlow` counts as completed in the window. */
+export function completedInWindowIds(
+  tickets: DeliveryFlowTicket[],
+  moves: StatusMove[],
+  now: Date,
+  weeks = 12,
+): string[] {
+  return completedInWindow(tickets, moves, now, weeks).map((t) => t.id);
+}
+
+/**
  * Throughput and cycle time over the trailing `weeks` weeks (ending today).
  *
  * A ticket's finish time is its event-log finish, else `completedAt`, else
@@ -283,21 +320,8 @@ export function computeDeliveryFlow(
   weeks = 12,
   opts?: { sizeLabel?: (points: number) => string },
 ): DeliveryFlowResult {
-  const finished = finishedAtFromEvents(moves);
   const started = startedAtFromEvents(moves);
-  const endOfToday = startOfUtcDay(now) + DAY;
-  const windowStart = flowWindowStart(now, weeks).getTime();
-
-  const inWindow: { id: string; finishedAt: Date; byEvent: boolean; ticket: DeliveryFlowTicket }[] = [];
-  for (const t of tickets) {
-    if (!COMPLETED.has(t.status)) continue;
-    const byEvent = finished.get(t.id);
-    const at = byEvent ?? t.completedAt ?? t.updatedAt;
-    const ms = at.getTime();
-    if (ms >= windowStart && ms < endOfToday) {
-      inWindow.push({ id: t.id, finishedAt: at, byEvent: byEvent !== undefined, ticket: t });
-    }
-  }
+  const inWindow = completedInWindow(tickets, moves, now, weeks);
 
   const throughput = weeklyCompleted(
     inWindow.map((t) => t.finishedAt),

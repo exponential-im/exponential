@@ -18,6 +18,7 @@ import { formatHours } from './format';
 import { StatCard } from './StatCard';
 import { SizeCalibrationCard } from './SizeCalibrationCard';
 import { useWorkspace } from '~/providers/WorkspaceProvider';
+import { useMachineFiledFilter } from './MachineFiledSwitch';
 
 /**
  * The headline tier of the Metrics page: how much finishes per week and how
@@ -33,10 +34,12 @@ export function DeliveryFlowSection({
   memberIds: string[];
 }) {
   const { workspace } = useWorkspace();
+  const [excludeMachineFiled] = useMachineFiledFilter();
   const { data, isLoading } = api.sprintAnalytics.getDeliveryFlow.useQuery(
     {
       workspaceId: workspaceId ?? '',
       memberIds: memberIds.length > 0 ? memberIds : undefined,
+      excludeMachineFiled,
     },
     { enabled: !!workspaceId, placeholderData: keepPreviousData },
   );
@@ -76,7 +79,10 @@ export function DeliveryFlowSection({
           Delivery flow
         </Text>
         <Text size="sm" className="text-text-secondary">
-          Last {data.weeks} weeks, every ticket in the workspace
+          Last {data.weeks} weeks,{' '}
+          {excludeMachineFiled
+            ? 'every ticket a person filed in the workspace'
+            : 'every ticket in the workspace'}
         </Text>
       </div>
 

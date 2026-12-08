@@ -21,6 +21,7 @@ import { api, type RouterOutputs } from '~/trpc/react';
 import { Panel } from '~/app/_components/ui';
 import { getTagMantineColor } from '~/utils/tagColors';
 import { formatMinutes } from './format';
+import { useMachineFiledFilter } from './MachineFiledSwitch';
 
 type Breakdown = RouterOutputs['sprintAnalytics']['getLabelBreakdown']['labels'];
 type Measure = 'tickets' | 'points' | 'minutes';
@@ -221,11 +222,13 @@ export function LabelBreakdownSection({
   const scopeValid = scope === ALL_TIME || cycleOptions.some((c) => c.value === scope);
   const cycleId = scopeValid && scope !== ALL_TIME ? scope : undefined;
 
+  const [excludeMachineFiled] = useMachineFiledFilter();
   const { data, isLoading } = api.sprintAnalytics.getLabelBreakdown.useQuery(
     {
       workspaceId,
       cycleId,
       memberIds: memberIds.length > 0 ? memberIds : undefined,
+      excludeMachineFiled,
     },
     { placeholderData: keepPreviousData, enabled: chart === 'donut' },
   );
@@ -233,6 +236,7 @@ export function LabelBreakdownSection({
     {
       workspaceId,
       memberIds: memberIds.length > 0 ? memberIds : undefined,
+      excludeMachineFiled,
     },
     { placeholderData: keepPreviousData, enabled: chart === 'line' },
   );

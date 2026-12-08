@@ -148,3 +148,42 @@ workspace's `effortUnit`, each with p50 / p85 cycle time (needing the same 3-sam
 their size's p85, worst first. `computeSizeCalibration` lives in the shared module. The ticket
 forms now honour `effortUnit` (ticket cosmic.dune), sizes are AI-suggested on create (inner.lotus)
 and backfilled by classification (dusty.cloud); this view is why those exist.
+
+## Amendment (2026-12-08): the machine-filed switch
+
+**Problem.** The page counted tickets that an integration filed together with tickets a person
+filed. In the CLEAR workspace 446 of 674 BUG tickets were machine-filed, and 330 of them were closed
+on one day (26 November 2026). That day was the tallest bar in "Completed per week" and lifted the
+throughput headline to 131.8 tickets per week. The number was true, and it said nothing about the
+team's delivery.
+
+**Decision.**
+- **Machine-filed** means the ticket's creator is **Errol**, the system user of ADR-0027
+  (`Ticket.createdById` equals the user whose email is `SENTRY_BOT_EMAIL`, default
+  `errol@bots.exponential.im`). Every ingestion path that has no human actor files as Errol: Sentry
+  and GlitchTip alerts, client errors, handled-error reports. The rule reads the creator, not the
+  ticket type, a label or the title, so a bug that a person files is never left out and nothing has
+  to be tagged. `src/server/services/sentry/errol.ts` holds the identity, and `findErrolId` reads it
+  without creating the user.
+- The switch is **page-wide**. One control in the page header, next to the member filter, applies
+  to every ticket-based number: the current cycle cards, Delivery flow (throughput, cycle time,
+  completed per week, size versus actual), Where the work goes (and the time logged on those
+  tickets), Trends and People. It is one option, `excludeMachineFiled`, on the same filter object as
+  `memberIds`, so the two combine. PR turnaround is not ticket-based and does not change.
+- The state is in the URL, like `?members=`. The default needs no parameter; `?machine=include`
+  turns the switch off.
+- **Default: on.** A team that wants the raw numbers turns it off. With the switch off the service
+  issues the same queries as before this amendment, so every number is unchanged. The default is a
+  proposal from the CLEAR review of 8 December 2026 and is confirmed in review of the PR that adds
+  it. On the server the option defaults to off, so a caller that does not send it (the product
+  Overview, the agent procedures) is not affected.
+- The page **says what it left out**: one line with the number of machine-filed tickets created or
+  completed in the trailing 12 weeks (`getMachineFiledSummary`). "Completed" uses the same dating as
+  Delivery flow, so it is the exact difference the switch makes to that chart.
+- Like the member filter, the all-cycles roll-up and People drop these tickets after the fetch. A
+  cycle that holds only machine-filed tickets stays on the trend chart at zero, so the x-axis does
+  not shift when the switch moves.
+
+**Consequences.** Still computed live; nothing is stored. A workspace where Errol has filed nothing
+sees the same page with the switch on or off. A ticket that a person files by hand from an alert
+counts as person-filed, which is the intent: someone chose to file it.
