@@ -40,7 +40,9 @@ function useBugLabel(): [string | null, (labelId: string | null) => void] {
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const labelId = searchParams.get(LABEL_PARAM) ?? null;
+  // An empty `?bugLabel=` (a cut or hand-edited link) means all bugs, not a
+  // label id the router would reject.
+  const labelId = searchParams.get(LABEL_PARAM) || null;
 
   const setLabelId = useCallback(
     (next: string | null) => {
@@ -155,7 +157,9 @@ export function BugFlowSection({
         aria-label="Narrow Bug flow to one label"
         leftSection={<IconTag size={14} />}
         data={labelOptions}
-        value={labelId ?? ALL_BUGS}
+        // A label that no longer exists (or before the list loads) shows as
+        // All bugs, which is what the numbers then count.
+        value={labelId && labelOptions.some((o) => o.value === labelId) ? labelId : ALL_BUGS}
         onChange={(v) => setLabelId(v ? v : null)}
         allowDeselect={false}
         searchable

@@ -180,4 +180,11 @@ test("narrows the section to one label, keeps the pick in the URL, and shows the
   await page.getByRole("option", { name: "All bugs" }).click();
   await expect(page).not.toHaveURL(/bugLabel=/);
   await expect(section.getByTestId("bug-flow-label-note")).toHaveCount(0);
+  // A cut link and a stale label both fall back to all bugs, and the picker says so.
+  for (const query of ["?bugLabel=", "?bugLabel=no-such-label"]) {
+    const fallback = await openMetrics(page, query);
+    await expect(fallback.getByText("Open bugs", { exact: true })).toBeVisible();
+    await expect(fallback.getByTestId("bug-flow-label")).toHaveValue("All bugs");
+    await expect(fallback.getByTestId("bug-flow-label-note")).toHaveCount(0);
+  }
 });
