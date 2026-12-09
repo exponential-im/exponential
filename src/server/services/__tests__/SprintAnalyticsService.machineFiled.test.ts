@@ -41,6 +41,7 @@ function makeService(opts: {
   errol?: boolean;
   cycles?: Row[];
   eventsFindMany?: ReturnType<typeof vi.fn>;
+  tag?: Row | null;
 }) {
   const ticketFindMany = vi.fn((args: { where: Where }) =>
     Promise.resolve(opts.tickets?.(args.where) ?? []),
@@ -59,6 +60,7 @@ function makeService(opts: {
       findMany: opts.eventsFindMany ?? vi.fn().mockResolvedValue(opts.events ?? []),
     },
     timeEntry: { findMany: timeEntryFindMany },
+    tag: { findFirst: vi.fn().mockResolvedValue(opts.tag ?? null) },
   };
   const prisma = new Proxy(models, {
     get: (target, model: string) =>
@@ -309,6 +311,39 @@ describe("getBugFlow", () => {
       closedInWindow: 1,
       closedByFallback: 0,
     });
+  });
+});
+
+describe("getBugFlow: label filter", () => {
+  const LABEL = { id: "t1", name: "prod-bug", createdAt: new Date("2026-01-01T00:00:00Z") };
+  const openBug = (id: string, tagIds: string[]) => ({
+    id,
+    status: "IN_PROGRESS",
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    completedAt: null,
+    updatedAt: new Date("2026-01-01T00:00:00Z"),
+    tags: tagIds.map((tagId) => ({ tagId })),
+  });
+
+  it("counts only the bugs with the picked label, and returns the label", async () => {
+    const { service, ticketFindMany } = makeService({
+      tag: LABEL,
+      tickets: () => [openBug("a", ["t1"]), openBug("b", ["t2"]), openBug("c", [])],
+    });
+    const flow = await service.getBugFlow("ws-1", { labelId: "t1" });
+    expect(flow).toMatchObject({ totalBugs: 1, openNow: 1, label: LABEL });
+    const select = (ticketFindMany.mock.calls[0]![0] as { select: Row }).select;
+    expect(select).toHaveProperty("tags");
+  });
+
+  it("falls back to every bug when the label is not found", async () => {
+    const { service, ticketFindMany } = makeService({
+      tag: null,
+      tickets: () => [openBug("a", []), openBug("b", [])],
+    });
+    const flow = await service.getBugFlow("ws-1", { labelId: "gone" });
+    expect(flow).toMatchObject({ totalBugs: 2, label: null });
+    expect((ticketFindMany.mock.calls[0]![0] as { select: Row }).select).not.toHaveProperty("tags");
   });
 });
 

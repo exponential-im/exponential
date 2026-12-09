@@ -28,6 +28,7 @@ import { PILLAR_CATEGORY } from "~/types/tag";
 import { effortToLabel, type EffortUnit } from "~/types/effort";
 import { findErrolId } from "~/server/services/sentry/errol";
 import {
+  bugsWithLabel,
   computeBugFlow,
   isOpenBug,
   type BugFlowResult,
@@ -1851,14 +1852,23 @@ export class SprintAnalyticsService {
    */
   async getBugFlow(
     workspaceId: string,
-    opts?: { weeks?: number } & MetricsMemberFilter,
+    opts?: { weeks?: number; labelId?: string } & MetricsMemberFilter,
   ): Promise<BugFlowResult> {
     const weeks = opts?.weeks ?? 12;
     const now = new Date();
     const memberIds = filterMemberIds(opts);
     const machineAuthorId = await this.machineAuthorId(opts);
 
-    const bugs = await this.prisma.ticket.findMany({
+    // A label of this workspace, or a global one. An unknown id (a stale link)
+    // falls back to every bug rather than an empty section.
+    const label = opts?.labelId
+      ? await this.prisma.tag.findFirst({
+          where: { id: opts.labelId, OR: [{ workspaceId }, { workspaceId: null }] },
+          select: { id: true, name: true, createdAt: true },
+        })
+      : null;
+
+    const rows = await this.prisma.ticket.findMany({
       where: {
         product: { workspaceId },
         type: "BUG",
@@ -1871,8 +1881,16 @@ export class SprintAnalyticsService {
         createdAt: true,
         completedAt: true,
         updatedAt: true,
+        ...(label ? { tags: { select: { tagId: true } } } : {}),
       },
     });
+    const bugs = bugsWithLabel(
+      rows.map(({ tags, ...b }: (typeof rows)[number] & { tags?: { tagId: string }[] }) => ({
+        ...b,
+        labelIds: tags?.map((t) => t.tagId),
+      })),
+      label?.id,
+    );
 
     // Only a close inside the window needs a date. A bug closed in the window
     // was saved at or after its close, so `updatedAt >= windowStart` is a safe
@@ -1895,7 +1913,7 @@ export class SprintAnalyticsService {
           })
         : [];
 
-    return computeBugFlow(bugs, statusMovesFromEvents(events), now, weeks);
+    return computeBugFlow(bugs, statusMovesFromEvents(events), now, weeks, label);
   }
 
   /**

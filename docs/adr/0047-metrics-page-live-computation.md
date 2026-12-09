@@ -213,3 +213,19 @@ with its bugs.
 
 **Consequences.** Still computed live; nothing is stored. The last weekly window ends at the end of
 today, so the section marks it as not over yet.
+
+## Amendment (2026-12-09): narrow Bug flow to one label
+
+**Problem.** A team often keeps its own label for bugs that reached users (in CLEAR, `prod-bug`)
+and wants Bug flow for those bugs alone.
+
+**Decision.**
+- Bug flow has a label picker with an "All bugs" choice. The pick is kept in the URL as
+  `?bugLabel=<tag id>`. A stored per-workspace default is out of scope.
+- `getBugFlow` takes an optional `labelId`. The filter is the pure `bugsWithLabel` in `bugFlow.ts`,
+  applied before every number in the section, so the headline and every chart count only the
+  labelled bugs. An id that is not a label of the workspace (a stale link) falls back to all bugs.
+- A label has no date for when it was put on a bug, and teams often start a label late. So the
+  section shows the label's creation date, and the charts shade the weeks that start before it
+  (`isBeforeLabel`), the creation week included. A low count there is the label starting, not
+  fewer bugs.

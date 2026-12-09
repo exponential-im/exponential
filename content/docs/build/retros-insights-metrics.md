@@ -4,7 +4,7 @@ description: "The rest of a product's tabs: retrospectives per cycle, the insigh
 section: build
 order: 2
 icon: IconChartBar
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 Beyond the backlog, a product keeps three kinds of memory. **Retrospectives** record what a cycle taught you. **Insights** are the evidence behind the roadmap: pain points, feedback, personas, journeys and competitive observations, captured directly or through research sessions and public forms. **Metrics** is a read-only dashboard of how the product is delivering, cycle by cycle. All three need the Product Management plugin; see [Products](/docs/build/products).
@@ -62,6 +62,8 @@ Insights also arrive on their own: a public [form](/docs/crm/pipeline-forms-broa
 
 - **Open bugs** is the number of bugs open now. A bug is open until it is Done, Deployed or Archived.
 - **Opened and closed per week** covers the last 12 weeks, oldest first. Opened is the day the bug was created. Closed is the day it last moved to Done, Deployed or Archived. A bug that was reopened and closed again counts once, at its later close. The last week ends today and is marked with `*`, because it is not over yet.
+
+To look at one kind of bug, pick a label in the box at the top right of the section, for example a `prod-bug` label for bugs that reached users. Every number in the section then counts only the bugs with that label. The pick is kept in the page address, so a link you share opens on the same label. Pick **All bugs** to go back. A label does not record when it was put on a bug, so the section shows the date the label was created and shades the weeks before it. A low count in those weeks means the label was not in use yet, not that there were fewer bugs.
 
 When more bugs are opened than closed for several weeks, the number of open bugs grows. The section follows the member filter and the machine-filed switch.
 

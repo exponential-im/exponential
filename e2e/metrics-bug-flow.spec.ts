@@ -3,6 +3,9 @@
  * headline and the opened / closed per week chart, the empty state, and that
  * the section honours the machine-filed switch.
  *
+ * Also the label picker (ticket cool.heron): the pick narrows the section,
+ * lives in the URL, and the label's creation date is shown.
+ *
  * The fixture seeds no BUG tickets, so this spec makes its own and removes
  * them by id afterwards.
  */
@@ -20,6 +23,7 @@ let db: PrismaClient;
 let workspaceId: string;
 let errolId: string;
 const created: string[] = [];
+const createdTags: string[] = [];
 
 test.describe.configure({ mode: "serial" });
 
@@ -39,6 +43,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (created.length) await db.ticket.deleteMany({ where: { id: { in: created } } });
+  if (createdTags.length) await db.tag.deleteMany({ where: { id: { in: createdTags } } });
   await db.$disconnect();
 });
 
@@ -131,4 +136,42 @@ test("shows open bugs and opened vs closed per week, below Delivery flow, and ho
   await expect(page).toHaveURL(/[?&]machine=include/);
   await expect(section.getByText("every ticket of type Bug")).toBeVisible();
   await expect(section.getByText(String(all), { exact: true }).first()).toBeVisible();
+});
+
+test("narrows the section to one label, keeps the pick in the URL, and shows the label's creation date", async ({ page }) => {
+  test.skip(created.length < 2, "needs the bugs the previous test seeds");
+  const RUN = Date.now().toString(36);
+  const tag = await db.tag.create({
+    data: {
+      name: `bug-flow-e2e-${RUN}`,
+      slug: `bug-flow-e2e-${RUN}`,
+      color: "avatar-red",
+      workspaceId,
+      createdAt: new Date(Date.now() - 20 * DAY),
+    },
+    select: { id: true, name: true },
+  });
+  createdTags.push(tag.id);
+  // The first two seeded bugs are open and filed by a person.
+  await db.ticketTag.createMany({
+    data: created.slice(0, 2).map((ticketId) => ({ ticketId, tagId: tag.id })),
+  });
+
+  const section = await openMetrics(page, `?bugLabel=${tag.id}`);
+  await expect(section.getByText(`labelled ${tag.name}`)).toBeVisible();
+  await expect(section.getByTestId("bug-flow-label")).toHaveValue(tag.name);
+  await expect(section.getByTestId("bug-flow-label-note")).toContainText(`The label ${tag.name} was created on`);
+  await expect(section.getByText("2", { exact: true }).first()).toBeVisible();
+  await expect(section.getByText("Before the label")).toBeVisible();
+
+  await test.info().attach("metrics-bug-flow-label", {
+    body: await section.screenshot(),
+    contentType: "image/png",
+  });
+
+  // Back to all bugs: the param goes and the note with it.
+  await section.getByTestId("bug-flow-label").click();
+  await page.getByRole("option", { name: "All bugs" }).click();
+  await expect(page).not.toHaveURL(/bugLabel=/);
+  await expect(section.getByTestId("bug-flow-label-note")).toHaveCount(0);
 });

@@ -271,6 +271,8 @@ export const sprintAnalyticsRouter = createTRPCRouter({
         weeks: z.number().int().min(4).max(26).optional(),
         memberIds: memberIdsInput,
         excludeMachineFiled: excludeMachineFiledInput,
+        /** Narrow the section to bugs with this label (a Tag id). */
+        labelId: z.string().min(1).optional(),
       }),
     )
     .query(async ({ ctx, input }): Promise<BugFlowResult> => {
@@ -279,6 +281,7 @@ export const sprintAnalyticsRouter = createTRPCRouter({
         weeks: input.weeks,
         memberIds: input.memberIds,
         excludeMachineFiled: input.excludeMachineFiled,
+        labelId: input.labelId,
       });
     }),
 
