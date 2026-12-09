@@ -180,6 +180,13 @@ test("narrows the section to one label, keeps the pick in the URL, and shows the
   await page.getByRole("option", { name: "All bugs" }).click();
   await expect(page).not.toHaveURL(/bugLabel=/);
   await expect(section.getByTestId("bug-flow-label-note")).toHaveCount(0);
+  // A label older than the window: the date shows, but no shading and no promise of it.
+  await db.tag.update({ where: { id: tag.id }, data: { createdAt: new Date(Date.now() - 200 * DAY) } });
+  const old = await openMetrics(page, `?bugLabel=${tag.id}`);
+  await expect(old.getByTestId("bug-flow-label-note")).toContainText("before the last 12 weeks");
+  await expect(old.getByTestId("bug-flow-label-note")).not.toContainText("shaded");
+  await expect(old.getByText("Before the label")).toHaveCount(0);
+
   // A cut link and a stale label both fall back to all bugs, and the picker says so.
   for (const query of ["?bugLabel=", "?bugLabel=no-such-label"]) {
     const fallback = await openMetrics(page, query);

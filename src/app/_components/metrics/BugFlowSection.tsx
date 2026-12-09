@@ -248,9 +248,10 @@ export function BugFlowSection({
 
       {label && (
         <Text size="xs" className="text-text-muted" data-testid="bug-flow-label-note">
-          The label {label.name} was created on {labelCreated}. A label has no date for when it
-          was put on a bug, so the weeks before it and the week it was created in are shaded:
-          their low counts are the label starting, not fewer bugs.
+          The label {label.name} was created on {labelCreated}.
+          {chartData.some((w) => w.beforeLabel)
+            ? ' A label has no date for when it was put on a bug, so the weeks before it and the week it was created in are shaded: their low counts are the label starting, not fewer bugs.'
+            : ` That is before the last ${data.weeks} weeks, so every week here could carry it.`}
         </Text>
       )}
 
