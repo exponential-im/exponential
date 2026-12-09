@@ -29,6 +29,8 @@ interface InlineEditableTitleProps {
   maxLength?: number;
   /** Text colour class shared by the heading and the field. */
   colorClassName?: string;
+  /** The field's text as it is typed, before it is saved (e.g. for a live word count). */
+  onDraftChange?: (draft: string) => void;
 }
 
 /**
@@ -49,11 +51,16 @@ export function InlineEditableTitle({
   allowEmpty = false,
   maxLength,
   colorClassName = "text-text-primary",
+  onDraftChange,
 }: InlineEditableTitleProps) {
-  const [title, setTitle] = useState(value);
+  const [title, setTitleState] = useState(value);
+  const setTitle = (next: string) => {
+    setTitleState(next);
+    onDraftChange?.(next);
+  };
 
   // Keep local state in sync if the upstream title changes (e.g. agent edit).
-  useEffect(() => setTitle(value), [value]);
+  useEffect(() => setTitleState(value), [value]);
 
   const commit = () => {
     const next = title.trim();

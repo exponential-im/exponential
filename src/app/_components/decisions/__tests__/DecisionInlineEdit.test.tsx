@@ -85,6 +85,16 @@ describe("decision title and statement", () => {
     expect(state.mutateAsync).toHaveBeenCalledWith({ workspaceId: "ws", decisionId: "d1", title: "New outcome" });
   });
 
+  it("warns about a long title while it is typed, before it is saved", () => {
+    render(<DecisionTitleField workspaceId="ws" decisionId="d1" title="Old" />);
+    expect(screen.queryByText(/words\. Try/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Decision title"), {
+      target: { value: "one two three four five six seven eight" },
+    });
+    expect(screen.getByText(/^8 words\. Try 6 or fewer/)).toBeInTheDocument();
+    expect(state.mutateAsync).not.toHaveBeenCalled();
+  });
+
   it("clears the title when it is emptied", () => {
     render(<DecisionTitleField workspaceId="ws" decisionId="d1" title="Old" />);
     edit("Decision title", "");

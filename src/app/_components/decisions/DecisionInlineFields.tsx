@@ -143,7 +143,10 @@ export function DecisionTitleField({
   autoFocus?: boolean;
 }) {
   const update = useOptimisticDecisionUpdate(workspaceId, "Couldn't save the title");
-  const words = countTitleWords(title ?? "");
+  // Counted from the text being typed, so the advice shows before the save.
+  const [draft, setDraft] = useState(title ?? "");
+  const words = countTitleWords(draft);
+  useEffect(() => setDraft(title ?? ""), [title]);
   const wrapper = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (autoFocus) wrapper.current?.querySelector("textarea")?.focus();
@@ -158,6 +161,7 @@ export function DecisionTitleField({
         ariaLabel="Decision title"
         placeholder={`Add a title: the outcome in ${DECISION_TITLE_MAX_WORDS} words or fewer`}
         fontSize={HEADING_SIZE}
+        onDraftChange={setDraft}
         // An emptied title clears it, so the decision reads by its statement.
         onCommit={(next) => update.mutateAsync({ workspaceId, decisionId, title: next || null })}
       />
