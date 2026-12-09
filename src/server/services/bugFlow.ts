@@ -150,3 +150,150 @@ export function computeBugFlow(
     closedByFallback: closes.filter((c) => !c.byEvent).length,
   };
 }
+
+/** Statuses that mean the bug was fixed. ARCHIVED closes a bug without a fix. */
+export const FIXED_BUG_STATUSES: ReadonlySet<string> = new Set(["DONE", "DEPLOYED"]);
+
+/** Fewer bugs opened in a week than this and its 7-day share is too noisy to show. */
+export const MIN_FIX_COHORT = 3;
+
+/** How long a bug has to be fixed for it to count in the 7-day share. */
+export const FIX_WINDOW_MS = 7 * DAY;
+
+/**
+ * Each bug's status over time, as `[at, status]` steps, oldest first. A bug
+ * starts open at its creation (the status before its first event is treated
+ * as open). The event log gives the steps; when the last step disagrees with
+ * the bug's current status (an event is missing), a final step moves it to
+ * the current status at `completedAt` (for a fix) or the last save, never
+ * before the last event. So the timeline always ends at today's status.
+ */
+export type StatusTimeline = Array<{ at: number; status: string }>;
+
+export function statusTimelines(
+  bugs: BugFlowBug[],
+  moves: StatusMove[],
+): Map<string, StatusTimeline> {
+  const byBug = new Map<string, StatusTimeline>();
+  for (const m of moves) {
+    const steps = byBug.get(m.ticketId) ?? [];
+    steps.push({ at: m.at.getTime(), status: m.to });
+    byBug.set(m.ticketId, steps);
+  }
+  const out = new Map<string, StatusTimeline>();
+  for (const bug of bugs) {
+    const steps = (byBug.get(bug.id) ?? []).slice().sort((a, b) => a.at - b.at);
+    const last = steps[steps.length - 1];
+    const lastStatus = last?.status;
+    const sameSide =
+      lastStatus !== undefined &&
+      (lastStatus === bug.status ||
+        (isOpenBug({ status: lastStatus }) && isOpenBug(bug)));
+    if (!sameSide && !(lastStatus === undefined && isOpenBug(bug))) {
+      const fallback = (
+        FIXED_BUG_STATUSES.has(bug.status) ? (bug.completedAt ?? bug.updatedAt) : bug.updatedAt
+      ).getTime();
+      steps.push({ at: Math.max(fallback, last?.at ?? fallback), status: bug.status });
+    }
+    out.set(bug.id, steps);
+  }
+  return out;
+}
+
+/** The bug's status at `t`, or `null` when it did not exist yet. Open before any step. */
+export function statusAt(bug: BugFlowBug, timeline: StatusTimeline, t: number): string | null {
+  if (bug.createdAt.getTime() > t) return null;
+  let status = "BACKLOG";
+  for (const step of timeline) {
+    if (step.at > t) break;
+    status = step.status;
+  }
+  return status;
+}
+
+export interface FixCohortWeek {
+  weekStart: Date;
+  /** Bugs created in the week. */
+  opened: number;
+  /** Of those, how many were Done or Deployed 7 days after they were created. */
+  fixedWithin7Days: number;
+  /** `fixedWithin7Days / opened`, or null when fewer than `MIN_FIX_COHORT` bugs were opened. */
+  share: number | null;
+}
+
+export interface BugBacklogResult {
+  /** Open bugs at the end of each week, oldest first; the last value is `openNow`. */
+  openAtWeekEnd: Array<{ weekStart: Date; open: number }>;
+  /** `openNow` minus the open bugs at the end of the week 4 weeks back. */
+  changeVs4WeeksAgo: number;
+  /** Weeks old enough that every bug in them has had 7 days, oldest first. */
+  fixCohorts: FixCohortWeek[];
+  /** How many of the newest weeks are left out of `fixCohorts` because they are too young. */
+  youngWeeks: number;
+}
+
+/**
+ * The backlog line and the 7-day fix share, over the same trailing weekly
+ * windows as `computeBugFlow`.
+ *
+ * - **Open at week end**: bugs created by the end of the week whose status at
+ *   that moment was not Done, Deployed or Archived. The last week ends at the
+ *   end of today, and the timeline ends at today's status, so its value is
+ *   the headline `openNow`.
+ * - **Fixed within 7 days**: of the bugs created in a week, how many were Done
+ *   or Deployed exactly 7 days after they were created. Every bug opened in
+ *   the week counts, fixed or not. An archived bug is not fixed; a bug fixed
+ *   and reopened before day 7 is not fixed. A week is left out until 7 days
+ *   have passed since its end, so its share no longer moves.
+ */
+export function computeBugBacklog(
+  bugs: BugFlowBug[],
+  moves: StatusMove[],
+  now: Date,
+  weeks = 12,
+): BugBacklogResult {
+  const timelines = statusTimelines(bugs, moves);
+  const endOfToday = startOfUtcDay(now) + DAY;
+  const nowMs = now.getTime();
+
+  const openAtWeekEnd: BugBacklogResult["openAtWeekEnd"] = [];
+  const fixCohorts: FixCohortWeek[] = [];
+  let youngWeeks = 0;
+
+  for (let i = weeks - 1; i >= 0; i--) {
+    const from = endOfToday - (i + 1) * 7 * DAY;
+    const to = from + 7 * DAY;
+    // The last week's end is in the future; its value is "now".
+    const at = Math.min(to - 1, nowMs);
+
+    let open = 0;
+    for (const bug of bugs) {
+      const s = statusAt(bug, timelines.get(bug.id) ?? [], at);
+      if (s !== null && !CLOSED_BUG_STATUSES.has(s)) open++;
+    }
+    openAtWeekEnd.push({ weekStart: new Date(from), open });
+
+    if (to + FIX_WINDOW_MS > nowMs) {
+      youngWeeks++;
+      continue;
+    }
+    const cohort = bugs.filter((b) => b.createdAt.getTime() >= from && b.createdAt.getTime() < to);
+    const fixed = cohort.filter((b) => {
+      const s = statusAt(b, timelines.get(b.id) ?? [], b.createdAt.getTime() + FIX_WINDOW_MS);
+      return s !== null && FIXED_BUG_STATUSES.has(s);
+    }).length;
+    fixCohorts.push({
+      weekStart: new Date(from),
+      opened: cohort.length,
+      fixedWithin7Days: fixed,
+      share: cohort.length >= MIN_FIX_COHORT ? fixed / cohort.length : null,
+    });
+  }
+
+  const last = openAtWeekEnd[openAtWeekEnd.length - 1]?.open ?? 0;
+  const back = openAtWeekEnd[openAtWeekEnd.length - 5]?.open ?? last;
+  return { openAtWeekEnd, changeVs4WeeksAgo: last - back, fixCohorts, youngWeeks };
+}
+
+/** What the Metrics page's Bug flow section reads: the flow plus the backlog. */
+export type BugFlowReport = BugFlowResult & { backlog: BugBacklogResult };

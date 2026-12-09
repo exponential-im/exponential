@@ -213,3 +213,26 @@ with its bugs.
 
 **Consequences.** Still computed live; nothing is stored. The last weekly window ends at the end of
 today, so the section marks it as not over yet.
+
+## Amendment (2026-12-09): open bugs per week and the 7-day fix share
+
+**Problem.** Opened against closed per week does not show the backlog itself, or how fast bugs get
+fixed.
+
+**Decision.**
+- `getBugFlow` also returns `backlog`, from `computeBugBacklog` in `bugFlow.ts`:
+  - **Open bugs at the end of each week**, for the same 12 windows. Each bug's status is replayed
+    from its status events; a bug is open before its first event. When the last event disagrees with
+    the current status, a final step moves the bug to its current status at `completedAt` (for a
+    fix) or its last save. So the last point always equals the headline.
+  - The headline's **change against 4 weeks ago**: open now minus open at the end of the week 4
+    weeks back. Fewer open bugs is shown as good.
+  - **Share of bugs fixed within 7 days, by opening week.** The cohort is every bug created in the
+    week, fixed or not. A bug counts as fixed when it is `DONE` or `DEPLOYED` exactly 7 days after
+    its creation: an archived bug is not fixed, and a bug fixed and reopened before day 7 is not
+    fixed. A week is left out until 7 days have passed since its end, so a shown share never
+    changes. A week with fewer than 3 bugs shows its count and no share.
+- We chose the share over a median time to fix. A median counts only the bugs that got fixed, so it
+  looks better when hard bugs stay open.
+- Events are now read for every bug saved inside the window, open or closed: a bug reopened in the
+  window needs its history too.

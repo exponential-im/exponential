@@ -28,9 +28,9 @@ import { PILLAR_CATEGORY } from "~/types/tag";
 import { effortToLabel, type EffortUnit } from "~/types/effort";
 import { findErrolId } from "~/server/services/sentry/errol";
 import {
+  computeBugBacklog,
   computeBugFlow,
-  isOpenBug,
-  type BugFlowResult,
+  type BugFlowReport,
 } from "~/server/services/bugFlow";
 
 export interface SprintMetricsResult {
@@ -1852,7 +1852,7 @@ export class SprintAnalyticsService {
   async getBugFlow(
     workspaceId: string,
     opts?: { weeks?: number } & MetricsMemberFilter,
-  ): Promise<BugFlowResult> {
+  ): Promise<BugFlowReport> {
     const weeks = opts?.weeks ?? 12;
     const now = new Date();
     const memberIds = filterMemberIds(opts);
@@ -1874,13 +1874,12 @@ export class SprintAnalyticsService {
       },
     });
 
-    // Only a close inside the window needs a date. A bug closed in the window
-    // was saved at or after its close, so `updatedAt >= windowStart` is a safe
-    // superset; open bugs and long-closed ones need no events at all.
+    // Only a status change inside the window needs its events: a bug closed,
+    // reopened or created in the window was saved at or after that change, so
+    // `updatedAt >= windowStart` is a safe superset. A bug last saved before
+    // the window kept its current status through all of it.
     const windowStart = flowWindowStart(now, weeks);
-    const datedIds = bugs
-      .filter((b) => !isOpenBug(b) && b.updatedAt >= windowStart)
-      .map((b) => b.id);
+    const datedIds = bugs.filter((b) => b.updatedAt >= windowStart).map((b) => b.id);
     const events =
       datedIds.length > 0
         ? await this.prisma.workspaceActivityEvent.findMany({
@@ -1895,7 +1894,11 @@ export class SprintAnalyticsService {
           })
         : [];
 
-    return computeBugFlow(bugs, statusMovesFromEvents(events), now, weeks);
+    const moves = statusMovesFromEvents(events);
+    return {
+      ...computeBugFlow(bugs, moves, now, weeks),
+      backlog: computeBugBacklog(bugs, moves, now, weeks),
+    };
   }
 
   /**
