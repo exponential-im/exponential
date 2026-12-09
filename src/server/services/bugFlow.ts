@@ -33,6 +33,33 @@ export interface BugFlowBug {
   createdAt: Date;
   completedAt: Date | null;
   updatedAt: Date;
+  /** Ids of the labels (tags) on the bug. Only the label filter reads them. */
+  labelIds?: string[];
+}
+
+/** A label the section is narrowed to. A label has no "added on" date, only its creation. */
+export interface BugFlowLabel {
+  id: string;
+  name: string;
+  createdAt: Date;
+}
+
+/** The bugs that carry `labelId`, or every bug when no label is picked. */
+export function bugsWithLabel<T extends { labelIds?: string[] }>(
+  bugs: T[],
+  labelId: string | null | undefined,
+): T[] {
+  if (!labelId) return bugs;
+  return bugs.filter((b) => b.labelIds?.includes(labelId) ?? false);
+}
+
+/**
+ * True when the week starts before the label existed. No bug could carry the
+ * label for all of such a week, so a low count there is the label's late
+ * start, not fewer bugs. The week the label was created in is marked too.
+ */
+export function isBeforeLabel(weekStart: Date, label: Pick<BugFlowLabel, "createdAt"> | null | undefined): boolean {
+  return !!label && weekStart.getTime() < label.createdAt.getTime();
 }
 
 export function isOpenBug(bug: { status: string }): boolean {
@@ -92,6 +119,8 @@ export interface BugFlowWeek {
   closed: number;
   /** True for the last week: it ends at the end of today, so it can still grow. */
   partial: boolean;
+  /** True when the section is narrowed to a label and the week starts before it was created. */
+  beforeLabel: boolean;
 }
 
 export interface BugFlowResult {
@@ -106,6 +135,8 @@ export interface BugFlowResult {
   closedInWindow: number;
   /** Of `closedInWindow`, how many were dated without a status event. */
   closedByFallback: number;
+  /** The label the section is narrowed to, or null for all bugs. */
+  label: BugFlowLabel | null;
 }
 
 /**
@@ -114,13 +145,18 @@ export interface BugFlowResult {
  *
  * Opened is the creation date. A reopened bug is open again and its earlier
  * close is forgotten, so each bug is counted as closed at most once.
+ *
+ * With a `label`, only the bugs that carry it count, and the weeks that start
+ * before the label was created are marked `beforeLabel`.
  */
 export function computeBugFlow(
-  bugs: BugFlowBug[],
+  allBugs: BugFlowBug[],
   moves: StatusMove[],
   now: Date,
   weeks = 12,
+  label: BugFlowLabel | null = null,
 ): BugFlowResult {
+  const bugs = bugsWithLabel(allBugs, label?.id);
   const windowStart = flowWindowStart(now, weeks).getTime();
   const endOfToday = startOfUtcDay(now) + DAY;
   const inWindow = (d: Date) => d.getTime() >= windowStart && d.getTime() < endOfToday;
@@ -144,10 +180,12 @@ export function computeBugFlow(
       opened: w.count,
       closed: closed[i]?.count ?? 0,
       partial: i === opened.length - 1,
+      beforeLabel: isBeforeLabel(w.weekStart, label),
     })),
     openedInWindow: openedAt.length,
     closedInWindow: closes.length,
     closedByFallback: closes.filter((c) => !c.byEvent).length,
+    label,
   };
 }
 
@@ -219,13 +257,18 @@ export interface FixCohortWeek {
   fixedWithin7Days: number;
   /** `fixedWithin7Days / opened`, or null when fewer than `MIN_FIX_COHORT` bugs were opened. */
   share: number | null;
+  /** True when the section is narrowed to a label and the week starts before it was created. */
+  beforeLabel: boolean;
 }
 
 export interface BugBacklogResult {
   /** Open bugs at the end of each week, oldest first; the last value is `openNow`. */
-  openAtWeekEnd: Array<{ weekStart: Date; open: number }>;
-  /** `openNow` minus the open bugs at the end of the week 4 weeks back. */
-  changeVs4WeeksAgo: number;
+  openAtWeekEnd: Array<{ weekStart: Date; open: number; beforeLabel: boolean }>;
+  /**
+   * `openNow` minus the open bugs at the end of the week 4 weeks back, or null
+   * when the window is too short to hold that week.
+   */
+  changeVs4WeeksAgo: number | null;
   /** Weeks old enough that every bug in them has had 7 days, oldest first. */
   fixCohorts: FixCohortWeek[];
   /** How many of the newest weeks are left out of `fixCohorts` because they are too young. */
@@ -251,6 +294,7 @@ export function computeBugBacklog(
   moves: StatusMove[],
   now: Date,
   weeks = 12,
+  label: Pick<BugFlowLabel, "createdAt"> | null = null,
 ): BugBacklogResult {
   const timelines = statusTimelines(bugs, moves);
   const endOfToday = startOfUtcDay(now) + DAY;
@@ -271,7 +315,7 @@ export function computeBugBacklog(
       const s = statusAt(bug, timelines.get(bug.id) ?? [], at);
       if (s !== null && !CLOSED_BUG_STATUSES.has(s)) open++;
     }
-    openAtWeekEnd.push({ weekStart: new Date(from), open });
+    openAtWeekEnd.push({ weekStart: new Date(from), open, beforeLabel: isBeforeLabel(new Date(from), label) });
 
     if (to + FIX_WINDOW_MS > nowMs) {
       youngWeeks++;
@@ -287,12 +331,18 @@ export function computeBugBacklog(
       opened: cohort.length,
       fixedWithin7Days: fixed,
       share: cohort.length >= MIN_FIX_COHORT ? fixed / cohort.length : null,
+      beforeLabel: isBeforeLabel(new Date(from), label),
     });
   }
 
   const last = openAtWeekEnd[openAtWeekEnd.length - 1]?.open ?? 0;
-  const back = openAtWeekEnd[openAtWeekEnd.length - 5]?.open ?? last;
-  return { openAtWeekEnd, changeVs4WeeksAgo: last - back, fixCohorts, youngWeeks };
+  const back = openAtWeekEnd[openAtWeekEnd.length - 5]?.open;
+  return {
+    openAtWeekEnd,
+    changeVs4WeeksAgo: back === undefined ? null : last - back,
+    fixCohorts,
+    youngWeeks,
+  };
 }
 
 /** What the Metrics page's Bug flow section reads: the flow plus the backlog. */

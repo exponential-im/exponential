@@ -127,6 +127,13 @@ describe("computeBugBacklog: open at week end", () => {
     expect(r.changeVs4WeeksAgo).toBe(open.at(-1)! - open.at(-5)!);
   });
 
+  it("has no 4-week change when the window holds fewer than 5 weeks", () => {
+    const r = computeBugBacklog([bug("a")], [], NOW, 4);
+    expect(r.openAtWeekEnd).toHaveLength(4);
+    expect(r.changeVs4WeeksAgo).toBeNull();
+    expect(computeBugBacklog([bug("a")], [], NOW, 5).changeVs4WeeksAgo).toBe(0);
+  });
+
   it("moves a bug whose last event disagrees with its status to that status", () => {
     const b = bug("a", { status: "ARCHIVED", updatedAt: d("2026-11-20T00:00:00Z") });
     const steps = statusTimelines([b], [move("a", "DONE", "2026-11-10T00:00:00Z")]).get("a");

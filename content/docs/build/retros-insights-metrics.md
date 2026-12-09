@@ -65,6 +65,8 @@ Insights also arrive on their own: a public [form](/docs/crm/pipeline-forms-broa
 - **Open bugs at the end of each week** shows the backlog over the same 12 weeks. The last point is now, so it matches the headline.
 - **Bugs fixed within 7 days** shows, for each week, the share of the bugs opened that week that were Done or Deployed 7 days after they were created, with the sample size, for example "43 of 71". Every bug opened in the week counts, fixed or not. An archived bug is not fixed. The newest weeks are left out until all their bugs are 7 days old, and a week with fewer than 3 bugs shows only its count.
 
+To look at one kind of bug, pick a label in the box at the top right of the section, for example a `prod-bug` label for bugs that reached users. Every number in the section then counts only the bugs with that label. The pick is kept in the page address, so a link you share opens on the same label. Pick **All bugs** to go back. A label does not record when it was put on a bug, so the section shows the date the label was created and shades the weeks before it. A low count in those weeks means the label was not in use yet, not that there were fewer bugs.
+
 When more bugs are opened than closed for several weeks, the number of open bugs grows. The section follows the member filter and the machine-filed switch.
 
 ### Leave out machine-filed tickets

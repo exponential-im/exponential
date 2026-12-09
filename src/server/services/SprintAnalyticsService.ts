@@ -28,6 +28,7 @@ import { PILLAR_CATEGORY } from "~/types/tag";
 import { effortToLabel, type EffortUnit } from "~/types/effort";
 import { findErrolId } from "~/server/services/sentry/errol";
 import {
+  bugsWithLabel,
   computeBugBacklog,
   computeBugFlow,
   type BugFlowReport,
@@ -1851,14 +1852,33 @@ export class SprintAnalyticsService {
    */
   async getBugFlow(
     workspaceId: string,
-    opts?: { weeks?: number } & MetricsMemberFilter,
+    opts?: { weeks?: number; labelId?: string } & MetricsMemberFilter,
   ): Promise<BugFlowReport> {
     const weeks = opts?.weeks ?? 12;
     const now = new Date();
     const memberIds = filterMemberIds(opts);
     const machineAuthorId = await this.machineAuthorId(opts);
 
-    const bugs = await this.prisma.ticket.findMany({
+    // A label the picker lists: of this workspace or global, not archived,
+    // not a Pillar. Any other id (a stale link, an archived label, a Pillar)
+    // falls back to every bug, so the numbers match the picker's "All bugs".
+    // `category` is spelled out because `{ not: "pillar" }` alone would also
+    // drop the null category most labels have.
+    const label = opts?.labelId
+      ? await this.prisma.tag.findFirst({
+          where: {
+            id: opts.labelId,
+            archivedAt: null,
+            AND: [
+              { OR: [{ workspaceId }, { workspaceId: null }] },
+              { OR: [{ category: null }, { category: { not: PILLAR_CATEGORY } }] },
+            ],
+          },
+          select: { id: true, name: true, createdAt: true },
+        })
+      : null;
+
+    const rows = await this.prisma.ticket.findMany({
       where: {
         product: { workspaceId },
         type: "BUG",
@@ -1871,8 +1891,16 @@ export class SprintAnalyticsService {
         createdAt: true,
         completedAt: true,
         updatedAt: true,
+        ...(label ? { tags: { select: { tagId: true } } } : {}),
       },
     });
+    const bugs = bugsWithLabel(
+      rows.map(({ tags, ...b }: (typeof rows)[number] & { tags?: { tagId: string }[] }) => ({
+        ...b,
+        labelIds: tags?.map((t) => t.tagId),
+      })),
+      label?.id,
+    );
 
     // Only a status change inside the window needs its events: a bug closed,
     // reopened or created in the window was saved at or after that change, so
@@ -1896,8 +1924,8 @@ export class SprintAnalyticsService {
 
     const moves = statusMovesFromEvents(events);
     return {
-      ...computeBugFlow(bugs, moves, now, weeks),
-      backlog: computeBugBacklog(bugs, moves, now, weeks),
+      ...computeBugFlow(bugs, moves, now, weeks, label),
+      backlog: computeBugBacklog(bugs, moves, now, weeks, label),
     };
   }
 

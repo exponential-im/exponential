@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { StatusMove } from "../deliveryFlow";
 import {
   bugCloses,
+  bugsWithLabel,
   closedAtFromEvents,
+  computeBugBacklog,
   computeBugFlow,
+  isBeforeLabel,
   type BugFlowBug,
 } from "../bugFlow";
 
@@ -167,5 +170,71 @@ describe("computeBugFlow", () => {
     );
     expect(flow.closedInWindow).toBe(3);
     expect(flow.closedByFallback).toBe(2);
+  });
+});
+
+describe("label filter", () => {
+  const LABEL = { id: "prod-bug", name: "prod-bug", createdAt: d("2026-11-01T00:00:00Z") };
+
+  it("bugsWithLabel keeps only the bugs that carry the label, and every bug without one", () => {
+    const bugs = [
+      bug("a", { labelIds: ["prod-bug", "ui"] }),
+      bug("b", { labelIds: ["ui"] }),
+      bug("c"),
+    ];
+    expect(bugsWithLabel(bugs, "prod-bug").map((b) => b.id)).toEqual(["a"]);
+    expect(bugsWithLabel(bugs, null)).toHaveLength(3);
+    expect(bugsWithLabel(bugs, undefined)).toHaveLength(3);
+  });
+
+  it("computeBugFlow counts only labelled bugs in the headline and the weeks", () => {
+    const bugs = [
+      bug("labelled-open", { labelIds: ["prod-bug"], createdAt: d("2026-11-27T00:00:00Z") }),
+      bug("labelled-closed", {
+        labelIds: ["prod-bug"],
+        status: "DONE",
+        createdAt: d("2026-11-20T00:00:00Z"),
+        completedAt: d("2026-11-28T00:00:00Z"),
+        updatedAt: d("2026-11-28T00:00:00Z"),
+      }),
+      bug("other-open", { createdAt: d("2026-11-27T00:00:00Z") }),
+      bug("other-closed", {
+        status: "DONE",
+        createdAt: d("2026-11-27T00:00:00Z"),
+        completedAt: d("2026-11-28T00:00:00Z"),
+        updatedAt: d("2026-11-28T00:00:00Z"),
+      }),
+    ];
+    const flow = computeBugFlow(bugs, [], NOW, 12, LABEL);
+    expect(flow).toMatchObject({
+      totalBugs: 2,
+      openNow: 1,
+      openedInWindow: 2,
+      closedInWindow: 1,
+      label: LABEL,
+    });
+    expect(flow.weekly.at(-1)).toMatchObject({ opened: 1, closed: 1 });
+  });
+
+  it("marks the weeks that start before the label was created, and none without a label", () => {
+    const flow = computeBugFlow([bug("a", { labelIds: ["prod-bug"] })], [], NOW, 12, LABEL);
+    const marked = flow.weekly.filter((w) => w.beforeLabel).map((w) => w.weekStart.toISOString());
+    // Weeks start on Thursdays from 2026-09-10; the one from 2026-10-29 holds 2026-11-01.
+    expect(marked.at(-1)).toBe("2026-10-29T00:00:00.000Z");
+    expect(marked).toHaveLength(8);
+    expect(isBeforeLabel(d("2026-11-05T00:00:00Z"), LABEL)).toBe(false);
+    expect(computeBugFlow([bug("a")], [], NOW).weekly.some((w) => w.beforeLabel)).toBe(false);
+  });
+
+  it("marks the same weeks on the open-bug line and the 7-day share", () => {
+    const backlog = computeBugBacklog([bug("a", { labelIds: ["prod-bug"] })], [], NOW, 12, LABEL);
+    expect(backlog.openAtWeekEnd.filter((w) => w.beforeLabel)).toHaveLength(8);
+    // The share chart holds the 10 weeks old enough; the first 8 start before the label.
+    expect(backlog.fixCohorts.map((w) => w.beforeLabel)).toEqual([
+      ...Array<boolean>(8).fill(true),
+      false,
+      false,
+    ]);
+    expect(computeBugBacklog([bug("a")], [], NOW).openAtWeekEnd.some((w) => w.beforeLabel)).toBe(false);
   });
 });

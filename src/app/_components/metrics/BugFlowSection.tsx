@@ -1,9 +1,10 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData } from '@tanstack/react-query';
-import { Card, Group, Stack, Text } from '@mantine/core';
-import { IconBug } from '@tabler/icons-react';
+import { Card, Group, Select, Stack, Text } from '@mantine/core';
+import { IconBug, IconTag } from '@tabler/icons-react';
 import {
   Bar,
   BarChart,
@@ -12,6 +13,7 @@ import {
   Legend,
   Line,
   LineChart,
+  ReferenceArea,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -26,6 +28,35 @@ const OPENED_COLOR = 'var(--accent-okr)';
 const CLOSED_COLOR = 'var(--accent-crm)';
 const OPEN_COLOR = 'var(--accent-okr)';
 const FIXED_COLOR = 'var(--accent-crm)';
+const LABEL_PARAM = 'bugLabel';
+const ALL_BUGS = '';
+
+/**
+ * The Bug flow label pick, kept in the URL (`?bugLabel=<tag id>`) like the
+ * member filter, so a copied link opens on the same label. No param means
+ * all bugs.
+ */
+function useBugLabel(): [string | null, (labelId: string | null) => void] {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  // An empty `?bugLabel=` (a cut or hand-edited link) means all bugs, not a
+  // label id the router would reject.
+  const labelId = searchParams.get(LABEL_PARAM) || null;
+
+  const setLabelId = useCallback(
+    (next: string | null) => {
+      const params = new URLSearchParams(searchParams.toString());
+      if (next) params.set(LABEL_PARAM, next);
+      else params.delete(LABEL_PARAM);
+      const query = params.toString();
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    },
+    [searchParams, router, pathname],
+  );
+
+  return [labelId, setLabelId];
+}
 
 /**
  * Bug flow: does the team keep up with its bugs? Open bugs now and their
@@ -42,13 +73,30 @@ export function BugFlowSection({
   memberIds: string[];
 }) {
   const [excludeMachineFiled] = useMachineFiledFilter();
+  const [labelId, setLabelId] = useBugLabel();
   const { data, isLoading } = api.sprintAnalytics.getBugFlow.useQuery(
     {
       workspaceId: workspaceId ?? '',
       memberIds: memberIds.length > 0 ? memberIds : undefined,
       excludeMachineFiled,
+      labelId: labelId ?? undefined,
     },
     { enabled: !!workspaceId, placeholderData: keepPreviousData },
+  );
+
+  // Labels only: Pillars are tags too, but they are not a way to sort bugs.
+  const { data: tags } = api.tag.list.useQuery(
+    { workspaceId: workspaceId ?? undefined },
+    { enabled: !!workspaceId },
+  );
+  const labelOptions = useMemo(
+    () => [
+      { value: ALL_BUGS, label: 'All bugs' },
+      ...(tags && "allTags" in tags ? tags.allTags : [])
+        .filter((t) => t.category !== 'pillar' && !t.archivedAt)
+        .map((t) => ({ value: t.id, label: t.name })),
+    ],
+    [tags],
   );
 
   const chartData = useMemo(
@@ -58,6 +106,7 @@ export function BugFlowSection({
         opened: w.opened,
         closed: w.closed,
         partial: w.partial,
+        beforeLabel: w.beforeLabel,
       })),
     [data],
   );
@@ -67,6 +116,7 @@ export function BugFlowSection({
       (data?.backlog.openAtWeekEnd ?? []).map((w, i, all) => ({
         week: `${formatWeek(new Date(w.weekStart))}${i === all.length - 1 ? '*' : ''}`,
         open: w.open,
+        beforeLabel: w.beforeLabel,
       })),
     [data],
   );
@@ -86,19 +136,36 @@ export function BugFlowSection({
         opened: w.opened,
         fixed: w.fixedWithin7Days,
         share: w.share,
+        beforeLabel: w.beforeLabel,
       })),
     [data],
   );
 
   const header = (subtitle: string) => (
-    <div>
-      <Text fw={600} size="lg" className="text-text-primary">
-        Bug flow
-      </Text>
-      <Text size="sm" className="text-text-secondary">
-        {subtitle}
-      </Text>
-    </div>
+    <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
+      <div>
+        <Text fw={600} size="lg" className="text-text-primary">
+          Bug flow
+        </Text>
+        <Text size="sm" className="text-text-secondary">
+          {subtitle}
+        </Text>
+      </div>
+      <Select
+        size="xs"
+        w={200}
+        aria-label="Narrow Bug flow to one label"
+        leftSection={<IconTag size={14} />}
+        data={labelOptions}
+        // A label that no longer exists (or before the list loads) shows as
+        // All bugs, which is what the numbers then count.
+        value={labelId && labelOptions.some((o) => o.value === labelId) ? labelId : ALL_BUGS}
+        onChange={(v) => setLabelId(v ? v : null)}
+        allowDeselect={false}
+        searchable
+        data-testid="bug-flow-label"
+      />
+    </Group>
   );
 
   if (isLoading || !workspaceId || !data) {
@@ -116,9 +183,12 @@ export function BugFlowSection({
     );
   }
 
-  const scope = excludeMachineFiled
-    ? 'tickets of type Bug that a person filed'
-    : 'every ticket of type Bug';
+  const change = data.backlog.changeVs4WeeksAgo;
+  const scope = `${
+    excludeMachineFiled ? 'tickets of type Bug that a person filed' : 'every ticket of type Bug'
+  }${data.label ? `, labelled ${data.label.name}` : ''}`;
+  const label = data.label;
+  const labelCreated = label ? formatDay(new Date(label.createdAt)) : null;
 
   if (data.totalBugs === 0) {
     return (
@@ -135,9 +205,13 @@ export function BugFlowSection({
               No bugs to show
             </Text>
             <Text size="sm" className="text-text-secondary">
-              {memberIds.length > 0 || excludeMachineFiled
-                ? 'No ticket of type Bug matches the member filter and the machine-filed switch.'
-                : 'This workspace has no ticket of type Bug yet.'}
+              {label
+                ? `No ticket of type Bug has the label ${label.name}${
+                    memberIds.length > 0 ? ' and matches the member filter' : ''
+                  }.`
+                : memberIds.length > 0 || excludeMachineFiled
+                  ? 'No ticket of type Bug matches the member filter and the machine-filed switch.'
+                  : 'This workspace has no ticket of type Bug yet.'}
             </Text>
           </Stack>
         </Card>
@@ -156,24 +230,29 @@ export function BugFlowSection({
         valueSuffix="open now"
         hint={`${data.openedInWindow} opened and ${data.closedInWindow} closed in the last ${data.weeks} weeks · a bug is open until it is Done, Deployed or Archived`}
       >
-        <Group gap="xs">
-          <Pill
-            tone={
-              data.backlog.changeVs4WeeksAgo > 0
-                ? 'danger'
-                : data.backlog.changeVs4WeeksAgo < 0
-                  ? 'brand'
-                  : 'neutral'
-            }
-            data-testid="bug-flow-change"
-          >
-            {formatChange(data.backlog.changeVs4WeeksAgo)}
-          </Pill>
-          <Text size="xs" className="text-text-muted">
-            against 4 weeks ago{data.backlog.changeVs4WeeksAgo > 0 ? ': the backlog grew' : data.backlog.changeVs4WeeksAgo < 0 ? ': the backlog shrank' : ''}
-          </Text>
-        </Group>
+        {change !== null && (
+          <Group gap="xs">
+            <Pill
+              tone={change > 0 ? 'danger' : change < 0 ? 'brand' : 'neutral'}
+              data-testid="bug-flow-change"
+            >
+              {formatChange(change)}
+            </Pill>
+            <Text size="xs" className="text-text-muted">
+              against 4 weeks ago
+              {change > 0 ? ': the backlog grew' : change < 0 ? ': the backlog shrank' : ''}
+            </Text>
+          </Group>
+        )}
       </StatCard>
+
+      {label && (
+        <Text size="xs" className="text-text-muted" data-testid="bug-flow-label-note">
+          The label {label.name} was created on {labelCreated}. A label has no date for when it
+          was put on a bug, so the weeks before it and the week it was created in are shaded:
+          their low counts are the label starting, not fewer bugs.
+        </Text>
+      )}
 
       <Card
         withBorder
@@ -215,6 +294,7 @@ export function BugFlowSection({
                   fontSize={11}
                   allowDecimals={false}
                 />
+                {beforeLabelArea(chartData)}
                 <Tooltip
                   cursor={{ fill: 'var(--color-surface-hover)' }}
                   content={({
@@ -232,6 +312,7 @@ export function BugFlowSection({
                         <Text size="xs" fw={600} className="mb-1 text-text-primary">
                           Week of {row.week.replace('*', '')}
                           {row.partial ? ' (not over yet)' : ''}
+                          {row.beforeLabel ? ' (starts before the label)' : ''}
                         </Text>
                         <Text size="xs" className="text-text-secondary">
                           {row.opened} opened · {row.closed} closed
@@ -325,6 +406,7 @@ export function BugFlowSection({
                 minTickGap={8}
               />
               <YAxis stroke="var(--color-text-muted)" fontSize={11} allowDecimals={false} />
+              {beforeLabelArea(openData)}
               <Tooltip
                 content={({
                   active,
@@ -411,6 +493,7 @@ export function BugFlowSection({
                   domain={[0, 100]}
                   tickFormatter={(v: number) => `${v}%`}
                 />
+                {beforeLabelArea(fixData)}
                 <Tooltip
                   cursor={{ fill: 'var(--color-surface-hover)' }}
                   content={({
@@ -475,6 +558,42 @@ function formatChange(n: number): string {
 /** A printed 0 over every empty week is noise; the axis already says zero. */
 function hideZero(value: unknown): string {
   return typeof value === 'number' && value > 0 ? String(value) : '';
+}
+
+/**
+ * Shades the weeks that start before the picked label was created, from the
+ * first such week to the last. Called as a function, not rendered as a
+ * component: recharts only reads its own elements as direct chart children.
+ */
+function beforeLabelArea(rows: Array<{ week: string; beforeLabel: boolean }>) {
+  const marked = rows.filter((r) => r.beforeLabel);
+  const first = marked[0];
+  const last = marked[marked.length - 1];
+  if (!first || !last) return null;
+  return (
+    <ReferenceArea
+      x1={first.week}
+      x2={last.week}
+      fill="var(--color-surface-hover)"
+      fillOpacity={0.6}
+      ifOverflow="extendDomain"
+      label={{
+        value: 'Before the label',
+        position: 'insideTop',
+        fontSize: 10,
+        fill: 'var(--color-text-muted)',
+      }}
+    />
+  );
+}
+
+function formatDay(d: Date): string {
+  return d.toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 }
 
 function formatWeek(d: Date): string {
