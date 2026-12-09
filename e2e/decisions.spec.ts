@@ -33,6 +33,19 @@ function outputsUrl(): string {
 }
 
 /** The Mantine modal titled "Log a decision" (the Zoe drawer is also a dialog). */
+/**
+ * The decision page's statement. The fixture user can edit the decisions it
+ * logs, so the page shows the statement as an in-place field (ticket 1049).
+ */
+function decisionStatement(page: Page) {
+  return page.getByLabel("Decision statement");
+}
+
+/** The status badge, which opens the lifecycle menu for an editor. */
+function statusBadge(page: Page) {
+  return page.getByRole("button", { name: /^Status: .*Change status$/ });
+}
+
 function logDecisionModal(page: Page) {
   return page.getByRole("dialog").filter({ has: page.getByText("Log a decision", { exact: true }) });
 }
@@ -78,9 +91,7 @@ test("Log a decision from the fixture meeting, with a transcript turn as evidenc
 
   // The detail page deep-links the evidence quote back to its transcript turn.
   await newItem.getByRole("link").click();
-  await expect(page.getByRole("heading", { name: statement })).toBeVisible({
-    timeout: FIRST_PAINT_TIMEOUT,
-  });
+  await expect(decisionStatement(page)).toHaveValue(statement, { timeout: FIRST_PAINT_TIMEOUT });
   const evidenceLink = page.locator('a[href*="?tab=transcript#turn-"]').first();
   await expect(evidenceLink).toBeVisible();
   await expect(page.getByText("Decided in")).toBeVisible();
@@ -315,7 +326,7 @@ test("Required approver: the named member approves from their Inbox and the deci
   // On the decision's page the fixture user sees the approver, and has no
   // Approve button: they are not the one being asked.
   await page.getByRole("link", { name: "View in the Decision Log" }).click();
-  await expect(page.getByRole("heading", { name: statement })).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  await expect(decisionStatement(page)).toHaveValue(statement, { timeout: FIRST_PAINT_TIMEOUT });
   const approvals = page.getByTestId("decision-approvals");
   await expect(approvals.getByTestId("decision-approver")).toContainText(fixture.colleagueName);
   await expect(approvals.getByTestId("decision-approver")).toContainText("Waiting");
@@ -368,7 +379,7 @@ test("Required approver: the named member approves from their Inbox and the deci
   // Back in the fixture user's session: Accepted, with the colleague as a
   // decider, and nothing is waiting any more.
   await page.reload();
-  await expect(page.getByRole("heading", { name: statement })).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  await expect(decisionStatement(page)).toHaveValue(statement, { timeout: FIRST_PAINT_TIMEOUT });
   // The status badge's text is lower case in the DOM and upper-cased by CSS.
   await expect(page.getByText(/^accepted$/i).first()).toBeVisible();
   await expect(page.getByText(/^Deciders: /)).toContainText(fixture.colleagueName);
@@ -400,23 +411,67 @@ test("Decision History: who logged and accepted a decision, and when", async ({ 
   const href = await row.getAttribute("href");
   expect(href).toBeTruthy();
   await page.goto(href!);
-  await expect(page.getByRole("heading", { name: statement })).toBeVisible({
-    timeout: FIRST_PAINT_TIMEOUT,
-  });
+  await expect(decisionStatement(page)).toHaveValue(statement, { timeout: FIRST_PAINT_TIMEOUT });
 
   const history = page.getByTestId("decision-history");
   await expect(history).toContainText("logged this decision", { timeout: FIRST_PAINT_TIMEOUT });
   await expect(history.locator("time")).toHaveCount(1);
 
   // A decision logged by hand starts out accepted: send it back, then accept it.
-  await page.getByRole("button", { name: "Change status" }).click();
+  await statusBadge(page).click();
   await page.getByRole("menuitem", { name: "Mark proposed" }).click();
   await expect(history).toContainText("changed the status (Accepted → Proposed)");
-  await page.getByRole("button", { name: "Change status" }).click();
+  await statusBadge(page).click();
   await page.getByRole("menuitem", { name: "Mark accepted" }).click();
   await expect(history).toContainText("accepted this decision (Proposed → Accepted)");
   await expect(history.locator("time")).toHaveCount(3);
   await expect(history).toContainText("Dev Fixture");
   await history.scrollIntoViewIfNeeded();
   await attachScreenshot(page, "decision-history");
+});
+
+test("Decision page: edit the title, statement and status in place", async ({ page }) => {
+  await page.goto(fixture.decisionsUrl);
+  await expect(page.getByRole("heading", { name: "Decisions", exact: true })).toBeVisible({
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+
+  const stamp = Date.now();
+  const statement = `E2E: edit in place (${stamp})`;
+  await page.getByRole("button", { name: "New decision" }).click();
+  const modal = logDecisionModal(page);
+  await modal.getByLabel("Decision").fill(statement);
+  await modal.getByRole("button", { name: "Log decision" }).click();
+  await expect(page.getByText(/D-\d{4} logged/)).toBeVisible();
+
+  const row = page.locator('a.dec-row[data-kind="decision"]', { hasText: statement });
+  await page.goto((await row.getAttribute("href"))!);
+  await expect(decisionStatement(page)).toHaveValue(statement, { timeout: FIRST_PAINT_TIMEOUT });
+
+  // Untitled: the statement is the heading, and "Add a title" opens the field.
+  await page.getByRole("button", { name: "Add a title" }).click();
+  const title = page.getByLabel("Decision title");
+  await expect(title).toBeFocused();
+  await title.fill(`Edit in place ${stamp}`);
+  await title.press("Enter");
+
+  const nextStatement = `${statement}, edited`;
+  await decisionStatement(page).fill(nextStatement);
+  await decisionStatement(page).press("Enter");
+
+  await statusBadge(page).click();
+  await page.getByRole("menuitem", { name: "Mark proposed" }).click();
+  await expect(statusBadge(page)).toHaveAccessibleName(/proposed/i);
+
+  const history = page.getByTestId("decision-history");
+  await expect(history).toContainText("changed the status (Accepted → Proposed)");
+
+  // Saved, not only shown: a reload reads them back from the server.
+  await page.reload();
+  await expect(page.getByLabel("Decision title")).toHaveValue(`Edit in place ${stamp}`, {
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+  await expect(decisionStatement(page)).toHaveValue(nextStatement);
+  await expect(statusBadge(page)).toHaveAccessibleName(/proposed/i);
+  await attachScreenshot(page, "decision-edit-in-place");
 });

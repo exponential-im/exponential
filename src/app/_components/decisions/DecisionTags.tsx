@@ -12,6 +12,25 @@ import { api } from "~/trpc/react";
 import { isPillarTag } from "~/types/tag";
 import { getTagMantineColor } from "~/utils/tagColors";
 
+/**
+ * The tags a decision will carry once `tagIds` is saved, in picker order:
+ * each id resolved from the tags already on it or the workspace's list. An
+ * id found in neither is left out until the refetch brings it.
+ */
+export function optimisticEntityTags<T extends { id: string }>(
+  current: readonly T[],
+  available: readonly T[],
+  tagIds: readonly string[],
+): T[] {
+  const byId = new Map<string, T>();
+  for (const tag of available) byId.set(tag.id, tag);
+  for (const tag of current) byId.set(tag.id, tag);
+  return tagIds.flatMap((id) => {
+    const tag = byId.get(id);
+    return tag ? [tag] : [];
+  });
+}
+
 interface DecisionTagsProps {
   workspaceId: string;
   workspaceSlug: string;
@@ -33,17 +52,28 @@ export function DecisionTags({ workspaceId, workspaceSlug, decisionId, canEdit }
   const current = api.tag.listForEntity.useQuery(entity);
   const available = api.tag.list.useQuery({ workspaceId }, { enabled: canEdit && opened });
 
+  // Optimistic (ticket 1049): the chips change as the picker closes, and go
+  // back if the server refuses.
   const save = api.tag.setEntityTags.useMutation({
-    onSuccess: async () => {
+    onMutate: async ({ tagIds }) => {
       setOpened(false);
+      await utils.tag.listForEntity.cancel(entity);
+      const previous = utils.tag.listForEntity.getData(entity);
+      utils.tag.listForEntity.setData(entity, (old) =>
+        optimisticEntityTags(old ?? [], available.data?.allTags ?? [], tagIds),
+      );
+      return { previous };
+    },
+    onError: (error, _input, context) => {
+      utils.tag.listForEntity.setData(entity, context?.previous);
+      notifications.show({ color: "red", title: "Tags not saved", message: error.message });
+    },
+    onSettled: async () => {
       await Promise.all([
         utils.tag.listForEntity.invalidate(entity),
         utils.decision.list.invalidate(),
         utils.pillar.invalidate(),
       ]);
-    },
-    onError: (error) => {
-      notifications.show({ color: "red", title: "Tags not saved", message: error.message });
     },
   });
 

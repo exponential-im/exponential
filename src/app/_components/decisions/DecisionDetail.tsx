@@ -40,7 +40,10 @@ import { api } from "~/trpc/react";
 import { useDocumentTitle } from "~/hooks/useDocumentTitle";
 import { agentDecisionAuthor } from "~/lib/decision-log";
 import { decisionRowText } from "~/lib/decision-groups";
-import { EditDecisionTitleButton } from "~/app/_components/decisions/DecisionTitleInput";
+import {
+  DecisionBodyField,
+  DecisionHeadingFields,
+} from "~/app/_components/decisions/DecisionInlineFields";
 
 /**
  * A Decision's content (ADR-0060): statement, status, provenance (the
@@ -50,6 +53,10 @@ import { EditDecisionTitleButton } from "~/app/_components/decisions/DecisionTit
  * agent-logged draft carries a confirm / reject banner for its reviewer.
  * Shared by the full page at `/decisions/d/[decisionId]` and the Decision
  * Log's peek drawer, so the two can never drift apart.
+ *
+ * People who can edit the decision change its title, statement, body,
+ * status and Pillars in place (ticket 1049); everyone else sees the same
+ * page read-only.
  */
 
 function formatDate(value: Date | string | null): string | null {
@@ -157,14 +164,23 @@ export function DecisionDetail({
   return (
     <>
       <Group justify="space-between" align="flex-start" mt="md" mb="xs" wrap="nowrap">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <Group gap="sm" mb={4}>
             <Text size="sm" fw={700} className="text-text-secondary">
               {decision.label}
             </Text>
-            <Badge variant="light" color={statusBadge.color}>
-              {statusBadge.label}
-            </Badge>
+            {decision.canEdit ? (
+              <DecisionStatusMenu
+                workspaceId={workspaceId}
+                decision={{ id: decision.id, label: decision.label, status: decision.status }}
+                acceptBlockedReason={acceptBlockedReason}
+                badge={statusBadge}
+              />
+            ) : (
+              <Badge variant="light" color={statusBadge.color}>
+                {statusBadge.label}
+              </Badge>
+            )}
             <Badge
               variant="outline"
               color="gray"
@@ -183,23 +199,26 @@ export function DecisionDetail({
                   : "manual"}
             </Badge>
           </Group>
-          <Group gap="xs" wrap="nowrap" align="flex-start">
-            <Title order={2} className="min-w-0">
-              {decisionRowText(decision)}
-            </Title>
-            {decision.canEdit ? (
-              <EditDecisionTitleButton
-                workspaceId={workspaceId}
-                decisionId={decision.id}
-                title={decision.title}
-              />
-            ) : null}
-          </Group>
-          {decision.title?.trim() ? (
-            <Text size="md" mt={4} className="text-text-secondary">
-              {decision.statement}
-            </Text>
-          ) : null}
+          {decision.canEdit ? (
+            <DecisionHeadingFields
+              workspaceId={workspaceId}
+              decisionId={decision.id}
+              title={decision.title}
+              statement={decision.statement}
+              approvers={decision.approvers}
+            />
+          ) : (
+            <>
+              <Title order={2} className="min-w-0">
+                {decisionRowText(decision)}
+              </Title>
+              {decision.title?.trim() ? (
+                <Text size="md" mt={4} className="text-text-secondary">
+                  {decision.statement}
+                </Text>
+              ) : null}
+            </>
+          )}
           <Group gap="xs" mt={6}>
             {decision.product ? (
               <Badge variant="outline" color="gray">
@@ -245,13 +264,6 @@ export function DecisionDetail({
         <Group gap="xs" wrap="nowrap" className="shrink-0">
           {decision.status === "ACCEPTED" ? (
             <DraftAdrButton workspaceId={workspaceId} decisionId={decision.id} />
-          ) : null}
-          {decision.canEdit ? (
-            <DecisionStatusMenu
-              workspaceId={workspaceId}
-              decision={{ id: decision.id, label: decision.label, status: decision.status }}
-              acceptBlockedReason={acceptBlockedReason}
-            />
           ) : null}
         </Group>
       </Group>
@@ -415,7 +427,16 @@ export function DecisionDetail({
         canEdit={decision.canEdit}
       />
 
-      {decision.body ? (
+      {decision.canEdit ? (
+        <>
+          <Divider my="lg" />
+          <DecisionBodyField
+            workspaceId={workspaceId}
+            decisionId={decision.id}
+            body={decision.body}
+          />
+        </>
+      ) : decision.body ? (
         <>
           <Divider my="lg" />
           <MarkdownRenderer content={decision.body} variant="prose" />
