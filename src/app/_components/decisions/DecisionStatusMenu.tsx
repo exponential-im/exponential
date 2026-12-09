@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Button, Group, Menu, Modal, Select, Stack, Text } from "@mantine/core";
+import { Badge, Button, Group, Menu, Modal, Select, Stack, Text, UnstyledButton } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconArrowsExchange,
@@ -12,6 +12,7 @@ import {
   IconRotate,
 } from "@tabler/icons-react";
 import { api } from "~/trpc/react";
+import { useDecisionCache } from "./useDecisionCache";
 
 /**
  * Lifecycle controls for one confirmed decision (ADR-0060): accept,
@@ -36,19 +37,37 @@ interface DecisionStatusMenuProps {
    * and shows the reason under it. The server refuses the same move.
    */
   acceptBlockedReason?: string | null;
+  /**
+   * Open the menu from the decision's status badge instead of a button, so
+   * the status changes where it is shown (ticket 1049).
+   */
+  badge?: { label: string; color: string };
 }
 
-export function DecisionStatusMenu({ workspaceId, decision, targetLabel = "Change status", size = "xs", onChanged, acceptBlockedReason = null }: DecisionStatusMenuProps) {
+export function DecisionStatusMenu({ workspaceId, decision, targetLabel = "Change status", size = "xs", onChanged, acceptBlockedReason = null, badge }: DecisionStatusMenuProps) {
   const utils = api.useUtils();
+  const cache = useDecisionCache();
   const [supersedeOpen, setSupersedeOpen] = useState(false);
   const [successorId, setSuccessorId] = useState<string | null>(null);
 
+  // Optimistic: the badge moves at once and moves back if the server refuses.
+  // The server still decides: accepting is refused while a required approver
+  // has not approved (ADR-0090), and the refusal rolls the badge back.
   const setStatus = api.decision.setStatus.useMutation({
-    onSuccess: (updated) => {
+    onMutate: async (input) => {
+      const snap = await cache.snapshot();
+      cache.patch(decision.id, { status: input.status });
+      return { snap };
+    },
+    onSettled: () => {
       // By workspace, not by decision: the page may hold this row under its
       // id or its `D-0344` label, and a successor's page changes too.
+      // Accepting, reopening and approvals change more than the status.
       void utils.decision.get.invalidate({ workspaceId });
+    },
+    onSuccess: (updated) => {
       void utils.decision.list.invalidate();
+      void utils.decision.listEvents.invalidate();
       void utils.decision.listForMeeting.invalidate();
       // A status change may have enqueued a room post (ADR-0075); the detail page's
       // "Posted to" line polls while it is pending.
@@ -57,12 +76,14 @@ export function DecisionStatusMenu({ workspaceId, decision, targetLabel = "Chang
       setSuccessorId(null);
       onChanged?.(updated.status);
     },
-    onError: (error) =>
+    onError: (error, _input, context) => {
+      cache.restore(context?.snap);
       notifications.show({
         title: "Couldn't change the status",
         message: error.message,
         color: "red",
-      }),
+      });
+    },
   });
 
   // Candidates for "superseded by": every other confirmed decision the
@@ -82,14 +103,27 @@ export function DecisionStatusMenu({ workspaceId, decision, targetLabel = "Chang
     <>
       <Menu position="bottom-end" width={240} withinPortal>
         <Menu.Target>
-          <Button
-            variant="default"
-            size={size}
-            rightSection={<IconChevronDown size={13} />}
-            loading={setStatus.isPending}
-          >
-            {targetLabel}
-          </Button>
+          {badge ? (
+            <UnstyledButton aria-label={`Status: ${badge.label}. Change status`}>
+              <Badge
+                variant="light"
+                color={badge.color}
+                rightSection={<IconChevronDown size={11} />}
+                className="cursor-pointer"
+              >
+                {badge.label}
+              </Badge>
+            </UnstyledButton>
+          ) : (
+            <Button
+              variant="default"
+              size={size}
+              rightSection={<IconChevronDown size={13} />}
+              loading={setStatus.isPending}
+            >
+              {targetLabel}
+            </Button>
+          )}
         </Menu.Target>
         <Menu.Dropdown>
           {decision.status !== "ACCEPTED" ? (

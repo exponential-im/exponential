@@ -18,6 +18,19 @@ interface InlineEditableTitleProps {
   placeholder?: string;
   /** CSS font size, shared by the heading and the field. Defaults to the page title's 2.5rem. */
   fontSize?: string;
+  /** Font weight, shared by the heading and the field. Defaults to bold. */
+  fontWeight?: number;
+  /**
+   * Commit an emptied field as `""` instead of snapping back, for a field
+   * that may be cleared (a Decision's optional title).
+   */
+  allowEmpty?: boolean;
+  /** Longest text the field takes. */
+  maxLength?: number;
+  /** Text colour class shared by the heading and the field. */
+  colorClassName?: string;
+  /** The field's text as it is typed, before it is saved (e.g. for a live word count). */
+  onDraftChange?: (draft: string) => void;
 }
 
 /**
@@ -34,15 +47,24 @@ export function InlineEditableTitle({
   ariaLabel,
   placeholder = "Untitled",
   fontSize = "2.5rem",
+  fontWeight = 700,
+  allowEmpty = false,
+  maxLength,
+  colorClassName = "text-text-primary",
+  onDraftChange,
 }: InlineEditableTitleProps) {
-  const [title, setTitle] = useState(value);
+  const [title, setTitleState] = useState(value);
+  const setTitle = (next: string) => {
+    setTitleState(next);
+    onDraftChange?.(next);
+  };
 
   // Keep local state in sync if the upstream title changes (e.g. agent edit).
-  useEffect(() => setTitle(value), [value]);
+  useEffect(() => setTitleState(value), [value]);
 
   const commit = () => {
     const next = title.trim();
-    if (!next || next === value) {
+    if ((!next && !allowEmpty) || next === value.trim()) {
       setTitle(value);
       return;
     }
@@ -53,8 +75,8 @@ export function InlineEditableTitle({
     return (
       <Text
         component="h1"
-        className="font-bold leading-[1.2] tracking-[-0.01em] text-text-primary"
-        style={{ fontSize }}
+        className={`leading-[1.2] tracking-[-0.01em] ${colorClassName}`}
+        style={{ fontSize, fontWeight }}
       >
         {value}
       </Text>
@@ -86,13 +108,14 @@ export function InlineEditableTitle({
       variant="unstyled"
       placeholder={placeholder}
       aria-label={ariaLabel}
+      maxLength={maxLength}
       // `minHeight` lives on a class, not in `styles.input`: react-textarea-autosize
       // throws in development when it is passed as an inline style.
-      classNames={{ input: "min-h-0" }}
+      classNames={{ input: `min-h-0 ${colorClassName}` }}
       styles={{
         input: {
           fontSize,
-          fontWeight: 700,
+          fontWeight,
           lineHeight: 1.2,
           letterSpacing: "-0.01em",
           height: "auto",

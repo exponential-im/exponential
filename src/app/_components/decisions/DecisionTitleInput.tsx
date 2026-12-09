@@ -1,10 +1,6 @@
 "use client";
 
-import { useState } from "react";
-import { ActionIcon, Button, Group, Modal, Stack, TextInput, Tooltip } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
-import { IconPencil } from "@tabler/icons-react";
-import { api } from "~/trpc/react";
+import { TextInput } from "@mantine/core";
 import { DECISION_TITLE_MAX_WORDS, countTitleWords } from "~/lib/decision-groups";
 
 /**
@@ -44,66 +40,5 @@ export function DecisionTitleInput({
         if (onSubmitShortcut && e.key === "Enter" && (e.metaKey || e.ctrlKey)) onSubmitShortcut();
       }}
     />
-  );
-}
-
-/**
- * The pencil beside a decision's heading: edit its title in a small modal.
- * Saves through `decision.update`; an empty title clears it, so the decision
- * reads by its statement again.
- */
-export function EditDecisionTitleButton({
-  workspaceId,
-  decisionId,
-  title,
-}: {
-  workspaceId: string;
-  decisionId: string;
-  title: string | null;
-}) {
-  const utils = api.useUtils();
-  const [opened, setOpened] = useState(false);
-  const [value, setValue] = useState(title ?? "");
-  const update = api.decision.update.useMutation({
-    onSuccess: async () => {
-      await utils.decision.get.invalidate({ workspaceId });
-      await utils.decision.list.invalidate();
-      setOpened(false);
-    },
-    onError: (error) =>
-      notifications.show({ title: "Couldn't save the title", message: error.message, color: "red" }),
-  });
-  const save = () =>
-    update.mutate({ workspaceId, decisionId, title: value.trim() ? value.trim() : null });
-
-  return (
-    <>
-      <Tooltip label={title ? "Edit title" : "Add a title"}>
-        <ActionIcon
-          variant="subtle"
-          color="gray"
-          aria-label={title ? "Edit title" : "Add a title"}
-          onClick={() => {
-            setValue(title ?? "");
-            setOpened(true);
-          }}
-        >
-          <IconPencil size={16} />
-        </ActionIcon>
-      </Tooltip>
-      <Modal opened={opened} onClose={() => setOpened(false)} title="Decision title" centered>
-        <Stack gap="md">
-          <DecisionTitleInput value={value} onChange={setValue} onSubmitShortcut={save} autoFocus />
-          <Group justify="flex-end">
-            <Button variant="subtle" color="gray" onClick={() => setOpened(false)} disabled={update.isPending}>
-              Cancel
-            </Button>
-            <Button onClick={save} loading={update.isPending}>
-              Save
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
-    </>
   );
 }
