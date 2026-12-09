@@ -11,6 +11,8 @@ import {
   CartesianGrid,
   LabelList,
   Legend,
+  Line,
+  LineChart,
   ReferenceArea,
   ResponsiveContainer,
   Tooltip,
@@ -18,12 +20,14 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '~/trpc/react';
-import { Panel } from '~/app/_components/ui';
+import { Panel, Pill } from '~/app/_components/ui';
 import { StatCard } from './StatCard';
 import { useMachineFiledFilter } from './MachineFiledSwitch';
 
 const OPENED_COLOR = 'var(--accent-okr)';
 const CLOSED_COLOR = 'var(--accent-crm)';
+const OPEN_COLOR = 'var(--accent-okr)';
+const FIXED_COLOR = 'var(--accent-crm)';
 const LABEL_PARAM = 'bugLabel';
 const ALL_BUGS = '';
 
@@ -53,9 +57,11 @@ function useBugLabel(): [string | null, (labelId: string | null) => void] {
 }
 
 /**
- * Bug flow: does the team keep up with its bugs? Open bugs now, and bugs
- * opened against bugs closed per week over the trailing 12 weeks, for tickets
- * of type BUG. The arithmetic is `bugFlow.ts`; see ADR-0047.
+ * Bug flow: does the team keep up with its bugs? Open bugs now and their
+ * change over 4 weeks, bugs opened against bugs closed per week, open bugs at
+ * the end of each week, and the share of each week's bugs fixed within 7 days,
+ * over the trailing 12 weeks, for tickets of type BUG. The arithmetic is
+ * `bugFlow.ts`; see ADR-0047.
  */
 export function BugFlowSection({
   workspaceId,
@@ -99,6 +105,34 @@ export function BugFlowSection({
         closed: w.closed,
         partial: w.partial,
         beforeLabel: w.beforeLabel,
+      })),
+    [data],
+  );
+
+  const openData = useMemo(
+    () =>
+      (data?.backlog.openAtWeekEnd ?? []).map((w, i, all) => ({
+        week: `${formatWeek(new Date(w.weekStart))}${i === all.length - 1 ? '*' : ''}`,
+        open: w.open,
+      })),
+    [data],
+  );
+
+  const fixData = useMemo(
+    () =>
+      (data?.backlog.fixCohorts ?? []).map((w) => ({
+        week: formatWeek(new Date(w.weekStart)),
+        // A week too small for a share still gets a slot on the axis.
+        percent: w.share === null ? 0 : Math.round(w.share * 100),
+        label:
+          w.share === null
+            ? w.opened === 0
+              ? ''
+              : `${w.opened} ${w.opened === 1 ? 'bug' : 'bugs'}`
+            : `${w.fixedWithin7Days} of ${w.opened}`,
+        opened: w.opened,
+        fixed: w.fixedWithin7Days,
+        share: w.share,
       })),
     [data],
   );
@@ -189,7 +223,25 @@ export function BugFlowSection({
         value={String(data.openNow)}
         valueSuffix="open now"
         hint={`${data.openedInWindow} opened and ${data.closedInWindow} closed in the last ${data.weeks} weeks · a bug is open until it is Done, Deployed or Archived`}
-      />
+      >
+        <Group gap="xs">
+          <Pill
+            tone={
+              data.backlog.changeVs4WeeksAgo > 0
+                ? 'danger'
+                : data.backlog.changeVs4WeeksAgo < 0
+                  ? 'brand'
+                  : 'neutral'
+            }
+            data-testid="bug-flow-change"
+          >
+            {formatChange(data.backlog.changeVs4WeeksAgo)}
+          </Pill>
+          <Text size="xs" className="text-text-muted">
+            against 4 weeks ago{data.backlog.changeVs4WeeksAgo > 0 ? ': the backlog grew' : data.backlog.changeVs4WeeksAgo < 0 ? ': the backlog shrank' : ''}
+          </Text>
+        </Group>
+      </StatCard>
 
       {label && (
         <Text size="xs" className="text-text-muted" data-testid="bug-flow-label-note">
@@ -333,8 +385,183 @@ export function BugFlowSection({
           </Text>
         </Stack>
       </Card>
+
+      <Card
+        withBorder
+        radius="md"
+        className="border-border-primary bg-surface-secondary"
+        data-testid="bug-flow-open-line"
+      >
+        <Stack gap="md">
+          <Group gap="xs">
+            <IconBug size={16} className="text-text-muted" />
+            <Text size="sm" fw={500} className="text-text-secondary">
+              Open bugs at the end of each week
+            </Text>
+            <Text size="xs" className="text-text-muted">
+              (oldest → newest)
+            </Text>
+          </Group>
+          <ResponsiveContainer width="100%" height={200}>
+            <LineChart data={openData} margin={{ top: 16, right: 16, bottom: 8, left: -8 }}>
+              <CartesianGrid
+                strokeDasharray="2 2"
+                stroke="var(--color-border-secondary)"
+                vertical={false}
+              />
+              <XAxis
+                dataKey="week"
+                stroke="var(--color-text-muted)"
+                fontSize={11}
+                interval="preserveStartEnd"
+                minTickGap={8}
+              />
+              <YAxis stroke="var(--color-text-muted)" fontSize={11} allowDecimals={false} />
+              <Tooltip
+                content={({
+                  active,
+                  payload,
+                }: {
+                  active?: boolean;
+                  payload?: Array<{ payload: (typeof openData)[number] }>;
+                }) => {
+                  const row = active ? payload?.[0]?.payload : undefined;
+                  if (!row) return null;
+                  return (
+                    <Panel variant="elevated" radius="md" padding="sm">
+                      <Text size="xs" className="text-text-secondary">
+                        {row.week.endsWith('*')
+                          ? `${row.open} open now`
+                          : `${row.open} open at the end of the week of ${row.week}`}
+                      </Text>
+                    </Panel>
+                  );
+                }}
+              />
+              <Line
+                type="linear"
+                dataKey="open"
+                name="Open bugs"
+                stroke={OPEN_COLOR}
+                strokeWidth={2}
+                dot={{ r: 3, fill: OPEN_COLOR }}
+                isAnimationActive={false}
+              >
+                <LabelList
+                  dataKey="open"
+                  position="top"
+                  fontSize={10}
+                  fill="var(--color-text-muted)"
+                  formatter={hideZero}
+                />
+              </Line>
+            </LineChart>
+          </ResponsiveContainer>
+          <Text size="xs" className="text-text-muted">
+            Each point counts the bugs that existed and were not Done, Deployed
+            or Archived when the week ended, from the status history. * The
+            last point is now, the same number as the card above.
+          </Text>
+        </Stack>
+      </Card>
+
+      <Card
+        withBorder
+        radius="md"
+        className="border-border-primary bg-surface-secondary"
+        data-testid="bug-flow-fix-share"
+      >
+        <Stack gap="md">
+          <Group gap="xs">
+            <IconBug size={16} className="text-text-muted" />
+            <Text size="sm" fw={500} className="text-text-secondary">
+              Bugs fixed within 7 days, by the week they were opened
+            </Text>
+          </Group>
+          {fixData.every((w) => w.opened === 0) ? (
+            <Text size="sm" className="text-text-muted">
+              No bug was opened in the weeks old enough to count.
+            </Text>
+          ) : (
+            <ResponsiveContainer width="100%" height={220}>
+              <BarChart data={fixData} margin={{ top: 16, right: 8, bottom: 8, left: -8 }}>
+                <CartesianGrid
+                  strokeDasharray="2 2"
+                  stroke="var(--color-border-secondary)"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="week"
+                  stroke="var(--color-text-muted)"
+                  fontSize={11}
+                  interval="preserveStartEnd"
+                  minTickGap={8}
+                />
+                <YAxis
+                  stroke="var(--color-text-muted)"
+                  fontSize={11}
+                  domain={[0, 100]}
+                  tickFormatter={(v: number) => `${v}%`}
+                />
+                <Tooltip
+                  cursor={{ fill: 'var(--color-surface-hover)' }}
+                  content={({
+                    active,
+                    payload,
+                  }: {
+                    active?: boolean;
+                    payload?: Array<{ payload: (typeof fixData)[number] }>;
+                  }) => {
+                    const row = active ? payload?.[0]?.payload : undefined;
+                    if (!row) return null;
+                    return (
+                      <Panel variant="elevated" radius="md" padding="sm">
+                        <Text size="xs" fw={600} className="mb-1 text-text-primary">
+                          Opened in the week of {row.week}
+                        </Text>
+                        <Text size="xs" className="text-text-secondary">
+                          {row.share === null
+                            ? `${row.opened} opened, ${row.fixed} fixed within 7 days: too few for a share`
+                            : `${row.percent}% fixed within 7 days (${row.fixed} of ${row.opened})`}
+                        </Text>
+                      </Panel>
+                    );
+                  }}
+                />
+                <Bar
+                  dataKey="percent"
+                  name="Fixed within 7 days"
+                  fill={FIXED_COLOR}
+                  radius={[3, 3, 0, 0]}
+                  isAnimationActive={false}
+                >
+                  <LabelList
+                    dataKey="label"
+                    position="top"
+                    fontSize={10}
+                    fill="var(--color-text-muted)"
+                  />
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+          <Text size="xs" className="text-text-muted">
+            Every bug opened in the week counts, fixed or not. Fixed means Done
+            or Deployed 7 days after the bug was created; an archived bug is
+            not fixed. A week with fewer than 3 bugs shows its count but no
+            share.
+            {data.backlog.youngWeeks > 0 &&
+              ` The last ${data.backlog.youngWeeks === 1 ? 'week is' : `${data.backlog.youngWeeks} weeks are`} left out: their bugs are not all 7 days old yet.`}
+          </Text>
+        </Stack>
+      </Card>
     </Stack>
   );
+}
+
+function formatChange(n: number): string {
+  if (n === 0) return 'No change';
+  return `${n > 0 ? '+' : '−'}${Math.abs(n)}`;
 }
 
 /** A printed 0 over every empty week is noise; the axis already says zero. */

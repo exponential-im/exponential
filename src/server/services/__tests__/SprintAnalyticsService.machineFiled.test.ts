@@ -282,7 +282,7 @@ describe("getBugFlow", () => {
     expect(flow).toMatchObject({ weeks: 12, totalBugs: 0, openNow: 0 });
   });
 
-  it("reads status events only for closed bugs saved inside the window", async () => {
+  it("reads status events only for bugs saved inside the window, open or closed", async () => {
     const now = Date.now();
     const eventsFindMany = vi.fn().mockResolvedValue([
       { entityId: "recent", metadata: { to: "DONE" }, createdAt: new Date(now - 3_600_000) },
@@ -301,9 +301,10 @@ describe("getBugFlow", () => {
     expect((eventsFindMany.mock.calls[0]![0] as { where: Where }).where).toEqual({
       workspaceId: "ws-1",
       entityType: "ticket",
-      entityId: { in: ["recent"] },
+      entityId: { in: ["recent", "open"] },
       action: "status_changed",
     });
+    expect(flow.backlog.openAtWeekEnd.at(-1)?.open).toBe(flow.openNow);
     expect(flow).toMatchObject({
       weeks: 8,
       totalBugs: 3,
