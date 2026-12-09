@@ -48,6 +48,7 @@ function makeService(opts: {
   );
   const userFindUnique = vi.fn().mockResolvedValue(opts.errol === false ? null : { id: ERROL });
   const timeEntryFindMany = vi.fn().mockResolvedValue([]);
+  const tagFindFirst = vi.fn().mockResolvedValue(opts.tag ?? null);
   const models: Record<string, Record<string, unknown>> = {
     ticket: { findMany: ticketFindMany },
     user: { findUnique: userFindUnique, findMany: vi.fn().mockResolvedValue([]) },
@@ -60,7 +61,7 @@ function makeService(opts: {
       findMany: opts.eventsFindMany ?? vi.fn().mockResolvedValue(opts.events ?? []),
     },
     timeEntry: { findMany: timeEntryFindMany },
-    tag: { findFirst: vi.fn().mockResolvedValue(opts.tag ?? null) },
+    tag: { findFirst: tagFindFirst },
   };
   const prisma = new Proxy(models, {
     get: (target, model: string) =>
@@ -71,6 +72,7 @@ function makeService(opts: {
     ticketFindMany,
     userFindUnique,
     timeEntryFindMany,
+    tagFindFirst,
   };
 }
 
@@ -335,6 +337,19 @@ describe("getBugFlow: label filter", () => {
     expect(flow).toMatchObject({ totalBugs: 1, openNow: 1, label: LABEL });
     const select = (ticketFindMany.mock.calls[0]![0] as { select: Row }).select;
     expect(select).toHaveProperty("tags");
+  });
+
+  it("looks the label up among the labels the picker lists: no archived label, no Pillar", async () => {
+    const { service, tagFindFirst } = makeService({ tag: LABEL });
+    await service.getBugFlow("ws-1", { labelId: "t1" });
+    expect((tagFindFirst.mock.calls[0]![0] as { where: Row }).where).toEqual({
+      id: "t1",
+      archivedAt: null,
+      AND: [
+        { OR: [{ workspaceId: "ws-1" }, { workspaceId: null }] },
+        { OR: [{ category: null }, { category: { not: "pillar" } }] },
+      ],
+    });
   });
 
   it("falls back to every bug when the label is not found", async () => {

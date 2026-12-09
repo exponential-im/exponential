@@ -1859,11 +1859,21 @@ export class SprintAnalyticsService {
     const memberIds = filterMemberIds(opts);
     const machineAuthorId = await this.machineAuthorId(opts);
 
-    // A label of this workspace, or a global one. An unknown id (a stale link)
-    // falls back to every bug rather than an empty section.
+    // A label the picker lists: of this workspace or global, not archived,
+    // not a Pillar. Any other id (a stale link, an archived label, a Pillar)
+    // falls back to every bug, so the numbers match the picker's "All bugs".
+    // `category` is spelled out because `{ not: "pillar" }` alone would also
+    // drop the null category most labels have.
     const label = opts?.labelId
       ? await this.prisma.tag.findFirst({
-          where: { id: opts.labelId, OR: [{ workspaceId }, { workspaceId: null }] },
+          where: {
+            id: opts.labelId,
+            archivedAt: null,
+            AND: [
+              { OR: [{ workspaceId }, { workspaceId: null }] },
+              { OR: [{ category: null }, { category: { not: PILLAR_CATEGORY } }] },
+            ],
+          },
           select: { id: true, name: true, createdAt: true },
         })
       : null;
