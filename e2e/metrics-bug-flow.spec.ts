@@ -111,6 +111,11 @@ test("shows open bugs and opened vs closed per week, below Delivery flow, and ho
   await expect(section.getByText("open now")).toBeVisible();
   await expect(section.getByText(String(human), { exact: true }).first()).toBeVisible();
   await expect(section.getByText("Opened and closed per week")).toBeVisible();
+  await expect(section.getByTestId("bug-flow-change")).toBeVisible();
+  await expect(section.getByText(/against 4 weeks ago/)).toBeVisible();
+  await expect(section.getByTestId("bug-flow-open-line")).toContainText("Open bugs at the end of each week");
+  await expect(section.getByTestId("bug-flow-fix-share")).toContainText("Bugs fixed within 7 days, by the week they were opened");
+  await expect(section.getByText(/left out: their bugs are not all 7 days old yet/)).toBeVisible();
   await expect(section.getByText("tickets of type Bug that a person filed")).toBeVisible();
   // No status event was written for the closed bugs, and the section says so.
   await expect(section.getByText(/no status event/)).toBeVisible();

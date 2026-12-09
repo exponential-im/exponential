@@ -21,7 +21,7 @@ import {
 } from "~/server/services/SprintAnalyticsService";
 import { githubActivityService } from "~/server/services/GitHubActivityService";
 import type { DeliveryFlowResult } from "~/server/services/deliveryFlow";
-import type { BugFlowResult } from "~/server/services/bugFlow";
+import type { BugFlowReport } from "~/server/services/bugFlow";
 import type { LabelBreakdownResult, LabelTrendPoint } from "~/server/services/labelBreakdown";
 
 /**
@@ -273,7 +273,7 @@ export const sprintAnalyticsRouter = createTRPCRouter({
         excludeMachineFiled: excludeMachineFiledInput,
       }),
     )
-    .query(async ({ ctx, input }): Promise<BugFlowResult> => {
+    .query(async ({ ctx, input }): Promise<BugFlowReport> => {
       await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
       return sprintAnalyticsService.getBugFlow(input.workspaceId, {
         weeks: input.weeks,

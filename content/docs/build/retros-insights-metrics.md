@@ -4,7 +4,7 @@ description: "The rest of a product's tabs: retrospectives per cycle, the insigh
 section: build
 order: 2
 icon: IconChartBar
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 
 Beyond the backlog, a product keeps three kinds of memory. **Retrospectives** record what a cycle taught you. **Insights** are the evidence behind the roadmap: pain points, feedback, personas, journeys and competitive observations, captured directly or through research sessions and public forms. **Metrics** is a read-only dashboard of how the product is delivering, cycle by cycle. All three need the Product Management plugin; see [Products](/docs/build/products).
@@ -60,8 +60,10 @@ Insights also arrive on their own: a public [form](/docs/crm/pipeline-forms-broa
 
 **Bug flow** sits below Delivery flow. It counts tickets of type **Bug** in the workspace.
 
-- **Open bugs** is the number of bugs open now. A bug is open until it is Done, Deployed or Archived.
+- **Open bugs** is the number of bugs open now. A bug is open until it is Done, Deployed or Archived. Under it is the change against 4 weeks ago. A fall is good news and a rise is a warning.
 - **Opened and closed per week** covers the last 12 weeks, oldest first. Opened is the day the bug was created. Closed is the day it last moved to Done, Deployed or Archived. A bug that was reopened and closed again counts once, at its later close. The last week ends today and is marked with `*`, because it is not over yet.
+- **Open bugs at the end of each week** shows the backlog over the same 12 weeks. The last point is now, so it matches the headline.
+- **Bugs fixed within 7 days** shows, for each week, the share of the bugs opened that week that were Done or Deployed 7 days after they were created, with the sample size, for example "43 of 71". Every bug opened in the week counts, fixed or not. An archived bug is not fixed. The newest weeks are left out until all their bugs are 7 days old, and a week with fewer than 3 bugs shows only its count.
 
 When more bugs are opened than closed for several weeks, the number of open bugs grows. The section follows the member filter and the machine-filed switch.
 
