@@ -257,11 +257,13 @@ export interface FixCohortWeek {
   fixedWithin7Days: number;
   /** `fixedWithin7Days / opened`, or null when fewer than `MIN_FIX_COHORT` bugs were opened. */
   share: number | null;
+  /** True when the section is narrowed to a label and the week starts before it was created. */
+  beforeLabel: boolean;
 }
 
 export interface BugBacklogResult {
   /** Open bugs at the end of each week, oldest first; the last value is `openNow`. */
-  openAtWeekEnd: Array<{ weekStart: Date; open: number }>;
+  openAtWeekEnd: Array<{ weekStart: Date; open: number; beforeLabel: boolean }>;
   /**
    * `openNow` minus the open bugs at the end of the week 4 weeks back, or null
    * when the window is too short to hold that week.
@@ -292,6 +294,7 @@ export function computeBugBacklog(
   moves: StatusMove[],
   now: Date,
   weeks = 12,
+  label: Pick<BugFlowLabel, "createdAt"> | null = null,
 ): BugBacklogResult {
   const timelines = statusTimelines(bugs, moves);
   const endOfToday = startOfUtcDay(now) + DAY;
@@ -312,7 +315,7 @@ export function computeBugBacklog(
       const s = statusAt(bug, timelines.get(bug.id) ?? [], at);
       if (s !== null && !CLOSED_BUG_STATUSES.has(s)) open++;
     }
-    openAtWeekEnd.push({ weekStart: new Date(from), open });
+    openAtWeekEnd.push({ weekStart: new Date(from), open, beforeLabel: isBeforeLabel(new Date(from), label) });
 
     if (to + FIX_WINDOW_MS > nowMs) {
       youngWeeks++;
@@ -328,6 +331,7 @@ export function computeBugBacklog(
       opened: cohort.length,
       fixedWithin7Days: fixed,
       share: cohort.length >= MIN_FIX_COHORT ? fixed / cohort.length : null,
+      beforeLabel: isBeforeLabel(new Date(from), label),
     });
   }
 

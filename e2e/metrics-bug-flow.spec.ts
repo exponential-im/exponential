@@ -167,7 +167,8 @@ test("narrows the section to one label, keeps the pick in the URL, and shows the
   await expect(section.getByTestId("bug-flow-label")).toHaveValue(tag.name);
   await expect(section.getByTestId("bug-flow-label-note")).toContainText(`The label ${tag.name} was created on`);
   await expect(section.getByText("2", { exact: true }).first()).toBeVisible();
-  await expect(section.getByText("Before the label")).toBeVisible();
+  // Opened/closed, open bugs per week and the 7-day share all shade the weeks before the label.
+  await expect(section.getByText("Before the label")).toHaveCount(3);
 
   await test.info().attach("metrics-bug-flow-label", {
     body: await section.screenshot(),

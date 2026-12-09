@@ -1915,7 +1915,7 @@ export class SprintAnalyticsService {
     const moves = statusMovesFromEvents(events);
     return {
       ...computeBugFlow(bugs, moves, now, weeks, label),
-      backlog: computeBugBacklog(bugs, moves, now, weeks),
+      backlog: computeBugBacklog(bugs, moves, now, weeks, label),
     };
   }
 

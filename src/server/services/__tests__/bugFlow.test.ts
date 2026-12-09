@@ -4,6 +4,7 @@ import {
   bugCloses,
   bugsWithLabel,
   closedAtFromEvents,
+  computeBugBacklog,
   computeBugFlow,
   isBeforeLabel,
   type BugFlowBug,
@@ -223,5 +224,17 @@ describe("label filter", () => {
     expect(marked).toHaveLength(8);
     expect(isBeforeLabel(d("2026-11-05T00:00:00Z"), LABEL)).toBe(false);
     expect(computeBugFlow([bug("a")], [], NOW).weekly.some((w) => w.beforeLabel)).toBe(false);
+  });
+
+  it("marks the same weeks on the open-bug line and the 7-day share", () => {
+    const backlog = computeBugBacklog([bug("a", { labelIds: ["prod-bug"] })], [], NOW, 12, LABEL);
+    expect(backlog.openAtWeekEnd.filter((w) => w.beforeLabel)).toHaveLength(8);
+    // The share chart holds the 10 weeks old enough; the first 8 start before the label.
+    expect(backlog.fixCohorts.map((w) => w.beforeLabel)).toEqual([
+      ...Array<boolean>(8).fill(true),
+      false,
+      false,
+    ]);
+    expect(computeBugBacklog([bug("a")], [], NOW).openAtWeekEnd.some((w) => w.beforeLabel)).toBe(false);
   });
 });

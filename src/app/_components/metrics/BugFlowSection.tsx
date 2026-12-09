@@ -114,6 +114,7 @@ export function BugFlowSection({
       (data?.backlog.openAtWeekEnd ?? []).map((w, i, all) => ({
         week: `${formatWeek(new Date(w.weekStart))}${i === all.length - 1 ? '*' : ''}`,
         open: w.open,
+        beforeLabel: w.beforeLabel,
       })),
     [data],
   );
@@ -133,6 +134,7 @@ export function BugFlowSection({
         opened: w.opened,
         fixed: w.fixedWithin7Days,
         share: w.share,
+        beforeLabel: w.beforeLabel,
       })),
     [data],
   );
@@ -183,7 +185,6 @@ export function BugFlowSection({
   }${data.label ? `, labelled ${data.label.name}` : ''}`;
   const label = data.label;
   const labelCreated = label ? formatDay(new Date(label.createdAt)) : null;
-  const beforeLabelWeeks = chartData.filter((w) => w.beforeLabel);
 
   if (data.totalBugs === 0) {
     return (
@@ -289,21 +290,7 @@ export function BugFlowSection({
                   fontSize={11}
                   allowDecimals={false}
                 />
-                {beforeLabelWeeks.length > 0 && (
-                  <ReferenceArea
-                    x1={beforeLabelWeeks[0]!.week}
-                    x2={beforeLabelWeeks[beforeLabelWeeks.length - 1]!.week}
-                    fill="var(--color-surface-hover)"
-                    fillOpacity={0.6}
-                    ifOverflow="extendDomain"
-                    label={{
-                      value: 'Before the label',
-                      position: 'insideTop',
-                      fontSize: 10,
-                      fill: 'var(--color-text-muted)',
-                    }}
-                  />
-                )}
+                {beforeLabelArea(chartData)}
                 <Tooltip
                   cursor={{ fill: 'var(--color-surface-hover)' }}
                   content={({
@@ -415,6 +402,7 @@ export function BugFlowSection({
                 minTickGap={8}
               />
               <YAxis stroke="var(--color-text-muted)" fontSize={11} allowDecimals={false} />
+              {beforeLabelArea(openData)}
               <Tooltip
                 content={({
                   active,
@@ -501,6 +489,7 @@ export function BugFlowSection({
                   domain={[0, 100]}
                   tickFormatter={(v: number) => `${v}%`}
                 />
+                {beforeLabelArea(fixData)}
                 <Tooltip
                   cursor={{ fill: 'var(--color-surface-hover)' }}
                   content={({
@@ -565,6 +554,33 @@ function formatChange(n: number): string {
 /** A printed 0 over every empty week is noise; the axis already says zero. */
 function hideZero(value: unknown): string {
   return typeof value === 'number' && value > 0 ? String(value) : '';
+}
+
+/**
+ * Shades the weeks that start before the picked label was created, from the
+ * first such week to the last. Called as a function, not rendered as a
+ * component: recharts only reads its own elements as direct chart children.
+ */
+function beforeLabelArea(rows: Array<{ week: string; beforeLabel: boolean }>) {
+  const marked = rows.filter((r) => r.beforeLabel);
+  const first = marked[0];
+  const last = marked[marked.length - 1];
+  if (!first || !last) return null;
+  return (
+    <ReferenceArea
+      x1={first.week}
+      x2={last.week}
+      fill="var(--color-surface-hover)"
+      fillOpacity={0.6}
+      ifOverflow="extendDomain"
+      label={{
+        value: 'Before the label',
+        position: 'insideTop',
+        fontSize: 10,
+        fill: 'var(--color-text-muted)',
+      }}
+    />
+  );
 }
 
 function formatDay(d: Date): string {
