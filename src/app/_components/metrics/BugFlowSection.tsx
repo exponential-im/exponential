@@ -116,6 +116,7 @@ export function BugFlowSection({
     );
   }
 
+  const change = data.backlog.changeVs4WeeksAgo;
   const scope = excludeMachineFiled
     ? 'tickets of type Bug that a person filed'
     : 'every ticket of type Bug';
@@ -156,23 +157,20 @@ export function BugFlowSection({
         valueSuffix="open now"
         hint={`${data.openedInWindow} opened and ${data.closedInWindow} closed in the last ${data.weeks} weeks · a bug is open until it is Done, Deployed or Archived`}
       >
-        <Group gap="xs">
-          <Pill
-            tone={
-              data.backlog.changeVs4WeeksAgo > 0
-                ? 'danger'
-                : data.backlog.changeVs4WeeksAgo < 0
-                  ? 'brand'
-                  : 'neutral'
-            }
-            data-testid="bug-flow-change"
-          >
-            {formatChange(data.backlog.changeVs4WeeksAgo)}
-          </Pill>
-          <Text size="xs" className="text-text-muted">
-            against 4 weeks ago{data.backlog.changeVs4WeeksAgo > 0 ? ': the backlog grew' : data.backlog.changeVs4WeeksAgo < 0 ? ': the backlog shrank' : ''}
-          </Text>
-        </Group>
+        {change !== null && (
+          <Group gap="xs">
+            <Pill
+              tone={change > 0 ? 'danger' : change < 0 ? 'brand' : 'neutral'}
+              data-testid="bug-flow-change"
+            >
+              {formatChange(change)}
+            </Pill>
+            <Text size="xs" className="text-text-muted">
+              against 4 weeks ago
+              {change > 0 ? ': the backlog grew' : change < 0 ? ': the backlog shrank' : ''}
+            </Text>
+          </Group>
+        )}
       </StatCard>
 
       <Card

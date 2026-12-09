@@ -224,8 +224,11 @@ export interface FixCohortWeek {
 export interface BugBacklogResult {
   /** Open bugs at the end of each week, oldest first; the last value is `openNow`. */
   openAtWeekEnd: Array<{ weekStart: Date; open: number }>;
-  /** `openNow` minus the open bugs at the end of the week 4 weeks back. */
-  changeVs4WeeksAgo: number;
+  /**
+   * `openNow` minus the open bugs at the end of the week 4 weeks back, or null
+   * when the window is too short to hold that week.
+   */
+  changeVs4WeeksAgo: number | null;
   /** Weeks old enough that every bug in them has had 7 days, oldest first. */
   fixCohorts: FixCohortWeek[];
   /** How many of the newest weeks are left out of `fixCohorts` because they are too young. */
@@ -291,8 +294,13 @@ export function computeBugBacklog(
   }
 
   const last = openAtWeekEnd[openAtWeekEnd.length - 1]?.open ?? 0;
-  const back = openAtWeekEnd[openAtWeekEnd.length - 5]?.open ?? last;
-  return { openAtWeekEnd, changeVs4WeeksAgo: last - back, fixCohorts, youngWeeks };
+  const back = openAtWeekEnd[openAtWeekEnd.length - 5]?.open;
+  return {
+    openAtWeekEnd,
+    changeVs4WeeksAgo: back === undefined ? null : last - back,
+    fixCohorts,
+    youngWeeks,
+  };
 }
 
 /** What the Metrics page's Bug flow section reads: the flow plus the backlog. */
