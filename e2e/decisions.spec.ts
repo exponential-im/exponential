@@ -32,7 +32,6 @@ function outputsUrl(): string {
   return `${fixture.meetingUrl}?tab=outputs`;
 }
 
-/** The Mantine modal titled "Log a decision" (the Zoe drawer is also a dialog). */
 /**
  * The decision page's statement. The fixture user can edit the decisions it
  * logs, so the page shows the statement as an in-place field (ticket 1049).
@@ -46,6 +45,7 @@ function statusBadge(page: Page) {
   return page.getByRole("button", { name: /^Status: .*Change status$/ });
 }
 
+/** The Mantine modal titled "Log a decision" (the Zoe drawer is also a dialog). */
 function logDecisionModal(page: Page) {
   return page.getByRole("dialog").filter({ has: page.getByText("Log a decision", { exact: true }) });
 }
