@@ -35,6 +35,23 @@ describe('finishedCycles', () => {
     expect(finishedCycles(rows, now)).toHaveLength(2);
   });
 
+  it('keeps a cycle marked COMPLETED before its end date', () => {
+    const rows = [
+      row('Cycle 1', 'COMPLETED', '2026-12-01'),
+      row('Cycle 2', 'COMPLETED', '2026-12-15'),
+    ];
+    expect(finishedCycles(rows, now)).toHaveLength(2);
+  });
+
+  it('keeps finished cycles that come after an overlapping running one', () => {
+    const rows = [
+      row('Month', 'ACTIVE', '2026-12-31'),
+      row('Week 1', 'COMPLETED', '2026-12-05'),
+      row('Week 2', 'COMPLETED', '2026-12-09'),
+    ];
+    expect(finishedCycles(rows, now).map((r) => r.name)).toEqual(['Week 1', 'Week 2']);
+  });
+
   it('accepts dates serialised as strings', () => {
     const rows = [
       { status: 'COMPLETED', endDate: '2026-12-01T00:00:00Z' },

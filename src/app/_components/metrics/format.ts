@@ -21,20 +21,22 @@ interface CycleRowTiming {
 }
 
 /**
- * The trend rows up to the last finished cycle. The series stops at the
- * first cycle still running — ACTIVE, or ending after `now` — because its
- * numbers are partial and every line drops toward zero there; the cycles
- * after it (planned ones) go too. Undated, non-active cycles (imported
+ * The trend rows for finished cycles only. A cycle still running — ACTIVE, or
+ * ending after `now` — has partial numbers that drag every line toward zero,
+ * so it is left out, as are planned cycles. Each row is judged on its own:
+ * cycles of different products can overlap, so a running cycle can sit
+ * before finished ones in the series. A COMPLETED cycle always counts, even
+ * if it closed before its end date. Undated, non-active cycles (imported
  * history) count as finished.
  */
 export function finishedCycles<T extends CycleRowTiming>(
   rows: T[],
   now: Date = new Date(),
 ): T[] {
-  const firstOpen = rows.findIndex(
+  return rows.filter(
     (c) =>
-      c.status === 'ACTIVE' ||
-      (c.endDate != null && new Date(c.endDate).getTime() >= now.getTime()),
+      c.status === 'COMPLETED' ||
+      (c.status !== 'ACTIVE' &&
+        (c.endDate == null || new Date(c.endDate).getTime() < now.getTime())),
   );
-  return firstOpen === -1 ? rows : rows.slice(0, firstOpen);
 }
