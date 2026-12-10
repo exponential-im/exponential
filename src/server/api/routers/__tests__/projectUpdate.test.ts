@@ -161,4 +161,23 @@ describe("projectUpdate.delete", () => {
     });
     expect(dbMock.projectUpdate.delete).not.toHaveBeenCalled();
   });
+
+  it("refuses an author who can no longer reach the project", async () => {
+    dbMock.projectUpdate.findFirst.mockResolvedValue({ id: "u1", projectId: "p1" } as never);
+    dbMock.project.findUnique.mockResolvedValue(null);
+
+    const caller = createMockCaller({ userId: "removed-member", db: dbMock });
+    await expect(caller.projectUpdate.delete({ updateId: "u1" })).rejects.toThrow(/not yours/);
+    expect(dbMock.projectUpdate.delete).not.toHaveBeenCalled();
+  });
+
+  it("deletes the author's own update on a project they can see", async () => {
+    dbMock.projectUpdate.findFirst.mockResolvedValue({ id: "u1", projectId: "p1" } as never);
+    dbMock.project.findUnique.mockResolvedValue(creatorProject as never);
+    dbMock.projectUpdate.delete.mockResolvedValue({ id: "u1" } as never);
+
+    const caller = createMockCaller({ userId: "user-1", db: dbMock });
+    await caller.projectUpdate.delete({ updateId: "u1" });
+    expect(dbMock.projectUpdate.delete).toHaveBeenCalledWith({ where: { id: "u1" } });
+  });
 });

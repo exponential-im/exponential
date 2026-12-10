@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
-import { requireProjectAccess } from "~/server/services/access";
+import { getProjectAccess, hasProjectAccess, requireProjectAccess } from "~/server/services/access";
 import { PROJECT_UPDATE_HEALTH_VALUES } from "~/lib/projectUpdate";
 
 const authorSelect = { select: { id: true, name: true, image: true } } as const;
@@ -50,15 +50,22 @@ export const projectUpdateRouter = createTRPCRouter({
       });
     }),
 
-  /** Only the author removes an update; others post a newer one. */
+  /**
+   * Only the author removes an update; others post a newer one. The author
+   * must still be able to see the project: someone removed from it keeps no
+   * way to write to it.
+   */
   delete: protectedProcedure
     .input(z.object({ updateId: z.string() }))
     .mutation(async ({ ctx, input }) => {
       const update = await ctx.db.projectUpdate.findFirst({
         where: { id: input.updateId, authorId: ctx.session.user.id },
-        select: { id: true },
+        select: { id: true, projectId: true },
       });
-      if (!update) {
+      const access = update
+        ? await getProjectAccess(ctx.db, ctx.session.user.id, update.projectId)
+        : null;
+      if (!update || !access || !hasProjectAccess(access)) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Update not found or not yours" });
       }
       return ctx.db.projectUpdate.delete({ where: { id: update.id } });
