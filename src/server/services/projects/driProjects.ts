@@ -211,6 +211,43 @@ export function describeNextAction(p: Pick<DriProjectState, "nextAction">, now: 
   return label ? `next: ${label}` : "no next action";
 }
 
+/** A project with at least this many overdue actions, and more overdue than not, is stale. */
+export const STALE_MIN_OVERDUE_ACTIONS = 3;
+
+/**
+ * Why a project needs a decision about itself rather than its next action,
+ * or null when it does not: it is still ACTIVE after its end date, or most
+ * of its open actions are overdue ("ended 30 Nov", "20 of 24 actions
+ * overdue"). Such a project's card asks "close, extend or rewrite?" instead
+ * of showing a next action nobody is doing. The overdue rule needs at least
+ * `STALE_MIN_OVERDUE_ACTIONS`, so one late action on a small project is
+ * still just late.
+ */
+export function describeStaleProject(
+  p: Pick<DriProjectState, "endDate" | "openActions" | "overdueActions">,
+  now: Date,
+): string | null {
+  const reasons: string[] = [];
+  if (p.endDate && p.endDate < now) reasons.push(`ended ${p.endDate.toLocaleDateString("en-GB", dateFmt)}`);
+  if (p.overdueActions >= STALE_MIN_OVERDUE_ACTIONS && p.overdueActions * 2 > p.openActions) {
+    reasons.push(`${p.overdueActions} of ${p.openActions} actions overdue`);
+  }
+  return reasons.length ? reasons.join(", ") : null;
+}
+
+/** The question a stale project's card asks in place of its next action. */
+export const STALE_PROJECT_QUESTION = "Close, extend or rewrite?";
+
+/**
+ * `describeNextAction`, except that a stale project (`describeStaleProject`)
+ * asks its question instead: "close, extend or rewrite? (ended 30 Nov)".
+ */
+export function describeNextStep(p: Pick<DriProjectState, "nextAction" | "endDate" | "openActions" | "overdueActions">, now: Date): string {
+  const stale = describeStaleProject(p, now);
+  if (stale) return `${STALE_PROJECT_QUESTION.toLowerCase()} (${stale})`;
+  return describeNextAction(p, now);
+}
+
 export interface DriProjectDates {
   /**
    * Why the project needs attention, in words — exactly the conditions behind
