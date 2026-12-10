@@ -21,6 +21,13 @@ import { createAssistantPrincipal } from "../../src/server/services/assistant/pr
 import { memberGrant } from "../../src/server/services/externalAgentAccess";
 import { newView } from "../../src/lib/databases/schema";
 
+/** Actions on the Status card project (see `statusProjectSlug`). */
+const STATUS_ACTIONS = {
+  doneToday: ["Check the funder's eligibility rules", "Confirm the partner's written yes"],
+  next: ["Send clarification questions", "Submit the proposal", "Plan the kickoff"],
+  cancelled: "Decide who sees the bid",
+} as const;
+
 export const FIXTURE = {
   userEmail: "dev-fixture@exponential.test",
   userName: "Dev Fixture",
@@ -43,6 +50,10 @@ export const FIXTURE = {
   okrPeriod: "Annual-2026",
   projectName: "Fixture Linked Project",
   projectSlug: "fixture-linked-project",
+  // A project for the Overview's Status card: Actions completed today, open
+  // Actions with and without due dates, and a cancelled one.
+  statusProjectSlug: "status-card-fixture",
+  statusProjectName: "Status card fixture",
   // A second project, kept separate from the OKR one so each fixture stays
   // legible: this one carries the goal hierarchy the Goals tab renders.
   goalProjectSlug: "goal-hierarchy-fixture",
@@ -182,6 +193,15 @@ export interface SeededFixture {
   openQuestionStatement: string;
   /** App-relative URL of the fixture project's Meetings tab. */
   projectMeetingsUrl: string;
+  /** App-relative URL of the Status card project's Overview tab. */
+  statusProjectUrl: string;
+  /** That project's Action names, as the Status card should show them. */
+  statusActionNames: {
+    doneToday: readonly string[];
+    /** Open Actions in the order the card lists them. */
+    next: readonly string[];
+    cancelled: string;
+  };
   /** The project's DRI, a second workspace member — preselected when scheduling. */
   colleagueName: string;
   /** Their user id, for their Person page (`/people/<id>`). */
@@ -713,6 +733,90 @@ export async function seedDevFixture(db: PrismaClient): Promise<SeededFixture> {
     where: { workspaceId: workspace.id, isOneOff: true, projects: { some: { projectId: project.id } } },
   });
   await db.meeting.deleteMany({ where: { workspaceId: workspace.id, projectId: project.id } });
+
+  // The Status card project. Its Actions are rebuilt on every seed, because
+  // "completed today" and "overdue" are relative to the day the seed runs.
+  const statusProject = await db.project.upsert({
+    where: { slug: FIXTURE.statusProjectSlug },
+    update: { workspaceId: workspace.id, progress: 0 },
+    create: {
+      name: FIXTURE.statusProjectName,
+      slug: FIXTURE.statusProjectSlug,
+      status: "ACTIVE",
+      createdById: user.id,
+      workspaceId: workspace.id,
+    },
+  });
+  await db.action.deleteMany({ where: { projectId: statusProject.id } });
+  await db.projectActivity.deleteMany({ where: { projectId: statusProject.id } });
+  const statusNow = new Date();
+  const statusDay = (offsetDays: number) => {
+    const date = new Date(statusNow);
+    date.setHours(12, 0, 0, 0);
+    date.setDate(date.getDate() + offsetDays);
+    return date;
+  };
+  // Completed "today" a few seconds apart, so the order is fixed and both
+  // stay on today's date even when the seed runs just after midnight.
+  const statusCompletedAt = (secondsAgo: number) => new Date(statusNow.getTime() - secondsAgo * 1000);
+  const statusActionBase = {
+    projectId: statusProject.id,
+    workspaceId: workspace.id,
+    createdById: user.id,
+    priority: "Quick",
+  };
+  const statusDoneLate = await db.action.create({
+    data: {
+      ...statusActionBase,
+      name: STATUS_ACTIONS.doneToday[0],
+      status: "COMPLETED",
+      kanbanStatus: "DONE",
+      completedAt: statusCompletedAt(1),
+    },
+  });
+  await db.action.create({
+    data: {
+      ...statusActionBase,
+      name: STATUS_ACTIONS.doneToday[1],
+      status: "COMPLETED",
+      kanbanStatus: "DONE",
+      completedAt: statusCompletedAt(3),
+    },
+  });
+  await db.action.create({
+    data: { ...statusActionBase, name: STATUS_ACTIONS.next[0], status: "ACTIVE", dueDate: statusDay(-2) },
+  });
+  await db.action.create({
+    data: { ...statusActionBase, name: STATUS_ACTIONS.next[1], status: "ACTIVE", dueDate: statusDay(6) },
+  });
+  await db.action.create({
+    data: { ...statusActionBase, name: STATUS_ACTIONS.next[2], status: "ACTIVE" },
+  });
+  await db.action.create({
+    data: { ...statusActionBase, name: STATUS_ACTIONS.cancelled, status: "CANCELLED", kanbanStatus: "CANCELLED" },
+  });
+  await db.projectActivity.createMany({
+    data: [
+      {
+        projectId: statusProject.id,
+        actionId: statusDoneLate.id,
+        type: "DUE_DATE_CHANGED",
+        fromValue: null,
+        toValue: statusDay(0).toISOString(),
+        changedById: user.id,
+        changedAt: statusCompletedAt(2),
+      },
+      {
+        projectId: statusProject.id,
+        actionId: statusDoneLate.id,
+        type: "STATUS_CHANGED",
+        fromValue: "TODO",
+        toValue: "DONE",
+        changedById: user.id,
+        changedAt: statusCompletedAt(1),
+      },
+    ],
+  });
 
   // A second project carrying a goal hierarchy, so the Goals tab's nesting
   // affordance is observable: a parent with a sub-goal under it, plus a
@@ -1362,6 +1466,8 @@ export async function seedDevFixture(db: PrismaClient): Promise<SeededFixture> {
     draftDecisionStatements: FIXTURE.draftDecisionStatements,
     openQuestionStatement: FIXTURE.openQuestionStatement,
     projectMeetingsUrl: `/w/${FIXTURE.workspaceSlug}/projects/${project.slug}?tab=transcriptions`,
+    statusProjectUrl: `/w/${FIXTURE.workspaceSlug}/projects/${statusProject.slug}?tab=overview`,
+    statusActionNames: STATUS_ACTIONS,
     colleagueName: FIXTURE.colleagueName,
     colleagueUserId: colleague.id,
     colleagueActivityTitles: FIXTURE.personActivityTitles,

@@ -1258,7 +1258,7 @@ export const projectRouter = createTRPCRouter({
       });
     }),
 
-  // Recent project activity feed — powers the "What shifted this week"
+  // Recent project activity feed — powers the Status card ("Show all activity")
   // section on the new Overview tab. Returns rows with the changing user
   // and (when applicable) the action so the UI can render verb + target.
   getRecentActivity: protectedProcedure
