@@ -207,6 +207,10 @@ export async function createGoalComment({
 
 export async function getMyPublicGoals({ ctx }: { ctx: Context }) {
   const userId = ctx.session?.user?.id;
+  // An undefined userId would drop the filter and return every user's goals.
+  if (!userId) {
+    throw new TRPCError({ code: "UNAUTHORIZED", message: "User not authenticated" });
+  }
   return await ctx.db.goal.findMany({
     where: {
       userId
@@ -220,6 +224,10 @@ export async function getMyPublicGoals({ ctx }: { ctx: Context }) {
 
 export async function getAllMyGoals({ ctx }: { ctx: Context }) {
   const userId = ctx.session?.user?.id;
+  // An undefined userId would drop the filter and return every user's goals.
+  if (!userId) {
+    throw new TRPCError({ code: "UNAUTHORIZED", message: "User not authenticated" });
+  }
   return await ctx.db.goal.findMany({
     where: {
       userId
