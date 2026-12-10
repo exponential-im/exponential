@@ -28,7 +28,7 @@ import { api, type RouterOutputs } from '~/trpc/react';
 import { useWorkspace } from '~/providers/WorkspaceProvider';
 import { CycleTrendChart } from './CycleTrendChart';
 import { ContributorTrendChart } from './ContributorTrendChart';
-import { formatHours, formatMinutes } from './format';
+import { finishedCycles, formatHours, formatMinutes } from './format';
 import { ContributorsTable } from './ContributorsTable';
 import { MemberFilter, useMemberFilter } from './MemberFilter';
 import {
@@ -374,11 +374,17 @@ function TrendsSection({
   data: AllCycles | undefined;
   isLoading: boolean;
 }) {
-  const hasTrend = !!data && data.cycles.length >= 2;
+  // Finished cycles only: the running cycle's partial numbers drag every
+  // line toward zero at the right edge.
+  const finished = useMemo(() => finishedCycles(data?.cycles ?? []), [data]);
+  const hasTrend = finished.length >= 2;
 
   return (
     <Stack gap="md">
-      <SectionTitle title="Trends" subtitle="Each metric, cycle by cycle (oldest → newest)" />
+      <SectionTitle
+        title="Trends"
+        subtitle="Each finished cycle (oldest → newest)"
+      />
       <Card
         withBorder
         radius="md"
@@ -390,11 +396,11 @@ function TrendsSection({
           <Group gap="xs">
             <IconTrendingUp size={16} className="text-text-muted" />
             <Text size="sm" className="text-text-muted">
-              The trend appears once two cycles have tickets.
+              The trend appears once two cycles have finished.
             </Text>
           </Group>
         ) : (
-          <CycleTrendChart cycles={data.cycles} />
+          <CycleTrendChart cycles={finished} />
         )}
       </Card>
     </Stack>
@@ -417,7 +423,9 @@ function ContributorTrendCard({
     key: 'metrics:show-contributor-trends',
     defaultValue: false,
   });
-  if (!data || data.cycles.length < 2) return null;
+  // Same cut as the Trends chart: stop at the last finished cycle.
+  const finished = useMemo(() => finishedCycles(data?.cycles ?? []), [data]);
+  if (finished.length < 2) return null;
 
   return (
     <Card
@@ -443,7 +451,7 @@ function ContributorTrendCard({
         {showChart && (
           <ContributorTrendChart
             workspaceId={workspaceId}
-            cycles={data.cycles}
+            cycles={finished}
             memberIds={memberIds}
             focusCycleId={focusCycleId}
           />
