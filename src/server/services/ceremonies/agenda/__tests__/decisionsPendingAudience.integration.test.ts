@@ -76,13 +76,15 @@ describe("decisions_pending audience", () => {
     expect(items.map((i) => i.title).sort()).toEqual(["From the all-hands", "In the open project", "Workspace-wide"]);
   });
 
-  it("leaves a restricted project's own Decisions off a ceremony scoped to that project", async () => {
+  it("leaves a restricted project's own Decisions off a ceremony scoped to that project, and adds the ones with no project", async () => {
     const { owner, ws, open, restricted } = await seed();
     const items = await decisionsPendingSection.run(sectionCtx(db, ws.id, ws.slug, owner.id, [open.id, restricted.id]), {
       key: "dec",
       type: "decisions_pending",
       title: "Decisions",
     });
-    expect(items.map((i) => i.title)).toEqual(["In the open project"]);
+    // The workspace-wide Decisions come too: they belong to no project, so
+    // the room reviewing the projects is where they get answered.
+    expect(items.map((i) => i.title).sort()).toEqual(["From the all-hands", "In the open project", "Workspace-wide"]);
   });
 });
