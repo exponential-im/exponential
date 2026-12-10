@@ -51,7 +51,7 @@ export const deadlinesSection: SectionModule = {
     const until = await nextMeetingStart(ctx);
     if (until <= from) return [];
     const window = { gte: from, lt: until };
-    const tz = ctx.ceremony.timezone || "UTC";
+    const tz = ctx.ceremony.timezone;
     const day = (d: Date) => d.toLocaleDateString("en-GB", { ...dayFmt, timeZone: tz });
 
     const [actions, projects] = await Promise.all([
