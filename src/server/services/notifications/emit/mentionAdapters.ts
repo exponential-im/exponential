@@ -1,4 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
+import { decisionPath } from "~/lib/decision-label";
+import { decisionRowText } from "~/lib/decision-groups";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { emitNotification } from "./emitNotification";
 import { reportEmitFailure } from "./emitAfterResponse";
@@ -375,5 +377,61 @@ export async function emitPageCommentMention(
   } catch (error) {
     console.error("[emit/mentionAdapters] page comment mention failed:", error);
     await reportEmitFailure(error, "notifications.mention.pageComment", { commentId: params.commentId });
+  }
+}
+
+/**
+ * Emit a Mention notification for a DecisionComment. `decisionId` on the
+ * subject gates recipients by view access to the Decision
+ * (`filterRecipientsByAccess`), so a mention never carries the title of a
+ * decision from a private meeting or a restricted project to someone who
+ * cannot open it.
+ */
+export async function emitDecisionCommentMention(
+  db: PrismaClient,
+  params: {
+    decisionId: string;
+    commentId: string;
+    commentContent: string;
+    commentAuthorId: string;
+    previousContent?: string;
+  },
+): Promise<void> {
+  try {
+    const decision = await db.decision.findUnique({
+      where: { id: params.decisionId },
+      select: {
+        number: true,
+        title: true,
+        statement: true,
+        workspace: { select: { id: true, slug: true, name: true } },
+      },
+    });
+    if (!decision) return;
+
+    const subject: MentionSubject = {
+      commentId: params.commentId,
+      commentContent: params.commentContent,
+      previousContent: params.previousContent,
+      workspaceId: decision.workspace.id,
+      workspaceSlug: decision.workspace.slug,
+      workspaceName: decision.workspace.name,
+      targetName: decisionRowText(decision),
+      targetPath: decisionPath(decision.workspace.slug, decision.number),
+      decisionId: params.decisionId,
+    };
+
+    const notified = await emitNotification({
+      category: NOTIFICATION_CATEGORIES.MENTION,
+      actorUserId: params.commentAuthorId,
+      subject,
+      db,
+    });
+    if (notified === null) {
+      await reportEmitFailure(new Error("decision comment mention emit failed"), "notifications.mention.decisionComment", { commentId: params.commentId });
+    }
+  } catch (error) {
+    console.error("[emit/mentionAdapters] decision comment mention failed:", error);
+    await reportEmitFailure(error, "notifications.mention.decisionComment", { commentId: params.commentId });
   }
 }

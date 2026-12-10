@@ -10,11 +10,7 @@ import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
 import { MarkdownInput } from "~/app/_components/shared/MarkdownInput";
 import { CollapsibleSection } from "~/app/_components/product/CollapsibleSection";
-import { ActivityTimeline } from "~/app/_components/shared/ActivityTimeline";
-import {
-  ActivityFilterMenu,
-  useActivityFilter,
-} from "~/app/_components/shared/ActivityFilterMenu";
+import { ActivitySection } from "~/app/_components/shared/ActivitySection";
 import { useFeatureActivity } from "~/hooks/useFeatureActivity";
 import { SCOPE_STATUS_OPTIONS, SCOPE_STATUS_COLORS } from "~/lib/feature-statuses";
 import { useProductDetailTitle } from "../../../../ProductDetailTitle";
@@ -42,7 +38,6 @@ export default function ScopeDetailPage() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const activity = useFeatureActivity(featureId, { scopeId });
-  const [activityFilter, setActivityFilter] = useActivityFilter();
 
   useEffect(() => {
     if (scope) setDraft(scope.description);
@@ -175,12 +170,7 @@ export default function ScopeDetailPage() {
       </CollapsibleSection>
 
       {/* Activity - this scope's own feed, same block as the feature detail. */}
-      <CollapsibleSection
-        title="Activity"
-        action={<ActivityFilterMenu value={activityFilter} onChange={setActivityFilter} />}
-      >
-        <ActivityTimeline activity={activity} filter={activityFilter} />
-      </CollapsibleSection>
+      <ActivitySection activity={activity} />
     </Stack>
   );
 }

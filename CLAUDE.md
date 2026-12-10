@@ -552,6 +552,8 @@ Always ensure code follows the project's ESLint rules and TypeScript configurati
 - **Accept** prose with `<MarkdownInput />` (or `CommentInput` for comments) — never a bare `<Textarea>` for prose.
 - **Never** import `react-markdown` directly, use `dangerouslySetInnerHTML`, or add a Tiptap editor for prose. New content is stored as Markdown; legacy HTML converts to Markdown lazily on edit.
 
+**Comments are one shared block.** To make an entity commentable, write its `useXActivity` hook and render `<ActivitySection />`; never build a comment UI for one entity. See `/dev-docs/COMMENTS.md`.
+
 **Read `/dev-docs/CONTENT_RENDERING.md` before any content input/display work** — it has the full component API, the internals, and the reviewer checklist.
 
 ## Debugging & Logs

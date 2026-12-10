@@ -11,6 +11,8 @@ export interface MentionCandidate {
 
 interface UseMentionAutocompleteOptions {
   candidates: MentionCandidate[];
+  /** Text the field starts with (editing an existing comment). */
+  initialText?: string;
 }
 
 interface UseMentionAutocompleteReturn {
@@ -53,8 +55,9 @@ function findMentionTrigger(
 
 export function useMentionAutocomplete({
   candidates,
+  initialText = "",
 }: UseMentionAutocompleteOptions): UseMentionAutocompleteReturn {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText);
   const [cursorPosition, setCursorPosition] = useState(0);
   const [showDropdown, setShowDropdown] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);

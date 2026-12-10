@@ -33,9 +33,8 @@ import { FeatureTicketsSection } from "~/app/_components/product/FeatureTicketsS
 import { PriorityIcon, PRIORITY_LABELS } from "~/app/_components/product/PriorityIcon";
 import { LabelsCombobox } from "~/app/_components/product/LabelsCombobox";
 import { CollapsibleSection } from "~/app/_components/product/CollapsibleSection";
-import { ActivityTimeline } from "~/app/_components/shared/ActivityTimeline";
+import { ActivitySection } from "~/app/_components/shared/ActivitySection";
 import { useFeatureActivity } from "~/hooks/useFeatureActivity";
-import { ActivityFilterMenu, useActivityFilter } from "~/app/_components/shared/ActivityFilterMenu";
 import { FeatureBodyDocument } from "~/app/_components/prd/FeatureBodyDocument";
 import {
   FEATURE_STATUSES,
@@ -184,7 +183,6 @@ export function FeaturePeek({ featureId, basePath }: { featureId: string; basePa
   };
 
   const activity = useFeatureActivity(featureId);
-  const [activityFilter, setActivityFilter] = useActivityFilter();
   const [nameValue, setNameValue] = useState("");
   // Esc-cancel guard: blur() fires before the revert setState applies, so
   // without this flag onBlur would read the stale draft and commit exactly
@@ -517,12 +515,7 @@ export function FeaturePeek({ featureId, basePath }: { featureId: string; basePa
 
       {/* Activity */}
       <div className="pt-2">
-        <CollapsibleSection
-          title="Activity"
-          action={<ActivityFilterMenu value={activityFilter} onChange={setActivityFilter} />}
-        >
-          <ActivityTimeline activity={activity} filter={activityFilter} />
-        </CollapsibleSection>
+        <ActivitySection activity={activity} />
       </div>
     </Stack>
   );

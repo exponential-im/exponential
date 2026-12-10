@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Text, Avatar, ActionIcon, Group, Textarea, Button, Badge } from "@mantine/core";
+import { Text, Avatar, ActionIcon, Group, Badge } from "@mantine/core";
 import { IconTrash, IconPencil } from "@tabler/icons-react";
 import { formatDistanceToNow } from "date-fns";
 import {
@@ -11,7 +11,7 @@ import {
   getTextColor,
 } from "~/utils/avatarColors";
 import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
-import { collapseMentions, expandMentions } from "~/lib/content/mentionText";
+import { CommentInput } from "~/app/_components/shared/CommentInput";
 import type { MentionCandidate } from "~/hooks/useMentionAutocomplete";
 
 export interface CommentAuthor {
@@ -38,9 +38,10 @@ interface CommentThreadProps {
   currentUserId?: string;
   mentionNames?: string[];
   /**
-   * When set, inline editing shows mentions as display text (@Name) instead
-   * of the stored @[Name](id) markup, converting back on save. Without it,
-   * editing falls back to the raw stored body.
+   * When set, in-place editing offers @mention autocomplete and shows
+   * mentions as display text (@Name) instead of the stored @[Name](id)
+   * markup, converting back on save. Without it, the editor opens on the raw
+   * stored body.
    */
   mentionCandidates?: MentionCandidate[];
   variant?: "card" | "inline";
@@ -49,7 +50,8 @@ interface CommentThreadProps {
 
 /**
  * Displays a thread of comments with author avatars and timestamps.
- * Supports inline editing and @mention rendering.
+ * Editing happens in place, in the same Markdown editor a new comment is
+ * written in ({@link CommentInput}): toolbar, preview and @mentions.
  */
 export function CommentThread({
   comments,
@@ -63,47 +65,6 @@ export function CommentThread({
   emptyMessage = "No comments yet. Start the discussion!",
 }: CommentThreadProps) {
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
-  const [editContent, setEditContent] = useState("");
-  const [isSaving, setIsSaving] = useState(false);
-
-  const startEditing = (comment: Comment) => {
-    setEditingCommentId(comment.id);
-    setEditContent(
-      mentionCandidates
-        ? collapseMentions(comment.content, mentionCandidates)
-        : comment.content,
-    );
-  };
-
-  const cancelEditing = () => {
-    setEditingCommentId(null);
-    setEditContent("");
-  };
-
-  const saveEdit = async () => {
-    if (!editingCommentId || !editContent.trim() || !onEditComment) return;
-    setIsSaving(true);
-    try {
-      const body = mentionCandidates
-        ? expandMentions(editContent.trim(), mentionCandidates)
-        : editContent.trim();
-      await onEditComment(editingCommentId, body);
-      setEditingCommentId(null);
-      setEditContent("");
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleEditKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      cancelEditing();
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-      e.preventDefault();
-      void saveEdit();
-    }
-  };
 
   if (comments.length === 0) {
     if (!emptyMessage) return null;
@@ -183,45 +144,19 @@ export function CommentThread({
                   </Group>
 
                   {isEditing ? (
-                    <div>
-                      <Textarea
-                        value={editContent}
-                        onChange={(e) => setEditContent(e.currentTarget.value)}
-                        onKeyDown={handleEditKeyDown}
-                        minRows={2}
-                        maxRows={6}
-                        autosize
-                        autoFocus
-                        disabled={isSaving}
-                        styles={{
-                          input: {
-                            backgroundColor: "var(--color-surface-primary)",
-                            borderColor: "var(--color-border-focus)",
-                            color: "var(--color-text-primary)",
-                          },
-                        }}
-                      />
-                      <Group gap="xs" mt="xs">
-                        <Button
-                          size="xs"
-                          variant="filled"
-                          color="brand"
-                          onClick={() => void saveEdit()}
-                          loading={isSaving}
-                          disabled={!editContent.trim()}
-                        >
-                          Save
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="subtle"
-                          onClick={cancelEditing}
-                          disabled={isSaving}
-                        >
-                          Cancel
-                        </Button>
-                      </Group>
-                    </div>
+                    <CommentInput
+                      autoFocus
+                      mentionCandidates={mentionCandidates}
+                      editing={{
+                        initialContent: comment.content,
+                        onCancel: () => setEditingCommentId(null),
+                      }}
+                      onSubmit={async (content) => {
+                        if (!onEditComment) return;
+                        await onEditComment(comment.id, content);
+                        setEditingCommentId(null);
+                      }}
+                    />
                   ) : (
                     <div className="text-sm text-text-secondary">
                       <MarkdownRenderer
@@ -246,7 +181,7 @@ export function CommentThread({
                       variant="subtle"
                       color="gray"
                       size="xs"
-                      onClick={() => startEditing(comment)}
+                      onClick={() => setEditingCommentId(comment.id)}
                       aria-label="Edit comment"
                     >
                       <IconPencil size={14} />
