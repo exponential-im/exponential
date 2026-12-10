@@ -14,7 +14,7 @@
  * `includeProjects` on and whose template does not already place it.
  */
 import type { Ceremony, Prisma } from "@prisma/client";
-import { describeDriProject, describeNextAction, driProjectPath, loadProjectStates } from "~/server/services/projects/driProjects";
+import { describeDriProject, describeNextStep, driProjectPath, loadProjectStates } from "~/server/services/projects/driProjects";
 import type { AgendaItem, SectionModule } from "../types";
 import { projectCardLines } from "./projectCard";
 
@@ -66,7 +66,7 @@ export const linkedProjectsSection: SectionModule = {
         goalId: goal?.id ?? null,
         goalTitle: goal?.title ?? null,
         order: items.length,
-        detail: [dri, describeNextAction(p, now), describeDriProject(p, now)].join(" · "),
+        detail: [dri, describeNextStep(p, now), describeDriProject(p, now)].join(" · "),
         owner: driName ?? "no DRI",
         lines: projectCardLines(p, now),
         href: driProjectPath(p),

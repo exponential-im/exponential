@@ -61,6 +61,10 @@ export async function filterRecipientsByAccess(
   if (input.category === NOTIFICATION_CATEGORIES.DECISION_APPROVAL) {
     return filterByDecisionView(input.db, input.subject.decisionId, recipientIds);
   }
+  // A mention on a Decision comment is gated the same way.
+  if (input.category === NOTIFICATION_CATEGORIES.MENTION && input.subject.decisionId) {
+    return filterByDecisionView(input.db, input.subject.decisionId, recipientIds);
+  }
 
   if (
     input.category === NOTIFICATION_CATEGORIES.ASSIGNMENT &&

@@ -53,7 +53,7 @@ Autosizing textarea + formatting toolbar (bold/italic/list/link) + a **Write|Pre
 />
 ```
 
-For comments use `CommentInput`, which composes `MarkdownInput` and adds @mention autocomplete + image paste + Cmd+Enter + a send button. For the OKR activity composer use `ActivityComposer`.
+For comments use `CommentInput`, which composes `MarkdownInput` and adds @mention autocomplete + image paste + Cmd+Enter + a send button. Editing a comment in place is the same component (`editing` prop: Save / Cancel instead of send). To give an entity a comment block, do not compose these by hand: render `ActivitySection` (see [`COMMENTS.md`](COMMENTS.md)). For the OKR activity composer use `ActivityComposer`.
 
 ## Internals (don't reinvent)
 

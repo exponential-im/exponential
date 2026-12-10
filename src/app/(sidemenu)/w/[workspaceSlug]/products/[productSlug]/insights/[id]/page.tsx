@@ -51,12 +51,7 @@ import {
 } from "~/app/_components/PropertiesSidebar";
 import { InsightDocument } from "~/app/_components/product/InsightDocument";
 import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
-import { CollapsibleSection } from "~/app/_components/product/CollapsibleSection";
-import { ActivityTimeline } from "~/app/_components/shared/ActivityTimeline";
-import {
-  ActivityFilterMenu,
-  useActivityFilter,
-} from "~/app/_components/shared/ActivityFilterMenu";
+import { ActivitySection } from "~/app/_components/shared/ActivitySection";
 import { useInsightActivity } from "~/hooks/useInsightActivity";
 import {
   INSIGHT_TYPES,
@@ -146,7 +141,6 @@ export default function InsightDetailPage() {
   // Unified timeline (comments + audit events) via the app-wide activity
   // paradigm - same code path as tickets/features/scopes.
   const activity = useInsightActivity(insightId);
-  const [activityFilter, setActivityFilter] = useActivityFilter();
 
   const { data: features } = api.product.feature.list.useQuery(
     { productId: insight?.product.id ?? "" },
@@ -403,18 +397,7 @@ export default function InsightDetailPage() {
 
           {/* Activity - the app-wide feed + composer, same block as the
               ticket detail page */}
-          <CollapsibleSection
-            title="Activity"
-            action={
-              <ActivityFilterMenu value={activityFilter} onChange={setActivityFilter} />
-            }
-          >
-            {/* Keyed on the insight: navigating between insights re-renders
-                this page without unmounting it, and the composer's draft
-                state lives inside ActivityTimeline — without the key a
-                half-typed comment would follow you to the next insight. */}
-            <ActivityTimeline key={insight.id} activity={activity} filter={activityFilter} />
-          </CollapsibleSection>
+          <ActivitySection activity={activity} resetKey={insight.id} />
         </Stack>
       </div>
 

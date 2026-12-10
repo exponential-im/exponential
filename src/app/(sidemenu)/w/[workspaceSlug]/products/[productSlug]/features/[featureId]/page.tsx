@@ -55,11 +55,7 @@ import { FeatureScopesSection } from "~/app/_components/product/FeatureScopesSec
 import { FeatureRequirementsSection } from "~/app/_components/product/FeatureRequirementsSection";
 import { FeatureTicketsSection } from "~/app/_components/product/FeatureTicketsSection";
 import { FeatureDecisionsSection } from "~/app/_components/product/FeatureDecisionsSection";
-import { ActivityTimeline } from "~/app/_components/shared/ActivityTimeline";
-import {
-  ActivityFilterMenu,
-  useActivityFilter,
-} from "~/app/_components/shared/ActivityFilterMenu";
+import { ActivitySection } from "~/app/_components/shared/ActivitySection";
 import { useFeatureActivity } from "~/hooks/useFeatureActivity";
 import {
   FEATURE_STATUS_OPTIONS,
@@ -142,7 +138,6 @@ export default function FeatureDetailPage() {
     setEffortDraft(feature?.effort ?? "");
   }, [feature?.id, feature?.effort]);
   const activity = useFeatureActivity(featureId);
-  const [activityFilter, setActivityFilter] = useActivityFilter();
 
   const invalidateFeature = async () => {
     await utils.product.feature.getById.invalidate({ id: featureId });
@@ -439,12 +434,7 @@ export default function FeatureDetailPage() {
           )}
 
           {/* Activity - the app-wide feed + composer, same block as FeaturePeek */}
-          <CollapsibleSection
-            title="Activity"
-            action={<ActivityFilterMenu value={activityFilter} onChange={setActivityFilter} />}
-          >
-            <ActivityTimeline activity={activity} filter={activityFilter} />
-          </CollapsibleSection>
+          <ActivitySection activity={activity} />
         </Stack>
       </div>
 

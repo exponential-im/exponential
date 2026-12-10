@@ -4,7 +4,7 @@ import { mockDeep } from "vitest-mock-extended";
 import { cycleProgressSection } from "../sections/cycle_progress";
 import { retroActionsSection } from "../sections/retro_actions";
 import { freeTextSection } from "../sections/free_text";
-import { decisionsPendingSection } from "../sections/decisions_pending";
+import { decisionsPendingScope, decisionsPendingSection } from "../sections/decisions_pending";
 import type { SectionContext } from "../types";
 import { buildWorkspaceAudienceDecisionWhere } from "~/server/services/access/resolvers/decisionResolver";
 
@@ -95,13 +95,38 @@ describe("decisions_pending", () => {
     expect(items[1]).toMatchObject({ goalId: null, keyResultId: null });
   });
 
-  it("keeps the audience filter when scoped to the ceremony's projects", async () => {
+  it("keeps the audience filter when scoped to the ceremony's projects, and includes Decisions with no project", async () => {
     const db = mockDeep<PrismaClient>();
     db.decision.findMany.mockResolvedValue([]);
-    await decisionsPendingSection.run(ctx(db, { projectIds: ["prj-1"] }), { key: "dec", type: "decisions_pending", title: "Decisions" });
+    await decisionsPendingSection.run(
+      ctx(db, { projectIds: ["prj-1"], ceremony: { id: "cer-1", workspaceId: "ws-1", productId: null } as Ceremony }),
+      { key: "dec", type: "decisions_pending", title: "Decisions" },
+    );
     expect(db.decision.findMany.mock.calls[0]![0]!.where!.AND).toEqual([
       buildWorkspaceAudienceDecisionWhere("ws-1"),
-      { projectId: { in: ["prj-1"] } },
+      { OR: [{ projectId: { in: ["prj-1"] } }, { projectId: null }] },
     ]);
+  });
+});
+
+describe("decisionsPendingScope", () => {
+  it("is the whole workspace for a ceremony with no projects and no product", () => {
+    expect(decisionsPendingScope({ productId: null }, [])).toEqual({});
+  });
+
+  it("is the product's Decisions and the ones with no product, for a product ceremony", () => {
+    expect(decisionsPendingScope({ productId: "prod-1" }, [])).toEqual({ OR: [{ productId: "prod-1" }, { productId: null }] });
+  });
+
+  it("adds the Decisions with no project to the linked projects' own", () => {
+    expect(decisionsPendingScope({ productId: null }, ["p-1", "p-2"])).toEqual({
+      OR: [{ projectId: { in: ["p-1", "p-2"] } }, { projectId: null }],
+    });
+  });
+
+  it("holds the no-project Decisions to the ceremony's product when it has one", () => {
+    expect(decisionsPendingScope({ productId: "prod-1" }, ["p-1"])).toEqual({
+      OR: [{ projectId: { in: ["p-1"] } }, { projectId: null, OR: [{ productId: "prod-1" }, { productId: null }] }],
+    });
   });
 });

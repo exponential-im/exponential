@@ -17,6 +17,8 @@ Every commentable entity in Exponential is reachable from the `exponential` CLI.
 | Page | `exponential pages comment {list,add,update,rm}` |
 | Goal | `exponential goals comment {list,add,update,rm}` |
 
+Decisions take comments in the app (tRPC `decisionComment.*`) but have no CLI command yet.
+
 Editing and deleting are **author-only** everywhere — the server rejects touching someone else's comment.
 
 ## Mentioning someone

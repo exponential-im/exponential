@@ -114,6 +114,12 @@ export interface MentionSubject {
    * member who can't open it.
    */
   pageId?: string;
+  /**
+   * Set when the comment is on a Decision: recipients are gated by view
+   * access to it (meeting and project visibility, ADR-0060), and a Decision
+   * that is not confirmed notifies nobody.
+   */
+  decisionId?: string;
 }
 
 /**

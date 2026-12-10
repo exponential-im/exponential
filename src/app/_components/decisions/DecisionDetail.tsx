@@ -22,6 +22,7 @@ import {
   DecisionApprovalsPanel,
   formatNameList,
 } from "~/app/_components/decisions/DecisionApprovalsPanel";
+import { DecisionCommentsSection } from "~/app/_components/decisions/DecisionCommentsSection";
 import { DecisionHistory } from "~/app/_components/decisions/DecisionHistory";
 import { DecisionLinksPanel } from "~/app/_components/decisions/DecisionLinksPanel";
 import { DecisionScopePanel } from "~/app/_components/decisions/DecisionScopePanel";
@@ -56,7 +57,7 @@ import {
  *
  * People who can edit the decision change its title, statement, body,
  * status and Pillars in place (ticket 1049); everyone else sees the same
- * page read-only.
+ * page read-only. Everyone who can see it can comment on it (ticket 1051).
  */
 
 function formatDate(value: Date | string | null): string | null {
@@ -442,6 +443,9 @@ export function DecisionDetail({
           <MarkdownRenderer content={decision.body} variant="prose" />
         </>
       ) : null}
+
+      <Divider my="lg" />
+      <DecisionCommentsSection workspaceId={workspaceId} decisionId={decision.id} />
 
       <Divider my="lg" />
       <DecisionHistory

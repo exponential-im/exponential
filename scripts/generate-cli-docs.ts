@@ -11,6 +11,7 @@
  * replaced; the hand-written intro above the first marker is kept.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -68,6 +69,20 @@ function renderCommand(cmd: CmdLike, parents: string[], out: string[]) {
   for (const sub of cmd.commands) renderCommand(sub, [...parents, cmd.name()], out);
 }
 
+/**
+ * Some CLI defaults and descriptions are computed on the machine that runs the
+ * generator (the runner id is the hostname; the settings path is under the
+ * home directory). The docs are public, so those are replaced by neutral text.
+ */
+function scrubMachineDetails(text: string): string {
+  let result = text;
+  const home = os.homedir();
+  if (home && home !== "/") result = result.split(home).join("~");
+  const host = os.hostname();
+  if (host) result = result.split(host).join("<this machine's hostname>");
+  return result;
+}
+
 async function main() {
   const programPath = path.join(cliDir, "src", "program.ts");
   if (!fs.existsSync(programPath)) {
@@ -91,7 +106,7 @@ async function main() {
   const endIdx = existing.indexOf(END);
   const head = startIdx >= 0 ? existing.slice(0, startIdx) : existing;
   const tail = endIdx >= 0 ? existing.slice(endIdx + END.length) : "";
-  fs.writeFileSync(outFile, head + out.join("\n") + tail);
+  fs.writeFileSync(outFile, head + scrubMachineDetails(out.join("\n")) + tail);
   console.log(`generate-cli-docs: wrote ${program.commands.length} command groups from exponential-cli ${version} to ${path.relative(process.cwd(), outFile)}`);
 }
 

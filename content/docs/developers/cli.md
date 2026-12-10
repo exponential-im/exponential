@@ -60,7 +60,7 @@ Yes. Pass that installation's address to `--api-url` when you sign in.
 
 <!-- AUTO-GENERATED: everything below is written by scripts/generate-cli-docs.ts — do not edit by hand -->
 
-_Generated from exponential-cli 1.43.0._
+_Generated from exponential-cli 1.44.0._
 
 | Command | What it does |
 |---|---|
@@ -1496,6 +1496,65 @@ exponential decisions draft delete [options] [id]
 |---|---|
 | `--id <id>` | Decision id (alternative to the positional <id>) |
 | `--workspace <slug\|id>` | Workspace (defaults to your default workspace) |
+
+### `decisions comment`
+
+Read and post comments on a decision. Mention teammates with --mention.
+
+### `decisions comment list`
+
+List comments on a decision, oldest first
+
+```bash
+exponential decisions comment list [options]
+```
+
+| Option | Description |
+|---|---|
+| `--decision <id>` | Decision id or label (D-0042) |
+| `--workspace <slug\|id>` | Workspace the decision is in (defaults to your default workspace) |
+
+### `decisions comment add`
+
+Add a comment to a decision
+
+```bash
+exponential decisions comment add [options]
+```
+
+| Option | Description |
+|---|---|
+| `--decision <id>` | Decision id or label (D-0042) |
+| `-m, --message <text>` | Comment body (markdown supported) |
+| `--mention <name>` | Mention a workspace member by name, email, or id (repeatable). Writing @name in the message substitutes in place; otherwise the mention is prepended. |
+| `--workspace <slug\|id>` | Workspace the decision is in (defaults to your default workspace) |
+
+### `decisions comment update`
+
+Update one of your own comments
+
+```bash
+exponential decisions comment update [options]
+```
+
+| Option | Description |
+|---|---|
+| `--comment-id <id>` | Comment ID |
+| `-m, --message <text>` | New comment body |
+| `--mention <name>` | Mention a workspace member by name, email, or id (repeatable). Writing @name in the message substitutes in place; otherwise the mention is prepended. |
+| `--workspace <slug\|id>` | Workspace used to resolve --mention (defaults to your default workspace) |
+
+### `decisions comment rm`
+
+Delete one of your own comments
+
+```bash
+exponential decisions comment rm [options]
+```
+
+| Option | Description |
+|---|---|
+| `--comment-id <id>` | Comment ID |
 
 ## `deals`
 
@@ -3030,7 +3089,7 @@ exponential runner start [options]
 
 | Option | Description |
 |---|---|
-| `--runner-id <id>` | Name of this runner, recorded on each run (default: `"Jamess-MacBook-Pro-746.fritz.box"`) |
+| `--runner-id <id>` | Name of this runner, recorded on each run (default: `"<this machine's hostname>"`) |
 | `--cwd <dir>` | Working directory for the spawned CLI (overrides runner config; never from the server) |
 | `--interval <seconds>` | Seconds between polls when nothing is queued (default: `"15"`) |
 | `--once` | Claim at most one run, work it, and exit |
@@ -3046,7 +3105,7 @@ exponential runner install [options]
 
 | Option | Description |
 |---|---|
-| `--runner-id <id>` | Name of this runner (default: `"Jamess-MacBook-Pro-746.fritz.box"`) |
+| `--runner-id <id>` | Name of this runner (default: `"<this machine's hostname>"`) |
 | `--cwd <dir>` | Working directory for the spawned CLI (defaults to runner config, then the current directory) |
 | `--dry-run` | Print the service file and commands without installing |
 
@@ -3060,7 +3119,7 @@ exponential runner uninstall [options]
 
 ### `runner config`
 
-Runner settings on this machine (/Users/james/Library/Preferences/exponential-cli-nodejs/runner.json)
+Runner settings on this machine (~/Library/Preferences/exponential-cli-nodejs/runner.json)
 
 ### `runner config show`
 
