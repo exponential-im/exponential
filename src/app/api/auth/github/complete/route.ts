@@ -29,11 +29,12 @@ async function loadInstallation(userId: string, integrationId: string) {
     privateKey: process.env.GITHUB_PRIVATE_KEY!,
   });
   const octokit = await app.getInstallationOctokit(owned.installationId);
-  const repos = await octokit.rest.apps.listReposAccessibleToInstallation({
-    installation_id: owned.installationId,
-    per_page: 100,
-  });
-  return { ...owned, octokit, repositories: repos.data.repositories };
+  // Every page: an organisation-wide install often reaches more than 100.
+  const repositories = await octokit.paginate(
+    octokit.rest.apps.listReposAccessibleToInstallation,
+    { installation_id: owned.installationId, per_page: 100 },
+  );
+  return { ...owned, octokit, repositories };
 }
 
 /** The repositories the caller can choose from for one of their integrations. */

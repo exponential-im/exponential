@@ -104,8 +104,12 @@ export function installStateMatches(
  * variables are not set, which is right when they hold the GitHub App's client.
  */
 export function getGithubAppOAuthClient(): { clientId: string; clientSecret: string } | null {
-  const clientId = process.env.GITHUB_APP_CLIENT_ID ?? process.env.GITHUB_CLIENT_ID;
-  const clientSecret = process.env.GITHUB_APP_CLIENT_SECRET ?? process.env.GITHUB_CLIENT_SECRET;
+  // The pair is chosen together, and an empty value counts as not set.
+  const appId = process.env.GITHUB_APP_CLIENT_ID;
+  const appSecret = process.env.GITHUB_APP_CLIENT_SECRET;
+  if (appId && appSecret) return { clientId: appId, clientSecret: appSecret };
+  const clientId = process.env.GITHUB_CLIENT_ID;
+  const clientSecret = process.env.GITHUB_CLIENT_SECRET;
   return clientId && clientSecret ? { clientId, clientSecret } : null;
 }
 

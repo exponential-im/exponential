@@ -94,6 +94,18 @@ describe("getGithubAppOAuthClient", () => {
   });
 });
 
+describe("getGithubAppOAuthClient fallback", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses the other client when the GitHub App's is left empty", () => {
+    vi.stubEnv("GITHUB_APP_CLIENT_ID", "");
+    vi.stubEnv("GITHUB_APP_CLIENT_SECRET", "");
+    vi.stubEnv("GITHUB_CLIENT_ID", "other-id");
+    vi.stubEnv("GITHUB_CLIENT_SECRET", "other-secret");
+    expect(getGithubAppOAuthClient()).toEqual({ clientId: "other-id", clientSecret: "other-secret" });
+  });
+});
+
 describe("buildInstallAuthorizeUrl", () => {
   it("carries the client, the callback and the state", () => {
     const url = new URL(
