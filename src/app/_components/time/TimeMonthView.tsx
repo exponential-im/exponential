@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { Badge, Group, Paper, Stack, Text, Tooltip } from "@mantine/core";
+import { Badge, Group, Stack, Text, Tooltip } from "@mantine/core";
 import { format, getISOWeek, isWeekend } from "date-fns";
 
 import type { RangeReport } from "~/server/services/timeEntry/rangeReport";
@@ -11,6 +11,8 @@ import { Panel } from "~/app/_components/ui";
 interface TimeMonthViewProps {
   report: Pick<RangeReport, "days"> | undefined;
   isLoading: boolean;
+  /** The report failed to load; the page header says why. */
+  isError?: boolean;
   onDayClick: (day: Date) => void;
 }
 
@@ -19,7 +21,7 @@ interface TimeMonthViewProps {
  * calendar time, ISO weeks subtotalled, session time on hover. A click opens
  * the Day tab for that day.
  */
-export function TimeMonthView({ report, isLoading, onDayClick }: TimeMonthViewProps) {
+export function TimeMonthView({ report, isLoading, isError = false, onDayClick }: TimeMonthViewProps) {
   const weeks = useMemo(() => {
     const out: Array<{ week: number; days: RangeReport["days"]; minutes: number; sessionMinutes: number }> = [];
     for (const day of report?.days ?? []) {
@@ -37,12 +39,12 @@ export function TimeMonthView({ report, isLoading, onDayClick }: TimeMonthViewPr
   }, [report]);
 
   return (
-    <Paper
-      p="md"
-      radius="md"
-      className="flex-1 overflow-y-auto border-border-primary bg-surface-secondary"
-    >
-      {isLoading || !report ? (
+    <Panel radius="md" padding="md" className="flex-1 overflow-y-auto">
+      {!report && isError ? (
+        <Text c="dimmed" data-testid="month-unavailable">
+          No totals to show for this month.
+        </Text>
+      ) : isLoading || !report ? (
         <Text c="dimmed">Loading…</Text>
       ) : (
         <Stack gap="lg">
@@ -104,6 +106,6 @@ export function TimeMonthView({ report, isLoading, onDayClick }: TimeMonthViewPr
           ))}
         </Stack>
       )}
-    </Paper>
+    </Panel>
   );
 }
