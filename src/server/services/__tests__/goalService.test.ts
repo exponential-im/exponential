@@ -27,7 +27,7 @@ vi.hoisted(() => {
 const { reportMock } = vi.hoisted(() => ({ reportMock: vi.fn() }));
 vi.mock("~/server/utils/reportHandledErrorServer", () => ({ reportHandledErrorServer: reportMock }));
 
-import { computeGoalHealth, createGoal, createGoalComment, createGoalUpdate, setGoalParent } from "../goalService";
+import { computeGoalHealth, createGoal, createGoalComment, createGoalUpdate, getAllMyGoals, getMyPublicGoals, setGoalParent } from "../goalService";
 import type { Context } from "~/server/auth/types";
 
 const USER_ID = "user-1";
@@ -375,5 +375,29 @@ describe("computeGoalHealth — parent recompute", () => {
       area: "goalHealth.parentRecompute",
       context: { goalId: "2" },
     });
+  });
+});
+
+describe("goalService goal lists without a signed-in user", () => {
+  beforeEach(() => {
+    mockReset(db);
+  });
+
+  const anonymousCtx = { db, session: null, headers: new Headers() } as unknown as Context;
+
+  it.each([
+    ["getMyPublicGoals", getMyPublicGoals],
+    ["getAllMyGoals", getAllMyGoals],
+  ])("%s refuses and never queries", async (_name, list) => {
+    await expect(list({ ctx: anonymousCtx })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(db.goal.findMany).not.toHaveBeenCalled();
+  });
+
+  it("getMyPublicGoals filters by the signed-in user", async () => {
+    db.goal.findMany.mockResolvedValue([] as never);
+    await getMyPublicGoals({ ctx: makeCtx() });
+    expect(db.goal.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: USER_ID } }),
+    );
   });
 });
