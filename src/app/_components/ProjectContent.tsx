@@ -72,6 +72,7 @@ import { ProjectTimeTab } from "./ProjectTimeTab";
 import { PagesListContent } from "~/app/_components/pages/PagesListContent";
 import { ProjectResourcesTab } from "~/app/_components/knowledge-base/ProjectResourcesTab";
 import { daysLeftLabel, daysUntil, resolveProjectTargetDate } from "~/lib/projectTargetDate";
+import { projectProgressPct } from "~/lib/projectStatus";
 import { useRegisterPageContext } from "~/hooks/useRegisterPageContext";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { EntityPillars } from "./pillars/EntityPillars";
@@ -346,10 +347,15 @@ export function ProjectContent({
     }
   })();
 
-  const totalActions = projectActions?.length ?? 0;
+  // Cancelled Actions are not work left to do, so they are not in the total
+  // (the same set projectProgressPct counts).
+  const totalActions =
+    projectActions?.filter((a) => a.status === "ACTIVE" || a.status === "COMPLETED").length ?? 0;
   const doneActions =
     projectActions?.filter((a) => a.status === "COMPLETED").length ?? 0;
-  const progressPct = Math.max(0, Math.min(100, Math.round(project.progress ?? 0)));
+  // Counted from the Actions, so it agrees with the "N of M" beside it; the
+  // stored field is manual and usually stale (see projectProgressPct).
+  const progressPct = projectProgressPct(projectActions ?? [], project.progress);
 
   // "Due" is the project's end date — the same field the create/edit modal sets.
   const dueDate = project.endDate ? new Date(project.endDate) : null;
