@@ -50,13 +50,13 @@ on page load).
 
 ### Tickets (item 5)
 
-1. `ProjectUpdate.sources`: schema, migration, `projectUpdate.add` input, Status card links.
+1. [ticket 1083](https://www.exponential.im/w/exponential/products/exponential/tickets/1083): `ProjectUpdate.sources`: schema, migration, `projectUpdate.add` input, Status card links.
    Tests: zod rejects non-http URLs and more than 8 sources; the card renders labels without URLs
    as text.
-2. Latest update on agenda project cards: `loadProjectStates` select, `projectCardLines` line,
+2. [ticket 1084](https://www.exponential.im/w/exponential/products/exponential/tickets/1084): latest update on agenda project cards: `loadProjectStates` select, `projectCardLines` line,
    staleness against the previous occurrence. Tests in `projectCard.test.ts` and
    `linked_projects.test.ts`, following the existing fixtures.
-3. CLI: `projects updates add/list` with `--source` (exponential-cli repo). Depends on 1.
+3. [ticket 1085](https://www.exponential.im/w/exponential/products/exponential/tickets/1085): CLI `projects updates add/list` with `--source` (exponential-cli repo). Depends on 1.
 
 ## Item 6: a prep run before the agenda
 
@@ -68,25 +68,25 @@ on the agenda.
 
 ### Slices (item 6)
 
-1. **Ceremony prep settings.** `Ceremony.prepAssistantId`, `prepInstructions`, `prepLeadHours`;
+1. **Ceremony prep settings** ([ticket 1086](https://www.exponential.im/w/exponential/products/exponential/tickets/1086)). `Ceremony.prepAssistantId`, `prepInstructions`, `prepLeadHours`;
    `CeremonyOccurrence.prepActionId @unique`. One migration. Router input with an access check
    (the caller may assign that Assistant, and its shadow user is a member of the workspace); a
    "Prep before the agenda" block in `CeremonyEditorDrawer`. Tests: router refuses an Assistant
    outside the workspace.
-2. **Queue the prep Action.** In the hourly sweep (`sweepDueAgendas` or a sibling
+2. **Queue the prep Action** ([ticket 1087](https://www.exponential.im/w/exponential/products/exponential/tickets/1087)). In the hourly sweep (`sweepDueAgendas` or a sibling
    `sweepDuePrepRuns`), for each PLANNED occurrence within `leadTimeHours + prepLeadHours` with a
    prep Assistant and no `prepActionId`: create the Action (owner = the Assistant's owner,
    workspace = the ceremony's, description = instructions + occurrence link + the agenda's
    evidence window), set `prepActionId` in the same transaction, then assign through the same
    path `action.assign` uses so `enqueueAgentRunsForAssignees` starts the run. Idempotent on
    `prepActionId`. Tests: mocked Prisma, one Action per occurrence across two sweeps.
-3. **The wait gate.** A pure `prepGate(run, dueAt, now)` returning `generate`, `wait` or
+3. **The wait gate** ([ticket 1088](https://www.exponential.im/w/exponential/products/exponential/tickets/1088)). A pure `prepGate(run, dueAt, now)` returning `generate`, `wait` or
    `generate-with-notice(reason)`. `sweepDueAgendas` consults it before `generateAgenda`.
    `generateAgenda` takes the notice and prepends a fixed `prep_status` item (a new section type
    with no query, or a field on the snapshot rendered by `renderAgendaMessage`; prefer the
    snapshot field so it survives regeneration and never counts as an agenda item). Tests: the
    gate's table (no prep, finished, running inside and past the grace, queued, failed, timed out).
-4. **Finish pulls the agenda forward.** In `services/agentRuns/finish.ts`, after the existing hook:
+4. **Finish pulls the agenda forward** ([ticket 1089](https://www.exponential.im/w/exponential/products/exponential/tickets/1089)). In `services/agentRuns/finish.ts`, after the existing hook:
    if the run's Action is an occurrence's `prepActionId` and the occurrence is due and not
    circulated, call `generateAgenda` then `circulateAgenda`. Errors are reported, never thrown
    into the finish hook. Tests: finish of a prep run circulates once; finish of an ordinary run
