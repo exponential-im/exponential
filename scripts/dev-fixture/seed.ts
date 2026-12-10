@@ -749,6 +749,7 @@ export async function seedDevFixture(db: PrismaClient): Promise<SeededFixture> {
   });
   await db.action.deleteMany({ where: { projectId: statusProject.id } });
   await db.projectActivity.deleteMany({ where: { projectId: statusProject.id } });
+  await db.projectUpdate.deleteMany({ where: { projectId: statusProject.id } });
   const statusNow = new Date();
   const statusDay = (offsetDays: number) => {
     const date = new Date(statusNow);

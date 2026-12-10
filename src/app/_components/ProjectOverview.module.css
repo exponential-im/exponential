@@ -502,6 +502,35 @@
   border-top: 1px solid var(--color-border-subtle);
 }
 .statusSubhead:first-child { border-top: 0; }
+
+.statusUpdate {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-text-primary);
+}
+.statusUpdateMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+}
+.statusUpdateStale { color: var(--accent-due); font-size: 11.5px; }
+.statusUpdateEmpty { color: var(--color-text-muted); font-size: 12.5px; }
+.statusUpdateComposer { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.statusUpdateComposer > * { max-width: 100%; }
+.statusUpdateActions { display: flex; align-items: center; gap: 14px; font-size: 12px; }
+.statusUpdateEarlier {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border-subtle);
+}
 .statusSubheadEnd { margin-left: auto; }
 .statusEmpty {
   padding: 4px 16px 12px;
