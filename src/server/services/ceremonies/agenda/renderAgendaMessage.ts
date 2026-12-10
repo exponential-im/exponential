@@ -34,6 +34,7 @@ export interface RenderedAgenda {
 /** One icon per section kind; a kind without one gets a plain heading. */
 const SECTION_ICON: Record<string, string> = {
   linked_projects: "📁",
+  deadlines: "⏰",
   project_state: "📁",
   dri_projects: "📁",
   decisions_pending: "⚖️",

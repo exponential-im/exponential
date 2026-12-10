@@ -39,7 +39,9 @@ export type AgendaSectionType =
   // Any ceremony: the ACTIVE projects in its scope (project, product, team)
   // with DRI and next action. Appended automatically when
   // `Ceremony.includeProjects` is on and the template does not place it.
-  | "linked_projects";
+  | "linked_projects"
+  // Action, end and review dates in the ceremony's projects that land before its next meeting.
+  | "deadlines";
 
 export const AGENDA_SECTION_TYPES: ReadonlyArray<{ value: AgendaSectionType; label: string; hint: string }> = [
   { value: "blockers", label: "Blockers", hint: "Participants' overdue or blocked Actions" },
@@ -63,6 +65,7 @@ export const AGENDA_SECTION_TYPES: ReadonlyArray<{ value: AgendaSectionType; lab
   { value: "time_today", label: "Time today", hint: "Today's attention hours by product, proposed entries and forgotten timers" },
   { value: "tomorrow", label: "Tomorrow", hint: "Tomorrow's calendar and the actions already scheduled or due tomorrow" },
   { value: "linked_projects", label: "Linked projects", hint: "Active projects in this ceremony's scope (its project, product or team), with DRI and next action" },
+  { value: "deadlines", label: "Deadlines", hint: "Action due dates and project end and review dates in scope that land before the next meeting" },
 ];
 
 export interface AgendaSectionTemplate {
