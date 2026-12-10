@@ -195,7 +195,7 @@ test("Review extracted draft decisions: confirm publishes to the log, reject kee
   await expect(cardWith(edited)).toBeVisible();
 
   // Reject: the card goes, nothing is logged.
-  await rejectCard.getByRole("button", { name: "Reject" }).click();
+  await rejectCard.getByRole("button", { name: "Reject", exact: true }).click();
   await expect(rejectCard).toHaveCount(0);
   await expect(page.locator(".mp-dec__item", { hasText: reject })).toHaveCount(0);
 
@@ -252,7 +252,7 @@ test("Decision graph: clicking a decision opens it in the peek drawer, in both v
   await expect(drawer.getByText(fixture.decisionLabel).first()).toBeVisible();
   await expect(drawer.getByRole("link", { name: "Open full page" })).toHaveAttribute(
     "href",
-    `${fixture.decisionsUrl}/d/${fixture.decisionId}`,
+    `${fixture.decisionsUrl}/d/${fixture.decisionLabel}`,
   );
   // The graph stays mounted under the drawer, and the card is marked as peeked.
   await expect(card).toHaveAttribute("data-peeked", "");
