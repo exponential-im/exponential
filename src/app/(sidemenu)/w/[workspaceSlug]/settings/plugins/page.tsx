@@ -33,6 +33,7 @@ export default function PluginSettingsPage() {
     onSuccess: (_, variables) => {
       void utils.pluginConfig.getAvailable.invalidate();
       void utils.pluginConfig.getEnabled.invalidate();
+      void utils.pluginConfig.getEnabledForWorkspaces.invalidate();
       notifications.show({
         title: variables.enabled ? "Plugin Enabled" : "Plugin Disabled",
         message: "Plugin settings saved",

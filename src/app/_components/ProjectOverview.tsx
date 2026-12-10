@@ -4,8 +4,10 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   IconActivity,
+  IconArrowRight,
   IconCalendarRepeat,
   IconChecklist,
+  IconCircleCheck,
   IconFileText,
   IconLayersIntersect,
   IconMessage,
@@ -19,12 +21,14 @@ import { format, formatDistanceToNow, isAfter, isBefore, isSameDay, startOfDay }
 import { api, type RouterOutputs } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { ProjectTimeline } from "./ProjectTimeline";
+import { ProjectStatusUpdate } from "./ProjectStatusUpdate";
 import { CreateGoalModal } from "./CreateGoalModal";
 import { CreateActionModal } from "./CreateActionModal";
 import { CeremonyIconTile } from "./ceremonies/CeremonyIcon";
 import { CEREMONY_KIND_LABELS } from "./ceremonies/CeremonyEditorDrawer";
 import { describeCadence } from "~/lib/ceremonies/cadence";
 import { toPlainText } from "~/lib/content/plainText";
+import { latestDoneGroup, orderNextActions } from "~/lib/projectStatus";
 import styles from "./ProjectOverview.module.css";
 
 type Project = NonNullable<RouterOutputs["project"]["getById"]>;
@@ -37,6 +41,11 @@ interface ProjectOverviewProps {
 }
 
 const STANDUP_NOTES_PREVIEW_CHARS = 200;
+const NEXT_PREVIEW_COUNT = 5;
+// The log's window and size: the most the endpoint returns, so the day's
+// updates collapse under their Action instead of falling off the end.
+const ACTIVITY_SINCE_DAYS = 7;
+const ACTIVITY_LIMIT = 100;
 
 function startOfThisWeek(): Date {
   const today = startOfDay(new Date());
@@ -156,8 +165,8 @@ export function ProjectOverview({ project, goals }: ProjectOverviewProps) {
   const { data: actions = [] } = api.action.getProjectActions.useQuery({ projectId: project.id });
   const { data: activity = [] } = api.project.getRecentActivity.useQuery({
     projectId: project.id,
-    sinceDays: 7,
-    limit: 12,
+    sinceDays: ACTIVITY_SINCE_DAYS,
+    limit: ACTIVITY_LIMIT,
   });
   const [activityNewestFirst, setActivityNewestFirst] = useState(true);
   const sortedActivity = useMemo(() => {
@@ -195,64 +204,183 @@ export function ProjectOverview({ project, goals }: ProjectOverviewProps) {
       .sort((a, b) => new Date(a.dueDate!).getTime() - new Date(b.dueDate!).getTime());
   }, [actions, weekStart, weekEnd, today]);
 
+  const doneGroup = useMemo(() => latestDoneGroup(actions, activity, new Date()), [actions, activity]);
+  const nextActions = useMemo(() => orderNextActions(actions), [actions]);
+  const [showAllNext, setShowAllNext] = useState(false);
+  const visibleNext = showAllNext ? nextActions : nextActions.slice(0, NEXT_PREVIEW_COUNT);
+  const [showActivity, setShowActivity] = useState(false);
+  const [expandedDone, setExpandedDone] = useState<ReadonlySet<string>>(new Set());
+  const toggleDone = (actionId: string) =>
+    setExpandedDone((prev) => {
+      const next = new Set(prev);
+      if (next.has(actionId)) next.delete(actionId);
+      else next.add(actionId);
+      return next;
+    });
+
   const standupTranscriptions = transcriptions.slice(0, 3);
 
   return (
     <div className={styles.dashboard}>
       <div className={styles.dashboardMain}>
-        {/* ── 4. What shifted this week ───────────────────── */}
+        {/* ── 4. Status: done, next, and the full log ─────── */}
         <section className={styles.section}>
           <div className={styles.sectionHead}>
             <div className={styles.sectionTitle}>
               <IconActivity size={14} className={styles.sectionTitleIcon} />
-              What shifted this week
-              <span className={styles.sectionMeta}>{activity.length}</span>
+              Status
             </div>
-            {activity.length > 1 && (
-              <Tooltip
-                label={activityNewestFirst ? "Newest first — click for oldest first" : "Oldest first — click for newest first"}
-                position="left"
-                withArrow
-              >
-                <ActionIcon
-                  variant="subtle"
-                  size="sm"
-                  aria-label={activityNewestFirst ? "Sort oldest first" : "Sort newest first"}
-                  onClick={() => setActivityNewestFirst((v) => !v)}
-                >
-                  {activityNewestFirst ? <IconSortDescending size={16} /> : <IconSortAscending size={16} />}
-                </ActionIcon>
-              </Tooltip>
-            )}
           </div>
           <div className={styles.sectionBodyFlush}>
-            {activity.length === 0 ? (
-              <div className={styles.empty}>
-                <div className={styles.emptyIcon}>
-                  <IconActivity size={16} />
-                </div>
-                <div>No changes recorded in the last 7 days.</div>
-              </div>
+            <ProjectStatusUpdate projectId={project.id} />
+            <div className={styles.statusSubhead}>
+              <IconCircleCheck size={13} className={styles.sectionTitleIcon} />
+              {doneGroup && !doneGroup.isToday
+                ? `Last done · ${formatRelativeDay(doneGroup.day)}`
+                : "Done today"}
+              {doneGroup && <span className={styles.sectionMeta}>{doneGroup.items.length}</span>}
+            </div>
+            {!doneGroup ? (
+              <div className={styles.statusEmpty}>No Actions completed yet.</div>
             ) : (
-              sortedActivity.map((row) => {
-                const { verb, target, detail } = describeActivity(row);
-                const actor = row.changedBy?.name ?? "Someone";
-                return (
-                  <div key={row.id} className={styles.activityRow}>
-                    <span className={`${styles.activityDot} ${activityDotClass(row.type)}`} />
-                    <div className={styles.activityBody}>
-                      <span className={styles.activityActor}>{actor}</span>
-                      <span className={styles.activityVerb}> {verb} </span>
-                      {target && <span className={styles.activityTarget}>{target}</span>}
-                      {detail && <span className={styles.activityVerb}> · {detail}</span>}
-                      <div className={styles.activityMeta}>
-                        {formatDistanceToNow(new Date(row.changedAt), { addSuffix: true })}
+              <>
+                {!doneGroup.isToday && (
+                  <div className={styles.statusEmpty}>No Actions completed today.</div>
+                )}
+                {doneGroup.items.map(({ action, completedAt, completion, otherUpdates }) => {
+                  const isExpanded = expandedDone.has(action.id);
+                  return (
+                    <div key={action.id} className={styles.activityRow}>
+                      <span className={`${styles.activityDot} ${styles.activityDotDone}`} />
+                      <div className={styles.activityBody}>
+                        <span className={styles.activityTarget}>{toPlainText(action.name)}</span>
+                        <div className={styles.activityMeta}>
+                          {completion?.changedBy?.name ? `${completion.changedBy.name} · ` : ""}
+                          {format(completedAt, "HH:mm")}
+                          {otherUpdates.length > 0 && (
+                            <>
+                              {" · "}
+                              <button
+                                type="button"
+                                className={styles.inlineToggle}
+                                aria-expanded={isExpanded}
+                                onClick={() => toggleDone(action.id)}
+                              >
+                                {isExpanded ? "Hide" : `${otherUpdates.length} more`} update
+                                {otherUpdates.length === 1 ? "" : "s"}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        {isExpanded &&
+                          otherUpdates.map((row) => {
+                            const { verb, detail } = describeActivity(row);
+                            return (
+                              <div key={row.id} className={styles.activityMeta}>
+                                {row.changedBy?.name ?? "Someone"} {verb} it
+                                {detail ? ` · ${detail}` : ""} · {format(new Date(row.changedAt), "HH:mm")}
+                              </div>
+                            );
+                          })}
                       </div>
                     </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </>
             )}
+
+            <div className={styles.statusSubhead}>
+              <IconArrowRight size={13} className={styles.sectionTitleIcon} />
+              Next
+              <span className={styles.sectionMeta}>{nextActions.length}</span>
+            </div>
+            {nextActions.length === 0 ? (
+              <div className={styles.statusEmpty}>No open Actions.</div>
+            ) : (
+              <>
+                {visibleNext.map((a) => {
+                  const due = a.dueDate ? new Date(a.dueDate) : null;
+                  const overdue = due ? isBefore(due, today) : false;
+                  const firstAssignee = a.assignees?.[0]?.user;
+                  return (
+                    <div key={a.id} className={styles.row}>
+                      <div className={styles.rowBody}>
+                        <div className={styles.rowTitle}>{toPlainText(a.name)}</div>
+                        <div className={styles.rowSub}>
+                          <span className={`${styles.rowDue} ${overdue ? styles.rowDueOverdue : ""}`}>
+                            {due ? `${overdue ? "Overdue · " : ""}${formatRelativeDay(due)}` : "No due date"}
+                          </span>
+                          {a.isBlocked && <span className={styles.rowBlocked}>Blocked</span>}
+                          {firstAssignee?.name && <span>{firstAssignee.name}</span>}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                {nextActions.length > NEXT_PREVIEW_COUNT && (
+                  <button
+                    type="button"
+                    className={styles.statusToggle}
+                    aria-expanded={showAllNext}
+                    onClick={() => setShowAllNext((v) => !v)}
+                  >
+                    {showAllNext ? "Show fewer" : `Show all ${nextActions.length}`}
+                  </button>
+                )}
+              </>
+            )}
+
+            <div className={styles.statusSubhead}>
+              <button
+                type="button"
+                className={styles.statusToggle}
+                aria-expanded={showActivity}
+                onClick={() => setShowActivity((v) => !v)}
+              >
+                {showActivity ? "Hide all activity" : "Show all activity"}
+              </button>
+              <span className={styles.sectionMeta}>{activity.length} this week</span>
+              {showActivity && activity.length > 1 && (
+                <Tooltip
+                  label={activityNewestFirst ? "Newest first — click for oldest first" : "Oldest first — click for newest first"}
+                  position="left"
+                  withArrow
+                >
+                  <ActionIcon
+                    variant="subtle"
+                    size="sm"
+                    className={styles.statusSubheadEnd}
+                    aria-label={activityNewestFirst ? "Sort oldest first" : "Sort newest first"}
+                    onClick={() => setActivityNewestFirst((v) => !v)}
+                  >
+                    {activityNewestFirst ? <IconSortDescending size={16} /> : <IconSortAscending size={16} />}
+                  </ActionIcon>
+                </Tooltip>
+              )}
+            </div>
+            {showActivity &&
+              (activity.length === 0 ? (
+                <div className={styles.statusEmpty}>No changes recorded in the last 7 days.</div>
+              ) : (
+                sortedActivity.map((row) => {
+                  const { verb, target, detail } = describeActivity(row);
+                  const actor = row.changedBy?.name ?? "Someone";
+                  return (
+                    <div key={row.id} className={styles.activityRow}>
+                      <span className={`${styles.activityDot} ${activityDotClass(row.type)}`} />
+                      <div className={styles.activityBody}>
+                        <span className={styles.activityActor}>{actor}</span>
+                        <span className={styles.activityVerb}> {verb} </span>
+                        {target && <span className={styles.activityTarget}>{target}</span>}
+                        {detail && <span className={styles.activityVerb}> · {detail}</span>}
+                        <div className={styles.activityMeta}>
+                          {formatDistanceToNow(new Date(row.changedAt), { addSuffix: true })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              ))}
           </div>
         </section>
 

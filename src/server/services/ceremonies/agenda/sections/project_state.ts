@@ -126,7 +126,7 @@ async function projectItems(
       orderBy: { dueDate: "asc" },
       take: 10,
     }),
-    // The same log the overview's "What shifted this week" reads, over the
+    // The same log the overview's Status card ("Show all activity") reads, over the
     // ceremony's own window. Newest first so the first row per action wins.
     ctx.db.projectActivity.findMany({
       where: {

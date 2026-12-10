@@ -269,24 +269,28 @@ export function CommandPalette() {
   });
 
   // Per-workspace enabled plugins, so the "Products" section only appears
-  // for workspaces where the product plugin is activated.
-  const pluginResults = api.useQueries((t) =>
-    (workspacesData ?? []).map((w) =>
-      t.pluginConfig.getEnabled(
-        { workspaceId: w.id },
-        { enabled: isOpen && q.length > 0, staleTime: 5 * 60 * 1000 },
-      ),
-    ),
+  // for workspaces where the product plugin is activated. One call for all
+  // workspaces: one call per workspace was an N+1 on the server.
+  const workspaceIds = useMemo(
+    () => (workspacesData ?? []).map((w) => w.id),
+    [workspacesData],
   );
+  const { data: enabledPluginsByWorkspace } =
+    api.pluginConfig.getEnabledForWorkspaces.useQuery(
+      { workspaceIds },
+      {
+        enabled: isOpen && q.length > 0 && workspaceIds.length > 0,
+        staleTime: 5 * 60 * 1000,
+      },
+    );
 
   const productEnabledByWorkspaceId = useMemo(() => {
     const map = new Map<string, boolean>();
-    (workspacesData ?? []).forEach((w, idx) => {
-      const enabled = pluginResults[idx]?.data;
-      map.set(w.id, Array.isArray(enabled) && enabled.includes('product'));
-    });
+    for (const id of workspaceIds) {
+      map.set(id, enabledPluginsByWorkspace?.[id]?.includes('product') ?? false);
+    }
     return map;
-  }, [workspacesData, pluginResults]);
+  }, [workspaceIds, enabledPluginsByWorkspace]);
 
   // The products of the workspace you are in, so the palette can offer each
   // product's tabs ("CLEAR - Cycles") as somewhere to go.

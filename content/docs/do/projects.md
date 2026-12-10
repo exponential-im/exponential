@@ -3,7 +3,7 @@ title: Projects
 description: Group related actions into a project with an owner, a status, a priority and the goals it serves
 icon: IconFolders
 order: 3
-updated: 2026-11-29
+updated: 2026-12-10
 ---
 
 A Project groups the actions that deliver one outcome. It has a status, a priority, a DRI, optional dates, and links to the [Goals](/docs/plan/goals) it serves. Each project has its own board, timeline, meetings and integrations, and its access can be opened to the workspace or restricted to named members.
@@ -33,7 +33,7 @@ A Project groups the actions that deliver one outcome. It has a status, a priori
 
 Click a project to open it. Its tabs:
 
-- **Overview** — dates, linked goals and recent activity.
+- **Overview** — dates, linked goals and the **Status** card: the latest posted update on where the project stands (with its author, date and health), the actions completed today, the open actions in due-date order (overdue first), and the full activity log behind **Show all activity**.
 - **Tasks** — the project's kanban board: **Backlog**, **To Do**, **In Progress**, **In Review**, **Done**, **Cancelled**. Drag cards to change status.
 - **Goals** — the goals this project serves.
 - **Timeline** — the project's actions and milestones over time.
@@ -43,6 +43,16 @@ Click a project to open it. Its tabs:
 - **Access** — the project's members and who created it.
 
 Projects owned by a team also get **Weekly Team Review** and **Weekly Commitments** tabs.
+
+## How to post a project update
+
+A project update is one or two sentences on where the project stands and what it waits on.
+
+1. Open the project's **Overview** tab.
+2. In the **Status** card, click **Post an update**.
+3. Pick **On track**, **At risk** or **Off track**, write the update, and click **Post update**.
+
+The card shows the latest update first, with **Earlier updates** behind it. You need edit access to the project to post. An update older than 7 days is marked **May be out of date**.
 
 ## How to file a project under Pillars
 
@@ -80,4 +90,4 @@ The actions in the project then count under those Pillars. The **Pillars** row s
 Not from the project page. The **Integrations** tab offers Notion and Monday.com for task sync.
 
 **Does a project track a progress percentage?**
-Not as a field you set. The **Health** ring in the list summarises the project's state.
+Not as a field you set. The header's **Progress** is counted from the project's actions: completed over the total, leaving out cancelled ones. The **Health** ring in the list summarises the project's state.

@@ -82,3 +82,73 @@ async function loadWorkspaceDefaults(
   }
   return defaults;
 }
+
+/**
+ * `resolvePluginStates` for many workspaces at once, in three queries however
+ * many workspaces are asked for. The command palette needs every workspace's
+ * plugins; asking one workspace at a time was an N+1 (Sentry
+ * EXPONENTIAL-FRONTEND-1H). Same rules as the single-workspace version:
+ * own row, then latest owner/admin choice (members only), then the default.
+ */
+export async function resolvePluginStatesForWorkspaces(
+  db: PrismaClient,
+  userId: string,
+  workspaceIds: string[],
+): Promise<Map<string, Map<string, boolean>>> {
+  const ids = [...new Set(workspaceIds)];
+  const result = new Map<string, Map<string, boolean>>(
+    ids.map((id) => [id, new Map<string, boolean>()]),
+  );
+  if (ids.length === 0) return result;
+
+  const [ownConfigs, relevantMembers] = await Promise.all([
+    db.pluginConfig.findMany({
+      where: { userId, workspaceId: { in: ids } },
+      select: { workspaceId: true, pluginId: true, enabled: true },
+    }),
+    db.workspaceUser.findMany({
+      where: {
+        workspaceId: { in: ids },
+        OR: [{ userId }, { role: { in: WORKSPACE_DEFAULT_ROLES } }],
+      },
+      select: { workspaceId: true, userId: true, role: true },
+    }),
+  ]);
+
+  // Only workspaces the caller belongs to take owner/admin defaults.
+  const memberOf = new Set(
+    relevantMembers.filter((m) => m.userId === userId).map((m) => m.workspaceId),
+  );
+  const adminsByWorkspace = new Map<string, Set<string>>();
+  for (const m of relevantMembers) {
+    if (!memberOf.has(m.workspaceId) || !WORKSPACE_DEFAULT_ROLES.includes(m.role)) continue;
+    const admins = adminsByWorkspace.get(m.workspaceId) ?? new Set<string>();
+    admins.add(m.userId);
+    adminsByWorkspace.set(m.workspaceId, admins);
+  }
+
+  const adminIds = [...new Set([...adminsByWorkspace.values()].flatMap((s) => [...s]))];
+  const adminConfigs =
+    adminIds.length === 0
+      ? []
+      : await db.pluginConfig.findMany({
+          where: { workspaceId: { in: [...adminsByWorkspace.keys()] }, userId: { in: adminIds } },
+          select: { workspaceId: true, userId: true, pluginId: true, enabled: true },
+          orderBy: { updatedAt: "desc" },
+        });
+
+  // Newest first, so the first admin row seen per (workspace, plugin) wins.
+  for (const config of adminConfigs) {
+    if (!config.workspaceId) continue;
+    // A user can be an admin in one workspace and a plain member in another.
+    if (!adminsByWorkspace.get(config.workspaceId)?.has(config.userId)) continue;
+    const states = result.get(config.workspaceId);
+    if (states && !states.has(config.pluginId)) states.set(config.pluginId, config.enabled);
+  }
+
+  for (const config of ownConfigs) {
+    if (config.workspaceId) result.get(config.workspaceId)?.set(config.pluginId, config.enabled);
+  }
+
+  return result;
+}

@@ -18,7 +18,7 @@ Every commentable entity in Exponential is reachable from the `exponential` CLI.
 | Goal | `exponential goals comment {list,add,update,rm}` |
 | Decision | `exponential decisions comment {list,add,update,rm}` |
 
-A Decision has one flat thread, with no replies. `--decision` takes a row id or a label (`D-0042`); a draft has no label yet, so pass its id. `list` and `add` look the decision up in `--workspace`, or your default workspace. Needs CLI 1.43.0 or later.
+A Decision has one flat thread, with no replies. `--decision` takes a row id or a label (`D-0042`); a draft has no label yet, so pass its id. `list` and `add` look the decision up in `--workspace`, or your default workspace. Needs CLI 1.44.0 or later.
 
 Editing and deleting are **author-only** everywhere — the server rejects touching someone else's comment.
 

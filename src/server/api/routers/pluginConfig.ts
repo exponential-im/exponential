@@ -2,7 +2,10 @@ import { z } from "zod";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { pluginRegistry } from "~/plugins/registry";
 import { initializePlugins } from "~/plugins/loader";
-import { resolvePluginStates } from "~/server/services/plugins/resolvePluginStates";
+import {
+  resolvePluginStates,
+  resolvePluginStatesForWorkspaces,
+} from "~/server/services/plugins/resolvePluginStates";
 import { requireWorkspaceMembership } from "~/server/services/access/middleware";
 
 export const pluginConfigRouter = createTRPCRouter({
@@ -62,27 +65,26 @@ export const pluginConfigRouter = createTRPCRouter({
         input?.workspaceId ?? null,
       );
 
-      const enabledIds = new Set<string>();
-      const disabledIds = new Set<string>();
+      return enabledPluginIds(enabledById);
+    }),
 
-      // Track explicitly enabled/disabled plugins
-      for (const [pluginId, enabled] of enabledById) {
-        if (enabled) {
-          enabledIds.add(pluginId);
-        } else {
-          disabledIds.add(pluginId);
-        }
+  // Enabled plugin ids for many workspaces in one call, keyed by workspace id.
+  // Replaces one getEnabled per workspace (an N+1, Sentry
+  // EXPONENTIAL-FRONTEND-1H). Workspaces the caller is not in get defaults.
+  getEnabledForWorkspaces: protectedProcedure
+    .input(z.object({ workspaceIds: z.array(z.string()).max(500) }))
+    .query(async ({ ctx, input }) => {
+      initializePlugins();
+      const statesByWorkspace = await resolvePluginStatesForWorkspaces(
+        ctx.db,
+        ctx.session.user.id,
+        input.workspaceIds,
+      );
+      const result: Record<string, string[]> = {};
+      for (const [workspaceId, enabledById] of statesByWorkspace) {
+        result[workspaceId] = enabledPluginIds(enabledById);
       }
-
-      // Include plugins that are enabled by default and not explicitly disabled
-      const allPlugins = pluginRegistry.getAllPlugins();
-      for (const plugin of allPlugins) {
-        if (plugin.manifest.defaultEnabled && !disabledIds.has(plugin.manifest.id)) {
-          enabledIds.add(plugin.manifest.id);
-        }
-      }
-
-      return Array.from(enabledIds);
+      return result;
     }),
 
   // Toggle plugin enabled state. Only `enabled` is written: the row's
@@ -119,3 +121,20 @@ export const pluginConfigRouter = createTRPCRouter({
       });
     }),
 });
+
+/**
+ * The plugin ids that are on: every explicit `true`, plus each plugin that is
+ * on by default and not explicitly turned off.
+ */
+function enabledPluginIds(enabledById: Map<string, boolean>): string[] {
+  const enabledIds = new Set<string>();
+  for (const [pluginId, enabled] of enabledById) {
+    if (enabled) enabledIds.add(pluginId);
+  }
+  for (const plugin of pluginRegistry.getAllPlugins()) {
+    if (plugin.manifest.defaultEnabled && !enabledById.has(plugin.manifest.id)) {
+      enabledIds.add(plugin.manifest.id);
+    }
+  }
+  return Array.from(enabledIds);
+}
