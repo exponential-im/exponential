@@ -33,7 +33,7 @@ A Project groups the actions that deliver one outcome. It has a status, a priori
 
 Click a project to open it. Its tabs:
 
-- **Overview** — dates, linked goals and the **Status** card: the actions completed today, the open actions in due-date order (overdue first), and the full activity log behind **Show all activity**.
+- **Overview** — dates, linked goals and the **Status** card: the latest posted update on where the project stands (with its author, date and health), the actions completed today, the open actions in due-date order (overdue first), and the full activity log behind **Show all activity**.
 - **Tasks** — the project's kanban board: **Backlog**, **To Do**, **In Progress**, **In Review**, **Done**, **Cancelled**. Drag cards to change status.
 - **Goals** — the goals this project serves.
 - **Timeline** — the project's actions and milestones over time.
@@ -43,6 +43,16 @@ Click a project to open it. Its tabs:
 - **Access** — the project's members and who created it.
 
 Projects owned by a team also get **Weekly Team Review** and **Weekly Commitments** tabs.
+
+## How to post a project update
+
+A project update is one or two sentences on where the project stands and what it waits on.
+
+1. Open the project's **Overview** tab.
+2. In the **Status** card, click **Post an update**.
+3. Pick **On track**, **At risk** or **Off track**, write the update, and click **Post update**.
+
+The card shows the latest update first, with **Earlier updates** behind it. You need edit access to the project to post. An update older than 7 days is marked **May be out of date**.
 
 ## How to file a project under Pillars
 

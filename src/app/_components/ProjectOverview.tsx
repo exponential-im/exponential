@@ -21,6 +21,7 @@ import { format, formatDistanceToNow, isAfter, isBefore, isSameDay, startOfDay }
 import { api, type RouterOutputs } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { ProjectTimeline } from "./ProjectTimeline";
+import { ProjectStatusUpdate } from "./ProjectStatusUpdate";
 import { CreateGoalModal } from "./CreateGoalModal";
 import { CreateActionModal } from "./CreateActionModal";
 import { CeremonyIconTile } from "./ceremonies/CeremonyIcon";
@@ -231,6 +232,7 @@ export function ProjectOverview({ project, goals }: ProjectOverviewProps) {
             </div>
           </div>
           <div className={styles.sectionBodyFlush}>
+            <ProjectStatusUpdate projectId={project.id} />
             <div className={styles.statusSubhead}>
               <IconCircleCheck size={13} className={styles.sectionTitleIcon} />
               {doneGroup && !doneGroup.isToday

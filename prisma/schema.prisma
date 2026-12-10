@@ -221,6 +221,7 @@ model User {
   // OKR Discussion relations
   goalComments                   GoalComment[]                   @relation("GoalCommentAuthor")
   goalUpdates                    GoalUpdate[]                    @relation("GoalUpdateAuthor")
+  projectUpdates                 ProjectUpdate[]                 @relation("ProjectUpdateAuthor")
   keyResultComments              KeyResultComment[]              @relation("KeyResultCommentAuthor")
   // Action Discussion relations
   actionComments                 ActionComment[]                 @relation("ActionCommentAuthor")
@@ -1589,6 +1590,7 @@ model Project {
   knowledgePages        KnowledgePage[]
   recurringTasks        RecurringTask[]
   activities            ProjectActivity[]
+  updates               ProjectUpdate[]
   keyResults            KeyResultProject[] // Key results this project contributes to
   // Deal Pipeline relations (when type = "pipeline")
   pipelineStages        PipelineStage[]
@@ -4708,6 +4710,25 @@ model GoalComment {
   @@index([createdAt])
 }
 
+// Project updates - a short posted status ("where it stands") with a health
+// indicator, written by a person or an agent. Shown at the top of the Status
+// card on the Project Overview. Posted, never generated on page load.
+model ProjectUpdate {
+  id        String   @id @default(cuid())
+  projectId String
+  authorId  String
+  content   String   @db.Text
+  health    String // "on-track" | "at-risk" | "off-track"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author  User    @relation("ProjectUpdateAuthor", fields: [authorId], references: [id])
+
+  @@index([projectId, createdAt])
+  @@index([authorId])
+}
+
 // Goal Updates - structured status updates with health indicator
 model GoalUpdate {
   id        String   @id @default(cuid())
@@ -5394,7 +5415,7 @@ model ActionStatusChange {
   @@index([toStatus])
 }
 
-// Generic per-project audit log: powers "What shifted this week".
+// Generic per-project audit log: powers the Overview Status card's "Show all activity".
 // type values: "STATUS_CHANGED" | "DUE_DATE_CHANGED" | "ASSIGNEE_CHANGED" | "ACTION_CREATED" | "ACTION_DELETED"
 model ProjectActivity {
   id          String   @id @default(cuid())

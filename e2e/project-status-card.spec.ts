@@ -52,3 +52,22 @@ test("header Progress is counted from the Actions, not the stored field", async 
   await expect(page.getByText("2 of 5")).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
   await expect(page.getByText("40%")).toBeVisible();
 });
+
+test("posts a Project update and shows it at the top of the Status card", async ({ page }) => {
+  await page.goto(fixture.statusProjectUrl);
+  const card = page.locator("section", { hasText: "Done today" });
+  await expect(card).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  // The seed clears the project's updates, so the card starts empty.
+  await expect(card.getByText("No update posted yet.", { exact: false })).toBeVisible();
+
+  await card.getByRole("button", { name: "Post an update" }).click();
+  await card.locator("label", { hasText: "At risk" }).click();
+  await card.getByRole("textbox").fill("Waiting on the partner's written yes.");
+  await card.getByRole("button", { name: "Post update" }).click();
+
+  await expect(card.getByText("Waiting on the partner's written yes.")).toBeVisible();
+  await expect(card.getByText("At risk")).toBeVisible();
+  await expect(card.getByText("No update posted yet.", { exact: false })).toHaveCount(0);
+
+  await page.screenshot({ path: "e2e/.results/project-status-update.png", fullPage: true });
+});
