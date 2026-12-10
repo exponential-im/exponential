@@ -355,6 +355,7 @@ model User {
   decisionApprovals           DecisionApprover[]                @relation("DecisionApproverUser")
   decisionApprovalResponses   DecisionApprover[]                @relation("DecisionApproverRespondedBy")
   decisionApproversAdded      DecisionApprover[]                @relation("DecisionApproverAddedBy")
+  decisionComments            DecisionComment[]                 @relation("DecisionCommentAuthor")
 }
 
 model VerificationToken {
@@ -6862,6 +6863,8 @@ model Decision {
   tags                 DecisionTag[]
   /// Who must approve before the decision can be accepted (ADR-0090).
   approvers            DecisionApprover[]
+  /// Discussion under the decision: a flat thread, no anchored comments.
+  comments             DecisionComment[]
 
   @@unique([workspaceId, number])
   @@index([workspaceId, status])
@@ -6950,6 +6953,26 @@ model DecisionApprover {
   @@index([positionId])
   /// The reminder cron's scan: pending, not yet reminded, oldest window first.
   @@index([state, remindedAt, requestedAt])
+}
+
+/// A comment on a Decision: the flat discussion under the record. Decisions
+/// keep their body as Markdown with no stored doc, so there are no anchored
+/// threads (compare KnowledgePageComment). `body` is Markdown (ADR-0017).
+/// Anyone who can view the Decision can comment; edit and delete are
+/// author-only.
+model DecisionComment {
+  id          String   @id @default(cuid())
+  decisionId  String
+  body        String   @db.Text
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  decision  Decision @relation(fields: [decisionId], references: [id], onDelete: Cascade)
+  createdBy User     @relation("DecisionCommentAuthor", fields: [createdById], references: [id])
+
+  @@index([decisionId, createdAt])
+  @@index([createdById])
 }
 
 /// "Implemented by" links to tickets, features, scopes and actions (mirrors

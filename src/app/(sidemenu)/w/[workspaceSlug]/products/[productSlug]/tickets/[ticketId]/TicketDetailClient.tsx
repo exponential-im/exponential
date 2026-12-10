@@ -73,12 +73,8 @@ import { TagBadge } from "~/app/_components/TagBadge";
 import { TicketBodyEditor } from "~/app/_components/product/TicketBodyEditor";
 import { CollapsibleSection } from "~/app/_components/product/CollapsibleSection";
 import { invalidateTicketLists } from "~/app/_components/product/invalidateTicketLists";
-import { ActivityTimeline } from "~/app/_components/shared/ActivityTimeline";
+import { ActivitySection } from "~/app/_components/shared/ActivitySection";
 import { PersonPicker } from "~/app/_components/shared/PersonPicker";
-import {
-  ActivityFilterMenu,
-  useActivityFilter,
-} from "~/app/_components/shared/ActivityFilterMenu";
 import { useTicketActivity } from "~/hooks/useTicketActivity";
 import { useProductDetailTitle } from "../../ProductDetailTitle";
 
@@ -354,7 +350,6 @@ export function TicketDetailClient() {
     initialEvents: seed?.events,
     initialEventsUpdatedAt: seedUpdatedAt,
   });
-  const [activityFilter, setActivityFilter] = useActivityFilter();
 
   useEffect(() => {
     if (ticket) {
@@ -823,16 +818,7 @@ export function TicketDetailClient() {
 
       {/* Activity - the app-wide feed + composer, same block as TicketPeek */}
       <div className="min-w-0 mt-2 lg:mt-9 lg:pr-6">
-        <CollapsibleSection
-          title="Activity"
-          action={<ActivityFilterMenu value={activityFilter} onChange={setActivityFilter} />}
-        >
-          {/* Keyed on the ticket: the nav arrows swap tickets without
-              unmounting this page, and the composer's draft state lives
-              inside ActivityTimeline — without the key a half-typed
-              comment would follow you to the next ticket. */}
-          <ActivityTimeline key={ticketId} activity={activity} filter={activityFilter} />
-        </CollapsibleSection>
+        <ActivitySection activity={activity} resetKey={ticketId} />
       </div>
     </div>
   );

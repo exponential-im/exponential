@@ -36,8 +36,7 @@ import { LabelsCombobox } from "~/app/_components/product/LabelsCombobox";
 import { useTicketPropertyMutations } from "~/app/_components/product/useTicketPropertyMutations";
 import { CollapsibleSection } from "~/app/_components/product/CollapsibleSection";
 import { invalidateTicketLists } from "~/app/_components/product/invalidateTicketLists";
-import { ActivityTimeline } from "~/app/_components/shared/ActivityTimeline";
-import { ActivityFilterMenu, useActivityFilter } from "~/app/_components/shared/ActivityFilterMenu";
+import { ActivitySection } from "~/app/_components/shared/ActivitySection";
 import { useTicketActivity } from "~/hooks/useTicketActivity";
 import { generateLinearId } from "~/lib/fun-ids";
 import {
@@ -126,7 +125,6 @@ export function TicketPeek({ ticketId, basePath }: { ticketId: string; basePath:
     setRevealed((prev) => new Set(prev).add(key));
 
   const activity = useTicketActivity(ticketId);
-  const [activityFilter, setActivityFilter] = useActivityFilter();
 
   if (isLoading || !ticket) {
     return (
@@ -490,12 +488,7 @@ export function TicketPeek({ ticketId, basePath }: { ticketId: string; basePath:
 
       {/* Activity - the app-wide feed + composer */}
       <div className="pt-2">
-        <CollapsibleSection
-          title="Activity"
-          action={<ActivityFilterMenu value={activityFilter} onChange={setActivityFilter} />}
-        >
-          <ActivityTimeline activity={activity} filter={activityFilter} />
-        </CollapsibleSection>
+        <ActivitySection activity={activity} />
       </div>
     </Stack>
   );

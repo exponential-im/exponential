@@ -13,9 +13,7 @@ import {
   buildDecisionAccessWhere,
   canEditDecision,
   canEditTranscription,
-  canViewDecision,
   canViewTranscription,
-  getDecisionAccess,
   getTranscriptionAccess,
   requireWorkspaceMembership,
 } from "~/server/services/access";
@@ -41,7 +39,11 @@ import {
   respondToApproval,
   setApprovers,
 } from "~/server/services/decisions/decisionApprovals";
-import { formatDecisionLabel, parseDecisionLabel } from "~/lib/decision-label";
+import { formatDecisionLabel } from "~/lib/decision-label";
+import {
+  ensureDecisionAccess,
+  loadDecisionSubject,
+} from "~/server/services/decisions/decisionSubject";
 import { resolvePrincipal } from "~/server/services/access/principal";
 import { buildAdrDraft } from "~/server/services/decisions/renderAdrMarkdown";
 import { settleDraftReviewNotification } from "~/server/services/decisions/settleDraftReviewNotification";
@@ -100,45 +102,6 @@ const deciderSchema = z.object({
   email: z.string().email().nullable().optional(),
 });
 
-/** The subject columns the resolver needs, loaded once per row read. */
-const accessSubjectSelect = {
-  id: true,
-  workspaceId: true,
-  projectId: true,
-  reviewState: true,
-  transcriptionSession: {
-    select: { id: true, userId: true, projectId: true, workspaceId: true },
-  },
-} as const;
-
-/**
- * Load the row a procedure acts on, by id or by its `D-0006` label (any
- * case, any zero padding). A label resolves within the workspace and
- * includes drafts — the caller still runs `ensureDecisionAccess`, which is
- * what keeps a draft to the people who may confirm it. Rejected rows are
- * never resolved by label: a label is something people read and pass
- * around, and a rejected draft is a refusal, not a decision. Always hand
- * the service `subject.id`, never the raw reference.
- */
-async function loadDecisionSubject(
-  db: PrismaClient,
-  workspaceId: string,
-  decisionRef: string,
-) {
-  const number = parseDecisionLabel(decisionRef);
-  const decision = await db.decision.findFirst({
-    where:
-      number !== null
-        ? { workspaceId, number, reviewState: { not: "REJECTED" } }
-        : { id: decisionRef, workspaceId },
-    select: accessSubjectSelect,
-  });
-  if (!decision) {
-    throw new TRPCError({ code: "NOT_FOUND", message: "Decision not found" });
-  }
-  return decision;
-}
-
 /**
  * An action is linkable when it sits in the workspace — directly or through
  * its project — AND the caller may read it. The access clause is the load
@@ -178,26 +141,6 @@ async function assertLinkableActions(
     });
   }
   return rows.map((row) => row.id);
-}
-
-/** Throwing wrapper around the decision resolver for one row. */
-async function ensureDecisionAccess(
-  db: PrismaClient,
-  userId: string,
-  decision: Awaited<ReturnType<typeof loadDecisionSubject>>,
-  permission: "view" | "edit",
-) {
-  const access = await getDecisionAccess(db, userId, decision);
-  const allowed =
-    permission === "view" ? canViewDecision(access) : canEditDecision(access);
-  if (allowed) return access;
-  throw new TRPCError({
-    code: permission === "view" ? "NOT_FOUND" : "FORBIDDEN",
-    message:
-      permission === "view"
-        ? "Decision not found"
-        : "You do not have edit access to this decision",
-  });
 }
 
 /**

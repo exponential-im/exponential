@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { ActionIcon } from "@mantine/core";
+import { ActionIcon, Button, Group } from "@mantine/core";
 import { IconSend } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
 import {
@@ -11,7 +11,7 @@ import {
 import { MentionDropdown } from "~/app/_components/MentionDropdown";
 import { useImagePaste } from "~/hooks/useImagePaste";
 import { MarkdownInput } from "~/app/_components/shared/MarkdownInput";
-import { expandMentions } from "~/lib/content/mentionText";
+import { collapseMentions, expandMentions } from "~/lib/content/mentionText";
 
 interface CommentInputProps {
   onSubmit: (content: string) => Promise<void>;
@@ -21,12 +21,21 @@ interface CommentInputProps {
   actionId?: string;
   /** Focus the editor on mount (a composer opened by a click). */
   autoFocus?: boolean;
+  /**
+   * Set to edit an existing comment in place: the editor opens on this stored
+   * body (canonical `@[Name](id)` mentions are shown as `@Name`), the send
+   * icon gives way to Save / Cancel, Escape cancels, and a successful save
+   * leaves the text for the caller to close the editor. Requires `onCancel`.
+   */
+  editing?: { initialContent: string; onCancel: () => void };
 }
 
 /**
- * Input for adding comments - the canonical Markdown input (toolbar +
- * Write/Preview) plus @mention autocomplete and image paste (ADR-0017).
- * Always emits Markdown.
+ * THE comment editor - the canonical Markdown input (toolbar + Write/Preview)
+ * plus @mention autocomplete and image paste (ADR-0017). Always emits
+ * Markdown. Writing a new comment and editing an existing one in place
+ * (`editing`) are this same component, so both get the same toolbar, preview
+ * and mentions on every surface.
  */
 export function CommentInput({
   onSubmit,
@@ -35,14 +44,27 @@ export function CommentInput({
   mentionCandidates,
   actionId,
   autoFocus = false,
+  editing,
 }: CommentInputProps) {
   const hasMentions = mentionCandidates && mentionCandidates.length > 0;
-  const [plainContent, setPlainContent] = useState("");
+  const isEditing = editing !== undefined;
+  // Read once: the body the editor opens on. Later changes to the stored
+  // comment must not overwrite what the person is typing.
+  const [initialContent] = useState(() =>
+    editing
+      ? hasMentions
+        ? collapseMentions(editing.initialContent, mentionCandidates ?? [])
+        : editing.initialContent
+      : "",
+  );
+  const [plainContent, setPlainContent] = useState(initialContent);
+  const [isSaving, setIsSaving] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const mention = useMentionAutocomplete({
     candidates: mentionCandidates ?? [],
+    initialText: initialContent,
   });
 
   // The active content: use mention-managed text when mentions are enabled
@@ -50,6 +72,7 @@ export function CommentInput({
   const setContent = hasMentions ? mention.setText : setPlainContent;
 
   const mentionNames = mentionCandidates?.map((c) => c.name);
+  const busy = isSubmitting || isSaving;
 
   // Image paste handling
   const { handlePaste: handleImagePaste, isUploading } = useImagePaste({
@@ -69,17 +92,23 @@ export function CommentInput({
       ? expandMentions(trimmedContent, mentionCandidates ?? [])
       : trimmedContent;
 
+    setIsSaving(true);
     try {
       await onSubmit(outgoing);
-      setContent("");
+      // An edit keeps its text: the caller closes the editor on success.
+      if (!isEditing) setContent("");
     } catch {
       notifications.show({
         title: "Error",
-        message: "Failed to add comment. Please try again.",
+        message: isEditing
+          ? "Failed to save the comment. Please try again."
+          : "Failed to add comment. Please try again.",
         color: "red",
       });
+    } finally {
+      setIsSaving(false);
     }
-  }, [content, hasMentions, mentionCandidates, onSubmit, setContent]);
+  }, [content, hasMentions, isEditing, mentionCandidates, onSubmit, setContent]);
 
   const handleChange = useCallback(
     (value: string, cursorPos: number) => {
@@ -104,8 +133,12 @@ export function CommentInput({
         e.preventDefault();
         void handleSubmit();
       }
+      if (e.key === "Escape" && editing) {
+        e.preventDefault();
+        editing.onCancel();
+      }
     },
-    [hasMentions, mention, handleSubmit],
+    [hasMentions, mention, handleSubmit, editing],
   );
 
   // After mention selection, restore cursor position in textarea. Skipped on
@@ -157,24 +190,26 @@ export function CommentInput({
         autoFocus={autoFocus}
         minRows={2}
         maxRows={6}
-        disabled={isSubmitting || isUploading}
+        disabled={busy || isUploading}
         mentionNames={mentionNames}
         previewContent={
           hasMentions ? expandMentions(content, mentionCandidates ?? []) : undefined
         }
         textareaRef={(el) => (textareaRef.current = el)}
         rightSection={
-          <ActionIcon
-            variant="filled"
-            color="brand"
-            size="lg"
-            onClick={() => void handleSubmit()}
-            loading={isSubmitting}
-            disabled={!content.trim() || isSubmitting}
-            aria-label="Send comment"
-          >
-            <IconSend size={18} />
-          </ActionIcon>
+          isEditing ? undefined : (
+            <ActionIcon
+              variant="filled"
+              color="brand"
+              size="lg"
+              onClick={() => void handleSubmit()}
+              loading={busy}
+              disabled={!content.trim() || busy}
+              aria-label="Send comment"
+            >
+              <IconSend size={18} />
+            </ActionIcon>
+          )
         }
         overlay={
           hasMentions && mention.showDropdown ? (
@@ -191,12 +226,30 @@ export function CommentInput({
         }
         hint={
           <>
-            Press Cmd+Enter to send{hasMentions ? " | @ to mention" : ""}
+            Press Cmd+Enter to {isEditing ? "save | Esc to cancel" : "send"}
+            {hasMentions ? " | @ to mention" : ""}
             {actionId ? " | Paste images" : ""}
             {isUploading ? " | Uploading image..." : ""}
           </>
         }
       />
+      {editing ? (
+        <Group gap="xs" mt="xs">
+          <Button
+            size="xs"
+            variant="filled"
+            color="brand"
+            onClick={() => void handleSubmit()}
+            loading={busy}
+            disabled={!content.trim()}
+          >
+            Save
+          </Button>
+          <Button size="xs" variant="subtle" onClick={editing.onCancel} disabled={busy}>
+            Cancel
+          </Button>
+        </Group>
+      ) : null}
     </div>
   );
 }
