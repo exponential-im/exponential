@@ -161,6 +161,8 @@ const ceremonyFieldsSchema = z.object({
   agendaTemplate: z.array(agendaSectionSchema).default([]),
   /** Append the linked-projects section to every generated agenda (see `autoSections`). */
   includeProjects: z.boolean().default(true),
+  /** Also scope the agenda by rule: busy, high-priority or ending projects (see `agenda/scope`). Workspace-level ceremonies only. */
+  includeActiveProjects: z.boolean().default(false),
   /** Run "Extract outputs" on every recording that attaches to an occurrence (see `meetings/autoExtractOutputs`). */
   autoExtractOutputs: z.boolean().default(false),
   matrixRoomId: z.string().nullish(),
@@ -209,6 +211,7 @@ const ceremonySummarySelect = {
   productId: true,
   teamId: true,
   includeProjects: true,
+  includeActiveProjects: true,
   autoExtractOutputs: true,
   projects: { select: { projectId: true } },
   owner: { select: { id: true, name: true, email: true, image: true } },

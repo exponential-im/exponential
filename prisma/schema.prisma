@@ -2870,6 +2870,13 @@ model Ceremony {
   /// ACTIVE projects in this ceremony's scope (its project, product or team)
   /// with DRI and next action — unless the template already places one.
   includeProjects Boolean      @default(true)
+  /// Scope the agenda by rule as well as by link (ADR-0059 amendment,
+  /// 2026-12-10): add the workspace's ACTIVE, unrestricted projects that are
+  /// HIGH priority, end within 30 days (or already ended), or moved in the
+  /// last 14 days. Feeds the Projects section and Decisions pending. Only on
+  /// a ceremony with no product and no team; those stay scoped to their own
+  /// projects (see `agenda/scope.ts`).
+  includeActiveProjects Boolean @default(false)
   /// Matrix room the agenda is posted to (V2); resolved through the workspace's server.
   matrixRoomId    String?
   /// The video room this ceremony meets in (Syntrofi Talk, Zoom, Google Meet).

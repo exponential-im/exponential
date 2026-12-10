@@ -12,6 +12,7 @@ import { readAgendaSnapshot, readAgendaTemplate, type AgendaSnapshot, type Secti
 import { narrateAgenda, type NarrateOptions } from "./narrateAgenda";
 import { withAgendaTransaction } from "./items";
 import { dropEmptyAutoSections, withAutoProjectsSection } from "./autoSections";
+import { loadRuleScopedProjectIds } from "./scope";
 import { formatOccurrenceLabel } from "../activity";
 import { resolveParticipantUserIds } from "../participants";
 import { ensureEmptyOccurrenceNotesPage } from "../notesSeed";
@@ -55,6 +56,7 @@ export async function generateAgenda(
   });
 
   const participantUserIds = await resolveParticipantUserIds(db, ceremony);
+  const ruleProjectIds = await loadRuleScopedProjectIds(db, ceremony, occurrence.scheduledStart);
 
   const ctx: SectionContext = {
     db,
@@ -64,6 +66,7 @@ export async function generateAgenda(
     previousOccurrence,
     participantUserIds,
     projectIds: ceremony.projects.map((p) => p.projectId),
+    ruleProjectIds,
     now,
     workspacePath: `/w/${ceremony.workspace.slug}`,
   };

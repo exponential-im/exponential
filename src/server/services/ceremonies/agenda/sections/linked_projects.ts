@@ -5,8 +5,9 @@
  * opens with the projects and not with a search for them.
  *
  * Scope is the union of what the ceremony is linked to: its projects
- * (`CeremonyProject`), every project in its product, every project of its
- * team. Fails closed like `project_state`: a ceremony linked to nothing lists
+ * (`CeremonyProject`) and the ones its scope rule added (`../scope.ts`),
+ * every project in its product, every project of its team. Fails closed like
+ * `project_state`: a ceremony linked to nothing (and without the rule) lists
  * nothing, because "the whole workspace" would present other rooms' projects
  * as this one's.
  *
@@ -17,6 +18,7 @@ import type { Ceremony, Prisma } from "@prisma/client";
 import { describeDriProject, describeNextAction, driProjectPath, loadProjectStates } from "~/server/services/projects/driProjects";
 import type { AgendaItem, SectionModule } from "../types";
 import { projectCardLines } from "./projectCard";
+import { scopeProjectIds } from "../scope";
 
 const MAX_PROJECTS = 25;
 
@@ -36,7 +38,7 @@ export function linkedProjectsWhere(
 export const linkedProjectsSection: SectionModule = {
   type: "linked_projects",
   async run(ctx, section) {
-    const where = linkedProjectsWhere(ctx.ceremony, ctx.projectIds);
+    const where = linkedProjectsWhere(ctx.ceremony, scopeProjectIds(ctx));
     if (!where) return [];
     const now = ctx.occurrence.scheduledStart;
     const states = await loadProjectStates(ctx.db, where, { now, take: MAX_PROJECTS });

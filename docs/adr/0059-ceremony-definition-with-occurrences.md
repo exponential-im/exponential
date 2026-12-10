@@ -166,3 +166,24 @@ second copy of the ceremony↔project mapping that drifts from Exponential's); m
 name as a title alias (rejected: aliases are title tokens, and borrowing them would hide a room
 link inside a title rule); a unique link per ceremony (rejected: one standing room often hosts
 several rhythms).
+
+## Amendment: an agenda's projects may be in scope by rule (2026-12-10)
+
+An agenda covered only the projects someone had linked to the ceremony (or its product's or
+team's). On 2026-12-10 Syntrofi's Leadership Weekly left out its most urgent project, a new bid,
+and that project's open Decision, because nobody had linked the project yet.
+
+A Ceremony with no product and no team may now also be scoped **by rule**
+(`includeActiveProjects`, off by default): the workspace's ACTIVE, unrestricted projects that are
+HIGH priority, end within 30 days of the meeting (or have already ended), or had activity or a
+project update in the 14 days before it. The rule's projects join the linked ones in the Projects
+section and in Decisions pending (`agenda/scope.ts`). The rule is deterministic, so sections stay
+queries (ADR-0059 V2); it only adds projects and never replaces the links. A ceremony with a
+product or team ignores it and keeps failing closed: a whole-workspace rule would present other
+rooms' projects as its own. Restricted projects stay out of the rule, since every workspace
+member reads the agenda.
+
+**Considered alternatives:** always on for every workspace-level ceremony (rejected: it changes
+every existing agenda at once, and a ceremony about one topic would fill with unrelated projects);
+a per-section config in the agenda template (rejected: Decisions pending and the Projects section
+must agree on scope, and the appended Projects section has no template entry to configure).
