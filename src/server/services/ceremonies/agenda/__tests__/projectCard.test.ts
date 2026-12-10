@@ -13,18 +13,29 @@ const state = (over: Partial<DriProjectState>): DriProjectState => ({
 describe("projectCardLines", () => {
   it("links the next action and flags dates that have passed, with no progress percentage", () => {
     const [next, facts] = projectCardLines(
-      state({ endDate: new Date("2026-09-29T00:00:00.000Z"), reviewDate: new Date("2026-10-10T00:00:00.000Z") }),
+      state({ endDate: new Date("2026-10-29T00:00:00.000Z"), reviewDate: new Date("2026-09-30T00:00:00.000Z") }),
       now,
     );
     expect(next).toEqual([{ text: "Next: " }, { text: "Write the post", href: "/w/acme/actions/a1" }, { text: " (overdue, 26 Sept)" }]);
     expect(facts).toEqual([
       { text: "3 open, 2 overdue" },
       { text: " · " },
-      { text: "review 10 Oct", warn: false },
+      { text: "review overdue (30 Sept)", warn: true },
       { text: " · " },
-      { text: "ended 29 Sept", warn: true },
+      { text: "ends 29 Oct", warn: false },
     ]);
     expect(JSON.stringify(facts)).not.toContain("%");
+  });
+
+  it("asks close, extend or rewrite instead of the next action once the project has ended", () => {
+    const [next, facts] = projectCardLines(state({ endDate: new Date("2026-09-29T00:00:00.000Z") }), now);
+    expect(next).toEqual([{ text: "Close, extend or rewrite? " }, { text: "(ended 29 Sept)", warn: true }]);
+    expect(facts).toEqual([{ text: "3 open, 2 overdue" }, { text: " · " }, { text: "ended 29 Sept", warn: true }]);
+  });
+
+  it("asks the same when most of its actions are overdue", () => {
+    const [next] = projectCardLines(state({ openActions: 24, overdueActions: 20 }), now);
+    expect(next).toEqual([{ text: "Close, extend or rewrite? " }, { text: "(20 of 24 actions overdue)", warn: true }]);
   });
 
   it("says so when there is no next action, and leaves a future end date unflagged", () => {
