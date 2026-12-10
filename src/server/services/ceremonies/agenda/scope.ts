@@ -29,7 +29,12 @@ export const RULE_END_WITHIN_DAYS = 30;
 export const RULE_ACTIVE_WITHIN_DAYS = 14;
 /** Project priorities that put a project in scope on their own. */
 export const RULE_PRIORITIES = ["HIGH"] as const;
-const MAX_RULE_PROJECTS = 50;
+/**
+ * A bound on the rule's query, far above what an agenda shows (the Projects
+ * section lists 25, most urgent first). Newest first, so if it is ever hit
+ * the project nobody has linked yet is the one kept.
+ */
+const MAX_RULE_PROJECTS = 200;
 
 type RuleCeremony = Pick<Ceremony, "workspaceId" | "productId" | "teamId" | "includeActiveProjects">;
 
@@ -60,7 +65,7 @@ export function ruleScopedProjectsWhere(ceremony: RuleCeremony, at: Date): Prism
 export async function loadRuleScopedProjectIds(db: PrismaClient, ceremony: RuleCeremony, at: Date): Promise<string[]> {
   const where = ruleScopedProjectsWhere(ceremony, at);
   if (!where) return [];
-  const rows = await db.project.findMany({ where, select: { id: true }, orderBy: { createdAt: "asc" }, take: MAX_RULE_PROJECTS });
+  const rows = await db.project.findMany({ where, select: { id: true }, orderBy: { createdAt: "desc" }, take: MAX_RULE_PROJECTS });
   return (rows ?? []).map((r) => r.id);
 }
 

@@ -181,7 +181,8 @@ section and in Decisions pending (`agenda/scope.ts`). The rule is deterministic,
 queries (ADR-0059 V2); it only adds projects and never replaces the links. A ceremony with a
 product or team ignores it and keeps failing closed: a whole-workspace rule would present other
 rooms' projects as its own. Restricted projects stay out of the rule, since every workspace
-member reads the agenda.
+member reads the agenda. The rule's query is capped at 200 projects, newest first, well above the
+25 the Projects section shows.
 
 **Considered alternatives:** always on for every workspace-level ceremony (rejected: it changes
 every existing agenda at once, and a ceremony about one topic would fill with unrelated projects);
