@@ -14,3 +14,27 @@ export function formatMinutes(totalMins: number): string {
   if (m === 0) return `${h}h`;
   return `${h}h ${m}m`;
 }
+
+interface CycleRowTiming {
+  status: string;
+  endDate: Date | string | null;
+}
+
+/**
+ * The trend rows up to the last finished cycle. The series stops at the
+ * first cycle still running — ACTIVE, or ending after `now` — because its
+ * numbers are partial and every line drops toward zero there; the cycles
+ * after it (planned ones) go too. Undated, non-active cycles (imported
+ * history) count as finished.
+ */
+export function finishedCycles<T extends CycleRowTiming>(
+  rows: T[],
+  now: Date = new Date(),
+): T[] {
+  const firstOpen = rows.findIndex(
+    (c) =>
+      c.status === 'ACTIVE' ||
+      (c.endDate != null && new Date(c.endDate).getTime() >= now.getTime()),
+  );
+  return firstOpen === -1 ? rows : rows.slice(0, firstOpen);
+}
