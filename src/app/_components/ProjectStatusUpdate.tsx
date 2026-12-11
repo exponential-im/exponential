@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Button, SegmentedControl } from "@mantine/core";
+import { Button } from "@mantine/core";
 import { format, formatDistanceToNow } from "date-fns";
 import { api } from "~/trpc/react";
 import { MarkdownInput } from "./shared/MarkdownInput";
@@ -62,6 +62,18 @@ export function ProjectStatusUpdate({ projectId }: { projectId: string }) {
   const latest = updates[0];
   const earlier = updates.slice(1);
   const canPost = access?.canEdit ?? false;
+  const canSubmit = content.trim().length > 0 && !addUpdate.isPending;
+  // Start from the health the last update gave: most updates keep it.
+  const openComposer = () => {
+    const last = latest?.health;
+    if (last && (PROJECT_UPDATE_HEALTH_VALUES as readonly string[]).includes(last)) {
+      setHealth(last as ProjectUpdateHealth);
+    }
+    setIsComposing(true);
+  };
+  const submit = () => {
+    if (canSubmit) addUpdate.mutate({ projectId, content, health });
+  };
 
   return (
     <div className={styles.statusUpdate}>
@@ -82,62 +94,79 @@ export function ProjectStatusUpdate({ projectId }: { projectId: string }) {
           <MarkdownRenderer content={latest.content} variant="compact" />
         </>
       ) : (
-        <div className={styles.statusUpdateEmpty}>
-          No update posted yet. Say in a sentence or two where this project stands.
-        </div>
+        !canPost && <div className={styles.statusUpdateEmpty}>No update posted yet.</div>
       )}
 
       {isComposing ? (
-        <div className={styles.statusUpdateComposer}>
-          <SegmentedControl
-            size="xs"
-            data={HEALTH_OPTIONS}
-            value={health}
-            onChange={(value) => setHealth(value as ProjectUpdateHealth)}
-            aria-label="Health"
-          />
+        <div className={styles.statusComposer}>
+          <div className={styles.healthPicker} role="radiogroup" aria-label="Health">
+            {HEALTH_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={health === option.value}
+                data-health={option.value}
+                className={styles.healthOption}
+                onClick={() => setHealth(option.value)}
+              >
+                <span className={styles.healthDot} aria-hidden />
+                {option.label}
+              </button>
+            ))}
+          </div>
           <MarkdownInput
             value={content}
             onChange={(value) => setContent(value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                submit();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setIsComposing(false);
+              }
+            }}
             placeholder="Where does this project stand, and what is it waiting on?"
-            minRows={2}
+            minRows={3}
             autoFocus
           />
-          <div className={styles.statusUpdateActions}>
-            <Button
-              size="xs"
-              loading={addUpdate.isPending}
-              disabled={content.trim().length === 0}
-              onClick={() => addUpdate.mutate({ projectId, content, health })}
-            >
-              Post update
-            </Button>
-            <Button size="xs" variant="subtle" onClick={() => setIsComposing(false)}>
-              Cancel
-            </Button>
-          </div>
           {addUpdate.error && (
             <div className={styles.statusUpdateStale}>{addUpdate.error.message}</div>
           )}
+          <div className={styles.composerFooter}>
+            <span className={styles.composerHint}>
+              <kbd className={styles.kbd}>⌘</kbd> <kbd className={styles.kbd}>↵</kbd> to post ·{" "}
+              <kbd className={styles.kbd}>Esc</kbd> to cancel
+            </span>
+            <Button size="xs" variant="subtle" color="gray" onClick={() => setIsComposing(false)}>
+              Cancel
+            </Button>
+            <Button size="xs" loading={addUpdate.isPending} disabled={!canSubmit} onClick={submit}>
+              Post update
+            </Button>
+          </div>
         </div>
       ) : (
-        <div className={styles.statusUpdateActions}>
+        <>
           {canPost && (
-            <button type="button" className={styles.statusToggle} onClick={() => setIsComposing(true)}>
-              Post an update
+            <button type="button" className={styles.statusPrompt} onClick={openComposer}>
+              {latest ? "Post a new update…" : "Where does this project stand? Post an update…"}
             </button>
           )}
           {earlier.length > 0 && (
-            <button
-              type="button"
-              className={styles.statusToggle}
-              aria-expanded={showEarlier}
-              onClick={() => setShowEarlier((v) => !v)}
-            >
-              {showEarlier ? "Hide earlier updates" : `Earlier updates (${earlier.length})`}
-            </button>
+            <div className={styles.statusUpdateActions}>
+              <button
+                type="button"
+                className={styles.statusToggle}
+                aria-expanded={showEarlier}
+                onClick={() => setShowEarlier((v) => !v)}
+              >
+                {showEarlier ? "Hide earlier updates" : `Earlier updates (${earlier.length})`}
+              </button>
+            </div>
           )}
-        </div>
+        </>
       )}
 
       {showEarlier &&

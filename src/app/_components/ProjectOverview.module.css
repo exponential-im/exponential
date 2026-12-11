@@ -521,8 +521,130 @@
 }
 .statusUpdateStale { color: var(--accent-due); font-size: 11.5px; }
 .statusUpdateEmpty { color: var(--color-text-muted); font-size: 12.5px; }
-.statusUpdateComposer { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-.statusUpdateComposer > * { max-width: 100%; }
+
+/* The collapsed composer: reads as a text field, opens the composer. */
+.statusPrompt {
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-primary);
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: text;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+.statusPrompt:hover { border-color: var(--color-border-primary); color: var(--color-text-secondary); }
+
+.statusComposer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-primary);
+}
+.healthPicker { display: flex; flex-wrap: wrap; gap: 6px; }
+.healthOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.healthOption:hover { border-color: var(--color-border-primary); color: var(--color-text-primary); }
+.healthOption[aria-checked="true"] {
+  border-color: var(--color-border-primary);
+  background: var(--color-surface-muted);
+  color: var(--color-text-primary);
+}
+.healthDot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-text-muted);
+  opacity: 0.45;
+}
+.healthOption[aria-checked="true"] .healthDot { opacity: 1; }
+.healthOption[data-health="on-track"] .healthDot { background: var(--accent-crm); }
+.healthOption[data-health="at-risk"] .healthDot { background: var(--accent-okr); }
+.healthOption[data-health="off-track"] .healthDot { background: var(--accent-due); }
+.composerFooter { display: flex; align-items: center; gap: 6px; }
+.composerHint { margin-right: auto; font-size: 11.5px; color: var(--color-text-muted); }
+.kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-muted);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* Milestones: the Project's dated goals and due date on one track. */
+.milestones { padding: 2px 16px 12px; }
+.milestoneTrack {
+  position: relative;
+  height: 6px;
+  margin: 12px 6px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-border-subtle);
+}
+.milestoneTrackFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: var(--radius-full);
+  background: var(--brand-400);
+  opacity: 0.45;
+}
+.milestoneTick {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border: 2px solid var(--color-bg-secondary);
+  border-radius: var(--radius-xs);
+  background: var(--accent-okr);
+  cursor: default;
+}
+.milestoneTickDue { z-index: 1; background: var(--color-text-primary); }
+.milestoneTickPast { opacity: 0.45; }
+.milestoneToday {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: var(--radius-full);
+  background: var(--brand-400);
+}
+.milestoneScale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.milestoneIconGoal { color: var(--accent-okr); flex-shrink: 0; }
+.milestoneIconDue { color: var(--color-text-secondary); flex-shrink: 0; }
+.rowPast { opacity: 0.6; }
 .statusUpdateActions { display: flex; align-items: center; gap: 14px; font-size: 12px; }
 .statusUpdateEarlier {
   display: flex;
