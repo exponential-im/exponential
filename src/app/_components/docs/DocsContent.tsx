@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import { Title, Text } from "@mantine/core";
-import { useSession } from "next-auth/react";
+import { useDocsNav } from "./DocsNavProvider";
 import { usePathname } from "next/navigation";
 import type { DocContent } from "~/lib/docs/types";
 import { DocsBreadcrumb } from "./DocsBreadcrumb";
@@ -19,12 +19,11 @@ interface DocsContentProps {
 }
 
 export function DocsContent({ doc, lastUpdated, editUrl, children }: DocsContentProps) {
-  const { status } = useSession();
-  const isLoggedIn = status === "authenticated";
+  const { inApp } = useDocsNav();
   const pathname = usePathname();
 
   return (
-    <article className={`min-w-0 flex-1 px-4 pb-6 sm:px-8 ${isLoggedIn ? "py-6" : "pt-6 lg:pt-10"}`}>
+    <article className={`min-w-0 flex-1 px-4 pb-6 sm:px-8 ${inApp ? "py-6" : "pt-6 lg:pt-10"}`}>
       <div className="mx-auto max-w-3xl">
         <DocsBreadcrumb />
 

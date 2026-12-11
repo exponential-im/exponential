@@ -5,6 +5,12 @@ import type { DocNavSection, DocSearchEntry } from "~/lib/docs/types";
 
 interface DocsNavContextValue {
   nav: DocNavSection[];
+  /**
+   * True when the docs render inside the signed-in app shell, false for the
+   * public, static docs. Decided on the server by the route, not by asking
+   * for the session, so the public HTML stays the same for every visitor.
+   */
+  inApp: boolean;
   searchIndex: DocSearchEntry[];
   isSearchOpen: boolean;
   openSearch: () => void;
@@ -21,18 +27,20 @@ const DocsNavContext = createContext<DocsNavContextValue | null>(null);
 export function DocsNavProvider({
   nav,
   searchIndex,
+  inApp,
   children,
 }: {
   nav: DocNavSection[];
   searchIndex: DocSearchEntry[];
+  inApp: boolean;
   children: ReactNode;
 }) {
   const [isSearchOpen, setSearchOpen] = useState(false);
   const openSearch = useCallback(() => setSearchOpen(true), []);
   const closeSearch = useCallback(() => setSearchOpen(false), []);
   const value = useMemo(
-    () => ({ nav, searchIndex, isSearchOpen, openSearch, closeSearch }),
-    [nav, searchIndex, isSearchOpen, openSearch, closeSearch],
+    () => ({ nav, searchIndex, inApp, isSearchOpen, openSearch, closeSearch }),
+    [nav, searchIndex, inApp, isSearchOpen, openSearch, closeSearch],
   );
   return <DocsNavContext.Provider value={value}>{children}</DocsNavContext.Provider>;
 }
