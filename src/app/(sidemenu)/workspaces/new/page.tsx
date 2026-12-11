@@ -11,6 +11,8 @@ import {
   Group,
   Text,
   SegmentedControl,
+  Checkbox,
+  Anchor,
 } from '@mantine/core';
 import { IconArrowLeft } from '@tabler/icons-react';
 import { useState } from 'react';
@@ -31,12 +33,24 @@ export default function NewWorkspacePage() {
   const [type, setType] = useState<'team' | 'organization'>('team');
   const [homeLayout, setHomeLayout] = useState<HomeLayout>(DEFAULT_HOME_LAYOUT);
   const [slugTouched, setSlugTouched] = useState(false);
+  // null until the person changes the list: until then the default is the
+  // agents already in most of their workspaces.
+  const [pickedAgentIds, setPickedAgentIds] = useState<string[] | null>(null);
 
   const utils = api.useUtils();
+
+  // Their own External agents (ADR-0049), offered so the new workspace has
+  // them without a trip to Settings → Agents.
+  const { data: agentOptions } = api.externalAgent.workspaceGrantOptions.useQuery();
+  const agents = agentOptions?.agents ?? [];
+  const agentIds =
+    pickedAgentIds ?? agents.filter((a) => a.inMostWorkspaces).map((a) => a.id);
 
   const createMutation = api.workspace.create.useMutation({
     onSuccess: (workspace) => {
       void utils.workspace.list.invalidate();
+      void utils.externalAgent.list.invalidate();
+      void utils.externalAgent.workspaceGrantOptions.invalidate();
       router.push(`/w/${workspace.slug}/projects`);
     },
   });
@@ -74,6 +88,7 @@ export default function NewWorkspacePage() {
       description: description.trim() || undefined,
       type,
       homeLayout,
+      agentIds: agentIds.length > 0 ? agentIds : undefined,
     });
   };
 
@@ -163,6 +178,38 @@ export default function NewWorkspacePage() {
               You can change this any time from workspace settings.
             </Text>
           </div>
+
+          {agents.length > 0 && (
+            <div>
+              <Checkbox.Group
+                label="Give these agents access"
+                description="Your agents join as members. The ones already in most of your workspaces are ticked."
+                value={agentIds}
+                onChange={setPickedAgentIds}
+                classNames={{
+                  label: 'text-text-secondary mb-1',
+                  description: 'text-text-muted mb-2',
+                }}
+              >
+                <Stack gap="xs" mt="xs">
+                  {agents.map((agent) => (
+                    <Checkbox
+                      key={agent.id}
+                      value={agent.id}
+                      label={agent.isAssistant ? `${agent.name} (Assistant)` : agent.name}
+                    />
+                  ))}
+                </Stack>
+              </Checkbox.Group>
+              <Text size="xs" className="text-text-muted mt-2">
+                You can change this later from the{' '}
+                <Anchor component={Link} href="/settings/agents" size="xs">
+                  Agents page
+                </Anchor>
+                .
+              </Text>
+            </div>
+          )}
 
           <Group justify="flex-end" mt="md">
             <Button

@@ -172,6 +172,11 @@ person's agents (`cascadeOwnerRemovedFromProject`), demoting a person to viewer
 clamps their agents to viewer (`cascadeOwnerProjectRoleChanged`), and losing the workspace
 (`externalAgent.revokeWorkspace`, `cascadeOwnerRemovedFromWorkspace`) drops the
 agent's project memberships there (`revokeAgentProjectMembershipsInWorkspace`).
+An agent joins a **workspace** only when its owner grants it, at role `member`, and the owner
+must hold at least `member` there (`requireDelegableWorkspaces`). The owner can do this from
+Settings → Agents (`externalAgent.grantWorkspaces`), from Invite Member
+(`externalAgent.grantToWorkspace`) or while creating the workspace (`workspace.create`'s
+`agentIds`); the last two share `grantAgentsWorkspace`.
 **Guests** (project-only access): someone with a `ProjectMember` row in a
 project but no workspace or team membership gets the synthesized `guest`
 workspace role (`loadWorkspaceForUser`, `workspace.list`). A guest sees only

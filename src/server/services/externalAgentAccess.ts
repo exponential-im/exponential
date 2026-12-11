@@ -20,10 +20,11 @@ type Db = PrismaClient | Prisma.TransactionClient;
  * Shared by `externalAgent.create` / `grantWorkspaces` and
  * `assistant.addToWorkspace`, so an Assistant joins a workspace through the
  * same check as any other External agent (Agent PRD D6). Only reads: callers
- * run it before writing anything, so a refusal writes nothing.
+ * run it before writing anything, or inside the transaction that writes, so a
+ * refusal writes nothing.
  */
 export async function requireDelegableWorkspaces(
-  db: PrismaClient,
+  db: Db,
   ownerId: string,
   requestedIds: string[],
 ): Promise<string[]> {
@@ -67,6 +68,115 @@ export function memberGrant(db: Db, shadowUserId: string, workspaceId: string) {
     where: { userId_workspaceId: { userId: shadowUserId, workspaceId } },
     create: { userId: shadowUserId, workspaceId, role: "member" },
     update: { role: "member" },
+  });
+}
+
+/**
+ * The caller's own agents among `agentIds`, deduplicated. Throws NOT_FOUND
+ * when any id is not an agent the caller owns: you only ever delegate to your
+ * own agents (ADR-0049), and an agent principal owns none. Only reads.
+ */
+export async function requireOwnedAgents(
+  db: PrismaClient,
+  ownerId: string,
+  agentIds: string[],
+): Promise<Array<{ id: string; name: string; shadowUserId: string }>> {
+  const ids = [...new Set(agentIds)];
+  if (ids.length === 0) return [];
+  const agents = await db.externalAgent.findMany({
+    where: { id: { in: ids }, ownerId },
+    select: { id: true, name: true, shadowUserId: true },
+  });
+  if (agents.length !== ids.length) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "Agent not found" });
+  }
+  return agents;
+}
+
+/**
+ * The owner gives one workspace to several of their agents at once: Invite
+ * Member's agent result and the "Give these agents access" list on workspace
+ * creation. The same grant as Settings → Agents (`externalAgent.grantWorkspaces`):
+ * {@link requireDelegableWorkspaces} first, then {@link memberGrant} for each
+ * agent in one transaction, so a refusal writes nothing. Returns the agents
+ * granted.
+ */
+export async function grantAgentsWorkspace(
+  db: PrismaClient,
+  ownerId: string,
+  agentIds: string[],
+  workspaceId: string,
+): Promise<Array<{ id: string; name: string }>> {
+  const agents = await requireOwnedAgents(db, ownerId, agentIds);
+  if (agents.length === 0) return [];
+  await requireDelegableWorkspaces(db, ownerId, [workspaceId]);
+  await db.$transaction(
+    agents.map((agent) => memberGrant(db, agent.shadowUserId, workspaceId)),
+  );
+  return agents.map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * {@link grantAgentsWorkspace} for agents already checked with
+ * {@link requireOwnedAgents}, run inside the caller's transaction:
+ * `workspace.create` makes the workspace and grants it in one write, so a
+ * failed grant leaves no workspace behind. Same check, same grant.
+ */
+export async function grantVerifiedAgentsWorkspace(
+  tx: Db,
+  ownerId: string,
+  agents: Array<{ shadowUserId: string }>,
+  workspaceId: string,
+): Promise<void> {
+  if (agents.length === 0) return;
+  await requireDelegableWorkspaces(tx, ownerId, [workspaceId]);
+  for (const agent of agents) {
+    await memberGrant(tx, agent.shadowUserId, workspaceId);
+  }
+}
+
+export interface AgentWorkspaceOption {
+  id: string;
+  name: string;
+  image: string | null;
+  isAssistant: boolean;
+  /** Already a member of the workspace asked about. */
+  inWorkspace: boolean;
+  /** In more than half of the workspaces the owner can delegate. */
+  inMostWorkspaces: boolean;
+}
+
+/**
+ * Pure: the owner's agents as options for granting a workspace. An agent is
+ * "in most workspaces" when it holds more than half of the workspaces its
+ * owner can delegate, so the agents a person runs everywhere are ticked by
+ * default when they create a new workspace, and an agent kept to one corner
+ * is not.
+ */
+export function toAgentWorkspaceOptions(
+  agents: Array<{
+    id: string;
+    name: string;
+    image: string | null;
+    isAssistant: boolean;
+    workspaceIds: string[];
+  }>,
+  ownerMemberships: Array<{ workspaceId: string; role: string }>,
+  workspaceId?: string,
+): AgentWorkspaceOption[] {
+  const delegable = new Set(
+    ownerMemberships.filter((m) => canDelegateFromRole(m.role)).map((m) => m.workspaceId),
+  );
+  return agents.map((agent) => {
+    const held = agent.workspaceIds.filter((id) => delegable.has(id)).length;
+    return {
+      id: agent.id,
+      name: agent.name,
+      image: agent.image,
+      isAssistant: agent.isAssistant,
+      inWorkspace: workspaceId ? agent.workspaceIds.includes(workspaceId) : false,
+      inMostWorkspaces: delegable.size > 0 && held * 2 > delegable.size,
+    };
   });
 }
 

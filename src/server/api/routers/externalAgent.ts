@@ -8,10 +8,13 @@ import { deleteFromBlob, uploadToBlob } from "~/lib/blob";
 import { deleteExternalAgentPrincipal } from "~/server/services/assistant/principal";
 import { createExternalAgent } from "~/server/services/externalAgentCreate";
 import {
+  grantAgentsWorkspace,
   memberGrant,
   requireDelegableWorkspaces,
   revokeAgentWorkspace,
+  toAgentWorkspaceOptions,
 } from "~/server/services/externalAgentAccess";
+import { canDelegateFromRole } from "~/lib/agentDelegation";
 
 /**
  * External-agent management (ADR-0049).
@@ -337,6 +340,72 @@ export const externalAgentRouter = createTRPCRouter({
       );
 
       return { granted: workspaceIds.length };
+    }),
+
+  /**
+   * The caller's agents as options for giving one workspace to them, outside
+   * Settings → Agents: Invite Member lists the ones not in `workspaceId` yet,
+   * and workspace creation (no `workspaceId`) ticks the ones already in most
+   * of the caller's workspaces. `canDelegate` says whether the caller may
+   * grant `workspaceId` at all, so the UI never offers a grant the server
+   * refuses.
+   */
+  workspaceGrantOptions: humanOnlyProcedure
+    .input(z.object({ workspaceId: z.string().optional() }).optional())
+    .query(async ({ ctx, input }) => {
+      const ownerId = ctx.session.user.id;
+      const [agents, ownerMemberships] = await Promise.all([
+        ctx.db.externalAgent.findMany({
+          where: { ownerId },
+          orderBy: { createdAt: "asc" },
+          select: {
+            id: true,
+            name: true,
+            assistant: { select: { id: true } },
+            shadowUser: {
+              select: { image: true, workspaceMemberships: { select: { workspaceId: true } } },
+            },
+          },
+        }),
+        ctx.db.workspaceUser.findMany({
+          where: { userId: ownerId },
+          select: { workspaceId: true, role: true },
+        }),
+      ]);
+      const workspaceId = input?.workspaceId;
+      return {
+        canDelegate: workspaceId
+          ? canDelegateFromRole(ownerMemberships.find((m) => m.workspaceId === workspaceId)?.role)
+          : true,
+        agents: toAgentWorkspaceOptions(
+          agents.map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+            image: agent.shadowUser.image,
+            isAssistant: agent.assistant !== null,
+            workspaceIds: agent.shadowUser.workspaceMemberships.map((m) => m.workspaceId),
+          })),
+          ownerMemberships,
+          workspaceId,
+        ),
+      };
+    }),
+
+  /**
+   * Give one workspace to some of the caller's agents: Invite Member's agent
+   * result. Same check and grant as `grantWorkspaces`, read from the other
+   * side (one workspace, several agents).
+   */
+  grantToWorkspace: humanOnlyProcedure
+    .input(z.object({ workspaceId: z.string(), agentIds: z.array(z.string()).min(1).max(100) }))
+    .mutation(async ({ ctx, input }) => {
+      const granted = await grantAgentsWorkspace(
+        ctx.db,
+        ctx.session.user.id,
+        input.agentIds,
+        input.workspaceId,
+      );
+      return { granted };
     }),
 
   revokeWorkspace: humanOnlyProcedure

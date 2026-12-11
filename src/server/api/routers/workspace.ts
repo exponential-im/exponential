@@ -1,10 +1,18 @@
 import { z } from "zod";
 import { clearPillarDriForRemovedMember } from "~/server/services/pillars/PillarService";
-import { createTRPCRouter, protectedProcedure, publicProcedure, humanOnlyProcedure } from "~/server/api/trpc";
+import {
+  assertHumanPrincipal,
+  createTRPCRouter,
+  protectedProcedure,
+  publicProcedure,
+  humanOnlyProcedure,
+} from "~/server/api/trpc";
 import { TRPCError } from "@trpc/server";
 import {
   cascadeOwnerRemovedFromWorkspace,
   cascadeOwnerRoleChanged,
+  grantVerifiedAgentsWorkspace,
+  requireOwnedAgents,
   revokeAgentProjectMembershipsInWorkspace,
 } from "~/server/services/externalAgentAccess";
 import {
@@ -240,9 +248,25 @@ export const workspaceRouter = createTRPCRouter({
         description: z.string().optional(),
         type: z.enum(["personal", "team", "organization"]).default("team"),
         homeLayout: z.enum(["command", "activity", "coaching"]).default("command"),
+        /**
+         * The caller's own External agents (ADR-0049) to give the new
+         * workspace to, at role `member`: the "Give these agents access" list,
+         * so a new workspace has them without a trip to Settings → Agents.
+         */
+        agentIds: z.array(z.string()).max(100).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
+      // Giving a workspace to agents is a person's act, as in Settings →
+      // Agents (humanOnly): Zoe or a gateway acting for the person may still
+      // create the workspace, but not grant it. Refuse that, and any agent the
+      // caller doesn't own, before anything is written.
+      let agents: Array<{ shadowUserId: string }> = [];
+      if (input.agentIds?.length) {
+        await assertHumanPrincipal(ctx);
+        agents = await requireOwnedAgents(ctx.db, ctx.session.user.id, input.agentIds);
+      }
+
       // Check if slug already exists
       const existingWorkspace = await ctx.db.workspace.findUnique({
         where: { slug: input.slug },
@@ -255,36 +279,44 @@ export const workspaceRouter = createTRPCRouter({
         });
       }
 
-      // Create workspace with user as owner
-      const workspace = await ctx.db.workspace.create({
-        data: {
-          name: input.name,
-          slug: input.slug,
-          description: input.description,
-          type: input.type,
-          homeLayout: input.homeLayout,
-          ownerId: ctx.session.user.id,
-          members: {
-            create: {
-              userId: ctx.session.user.id,
-              role: "owner",
+      // Create workspace with user as owner, and give it to the chosen agents
+      // in the same transaction: a failed grant must not leave a workspace
+      // the person was told wasn't created.
+      const workspace = await ctx.db.$transaction(async (tx) => {
+        const created = await tx.workspace.create({
+          data: {
+            name: input.name,
+            slug: input.slug,
+            description: input.description,
+            type: input.type,
+            homeLayout: input.homeLayout,
+            ownerId: ctx.session.user.id,
+            members: {
+              create: {
+                userId: ctx.session.user.id,
+                role: "owner",
+              },
             },
           },
-        },
-        include: {
-          members: {
-            include: {
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  image: true,
+          include: {
+            members: {
+              include: {
+                user: {
+                  select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                    image: true,
+                  },
                 },
               },
             },
           },
-        },
+        });
+        // Through the same check and grant as Settings → Agents. The caller
+        // owns the new workspace, so the delegation check passes.
+        await grantVerifiedAgentsWorkspace(tx, ctx.session.user.id, agents, created.id);
+        return created;
       });
 
       return workspace;
