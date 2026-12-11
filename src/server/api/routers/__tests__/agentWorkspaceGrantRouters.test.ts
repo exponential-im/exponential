@@ -198,6 +198,9 @@ describe("workspace.create with agentIds", () => {
   beforeEach(() => {
     db.workspace.findUnique.mockResolvedValue(null);
     db.workspace.create.mockResolvedValue({ id: "ws-new", slug: "lea-walloschke", members: [] } as never);
+    // Interactive transaction: run the callback against the same mock.
+    db.$transaction.mockImplementation((async (fn: (tx: PrismaClient) => unknown) =>
+      fn(db as unknown as PrismaClient)) as never);
   });
 
   it("creates the workspace, then gives it to the chosen agents at role member", async () => {
@@ -213,6 +216,9 @@ describe("workspace.create with agentIds", () => {
     await caller(db).workspace.create({ ...input, agentIds: ["agent-1", "agent-2"] });
 
     expect(db.workspace.create).toHaveBeenCalledTimes(1);
+    // Creation and grant are one transaction, and the agents are looked up once.
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(db.externalAgent.findMany).toHaveBeenCalledTimes(1);
     expect(db.workspaceUser.findMany).toHaveBeenCalledWith({
       where: { userId: OWNER_ID, workspaceId: { in: ["ws-new"] } },
     });
@@ -224,6 +230,34 @@ describe("workspace.create with agentIds", () => {
         }),
       );
     }
+  });
+
+  it("fails inside the creating transaction when the grant fails, so no workspace is left", async () => {
+    db.externalAgent.findMany.mockResolvedValue([
+      { id: "agent-1", name: "James (desktop)", shadowUserId: "shadow-1" },
+    ] as never);
+    db.workspaceUser.findMany.mockResolvedValue([
+      { userId: OWNER_ID, workspaceId: "ws-new", role: "owner" },
+    ] as never);
+    db.workspaceUser.upsert.mockRejectedValue(new Error("connection reset"));
+    // Record what ran inside the transaction callback.
+    const insideTx: string[] = [];
+    db.$transaction.mockImplementation((async (fn: (tx: PrismaClient) => unknown) => {
+      insideTx.push("begin");
+      try {
+        return await fn(db as unknown as PrismaClient);
+      } finally {
+        insideTx.push(db.workspace.create.mock.calls.length > 0 ? "created" : "none");
+      }
+    }) as never);
+
+    await expect(
+      caller(db).workspace.create({ ...input, agentIds: ["agent-1"] }),
+    ).rejects.toThrow(/connection reset/);
+
+    // The create ran inside the transaction that the failed grant aborts.
+    expect(insideTx).toEqual(["begin", "created"]);
+    expect(db.workspace.create).toHaveBeenCalledTimes(1);
   });
 
   it("refuses an agent the caller does not own before creating anything", async () => {

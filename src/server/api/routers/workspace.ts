@@ -11,7 +11,7 @@ import { TRPCError } from "@trpc/server";
 import {
   cascadeOwnerRemovedFromWorkspace,
   cascadeOwnerRoleChanged,
-  grantAgentsWorkspace,
+  grantVerifiedAgentsWorkspace,
   requireOwnedAgents,
   revokeAgentProjectMembershipsInWorkspace,
 } from "~/server/services/externalAgentAccess";
@@ -261,9 +261,10 @@ export const workspaceRouter = createTRPCRouter({
       // Agents (humanOnly): Zoe or a gateway acting for the person may still
       // create the workspace, but not grant it. Refuse that, and any agent the
       // caller doesn't own, before anything is written.
+      let agents: Array<{ shadowUserId: string }> = [];
       if (input.agentIds?.length) {
         await assertHumanPrincipal(ctx);
-        await requireOwnedAgents(ctx.db, ctx.session.user.id, input.agentIds);
+        agents = await requireOwnedAgents(ctx.db, ctx.session.user.id, input.agentIds);
       }
 
       // Check if slug already exists
@@ -278,43 +279,45 @@ export const workspaceRouter = createTRPCRouter({
         });
       }
 
-      // Create workspace with user as owner
-      const workspace = await ctx.db.workspace.create({
-        data: {
-          name: input.name,
-          slug: input.slug,
-          description: input.description,
-          type: input.type,
-          homeLayout: input.homeLayout,
-          ownerId: ctx.session.user.id,
-          members: {
-            create: {
-              userId: ctx.session.user.id,
-              role: "owner",
+      // Create workspace with user as owner, and give it to the chosen agents
+      // in the same transaction: a failed grant must not leave a workspace
+      // the person was told wasn't created.
+      const workspace = await ctx.db.$transaction(async (tx) => {
+        const created = await tx.workspace.create({
+          data: {
+            name: input.name,
+            slug: input.slug,
+            description: input.description,
+            type: input.type,
+            homeLayout: input.homeLayout,
+            ownerId: ctx.session.user.id,
+            members: {
+              create: {
+                userId: ctx.session.user.id,
+                role: "owner",
+              },
             },
           },
-        },
-        include: {
-          members: {
-            include: {
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  image: true,
+          include: {
+            members: {
+              include: {
+                user: {
+                  select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                    image: true,
+                  },
                 },
               },
             },
           },
-        },
+        });
+        // Through the same check and grant as Settings → Agents. The caller
+        // owns the new workspace, so the delegation check passes.
+        await grantVerifiedAgentsWorkspace(tx, ctx.session.user.id, agents, created.id);
+        return created;
       });
-
-      // Through the same grant as Settings → Agents. The caller is the
-      // workspace's owner, so the delegation check passes.
-      if (input.agentIds?.length) {
-        await grantAgentsWorkspace(ctx.db, ctx.session.user.id, input.agentIds, workspace.id);
-      }
 
       return workspace;
     }),

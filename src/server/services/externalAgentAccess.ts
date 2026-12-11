@@ -20,10 +20,11 @@ type Db = PrismaClient | Prisma.TransactionClient;
  * Shared by `externalAgent.create` / `grantWorkspaces` and
  * `assistant.addToWorkspace`, so an Assistant joins a workspace through the
  * same check as any other External agent (Agent PRD D6). Only reads: callers
- * run it before writing anything, so a refusal writes nothing.
+ * run it before writing anything, or inside the transaction that writes, so a
+ * refusal writes nothing.
  */
 export async function requireDelegableWorkspaces(
-  db: PrismaClient,
+  db: Db,
   ownerId: string,
   requestedIds: string[],
 ): Promise<string[]> {
@@ -113,6 +114,25 @@ export async function grantAgentsWorkspace(
     agents.map((agent) => memberGrant(db, agent.shadowUserId, workspaceId)),
   );
   return agents.map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * {@link grantAgentsWorkspace} for agents already checked with
+ * {@link requireOwnedAgents}, run inside the caller's transaction:
+ * `workspace.create` makes the workspace and grants it in one write, so a
+ * failed grant leaves no workspace behind. Same check, same grant.
+ */
+export async function grantVerifiedAgentsWorkspace(
+  tx: Db,
+  ownerId: string,
+  agents: Array<{ shadowUserId: string }>,
+  workspaceId: string,
+): Promise<void> {
+  if (agents.length === 0) return;
+  await requireDelegableWorkspaces(tx, ownerId, [workspaceId]);
+  for (const agent of agents) {
+    await memberGrant(tx, agent.shadowUserId, workspaceId);
+  }
 }
 
 export interface AgentWorkspaceOption {

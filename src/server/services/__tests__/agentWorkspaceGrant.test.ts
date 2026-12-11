@@ -11,7 +11,11 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { mockDeep, mockReset } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
-import { grantAgentsWorkspace, toAgentWorkspaceOptions } from "../externalAgentAccess";
+import {
+  grantAgentsWorkspace,
+  grantVerifiedAgentsWorkspace,
+  toAgentWorkspaceOptions,
+} from "../externalAgentAccess";
 
 const db = mockDeep<PrismaClient>();
 
@@ -101,6 +105,41 @@ describe("grantAgentsWorkspace", () => {
     await expect(grantAgentsWorkspace(db, OWNER_ID, [], "ws-1")).resolves.toEqual([]);
     expect(db.externalAgent.findMany).not.toHaveBeenCalled();
     expect(db.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("grantVerifiedAgentsWorkspace", () => {
+  it("runs the delegation check and member grant on the transaction client it is given", async () => {
+    const tx = mockDeep<PrismaClient>();
+    tx.workspaceUser.findMany.mockResolvedValue([
+      { userId: OWNER_ID, workspaceId: "ws-new", role: "owner" },
+    ] as never);
+
+    await grantVerifiedAgentsWorkspace(tx, OWNER_ID, [{ shadowUserId: "shadow-1" }], "ws-new");
+
+    expect(tx.workspaceUser.upsert).toHaveBeenCalledWith({
+      where: { userId_workspaceId: { userId: "shadow-1", workspaceId: "ws-new" } },
+      create: { userId: "shadow-1", workspaceId: "ws-new", role: "member" },
+      update: { role: "member" },
+    });
+    expect(db.workspaceUser.upsert).not.toHaveBeenCalled();
+  });
+
+  it("refuses a workspace the owner cannot delegate, writing nothing", async () => {
+    const tx = mockDeep<PrismaClient>();
+    tx.workspaceUser.findMany.mockResolvedValue([] as never);
+    tx.workspace.findMany.mockResolvedValue([{ name: "Elsewhere" }] as never);
+
+    await expect(
+      grantVerifiedAgentsWorkspace(tx, OWNER_ID, [{ shadowUserId: "shadow-1" }], "ws-x"),
+    ).rejects.toThrow(/Elsewhere/);
+    expect(tx.workspaceUser.upsert).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for no agents", async () => {
+    const tx = mockDeep<PrismaClient>();
+    await grantVerifiedAgentsWorkspace(tx, OWNER_ID, [], "ws-new");
+    expect(tx.workspaceUser.findMany).not.toHaveBeenCalled();
   });
 });
 
