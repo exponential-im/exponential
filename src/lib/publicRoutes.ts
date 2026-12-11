@@ -71,12 +71,11 @@ export const PUBLIC_PREFIXES = [
   '/.well-known/',
   /**
    * Product documentation. Bare, because `/docs` is itself a public index
-   * (it is the URL listed in sitemap.ts). The docs route lives in the
-   * (sidemenu) group but is built as public documentation — robots.ts allows
-   * it, the page emits a canonical URL and OpenGraph tags, and both
-   * `docs/layout.tsx` and `Layout` have explicit signed-out branches. It was
-   * simply never listed here, so crawlers and anonymous readers got a 307 to
-   * /signin.
+   * (it is the URL listed in sitemap.ts). The public docs are a static route
+   * group, `(docs)`, built for a signed-out reader and served from the CDN.
+   * Signed-in readers are rewritten by the middleware to the in-app copy at
+   * `/app-docs` (see `~/lib/docs/routes`), which is NOT listed here: a direct
+   * request to it is redirected back to `/docs`.
    */
   '/docs',
 ];

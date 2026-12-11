@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { auth } from '~/server/auth';
 import { isPublicPath } from '~/lib/publicRoutes';
+import { inAppDocsPath, publicDocsPath } from '~/lib/docs/routes';
 
 /**
  * Route gating is DEFAULT-DENY (ticket foggy.carp): every page the matcher
@@ -30,6 +31,25 @@ export async function middleware(request: NextRequest) {
     if (session?.user) {
       return NextResponse.redirect(new URL('/home', request.url));
     }
+  }
+
+  // The public docs are static, built for a signed-out reader. Signed-in
+  // readers get the same pages inside the app shell, through a rewrite the
+  // browser does not see; see `~/lib/docs/routes`.
+  const inAppDocs = inAppDocsPath(pathname);
+  if (inAppDocs !== null) {
+    const session = await auth();
+    if (session?.user) {
+      const target = new URL(inAppDocs + request.nextUrl.search, request.url);
+      return NextResponse.rewrite(target, { request: { headers: requestHeaders } });
+    }
+  }
+
+  // The in-app copy has one public URL. A rewrite does not run the middleware
+  // again, so a request that arrives here was typed or linked.
+  const publicDocs = publicDocsPath(pathname);
+  if (publicDocs !== null) {
+    return NextResponse.redirect(new URL(publicDocs + request.nextUrl.search, request.url));
   }
 
   if (!isPublicPath(pathname)) {
