@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { IconCheck, IconMinus } from "@tabler/icons-react";
-import { auth } from "~/server/auth";
 import {
   FinalCTASection,
   FooterSection,
@@ -48,13 +47,10 @@ export const metadata: Metadata = {
   },
 };
 
-export default async function PricingPage() {
-  // Signed-in people can read this page too; they get "Open app" in the header.
-  const session = await auth();
-
+export default function PricingPage() {
   return (
     <div className="mkt min-h-screen bg-background-primary text-text-primary">
-      <MarketingHeader session={session} mobileNav />
+      <MarketingHeader mobileNav />
 
       <main>
         <section className="mkt-section">

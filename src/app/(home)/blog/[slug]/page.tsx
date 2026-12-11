@@ -2,7 +2,6 @@ import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { getBlogPost, getAllBlogSlugs } from "~/lib/blog/getBlogPost";
 import { BlogContent } from "~/app/_components/blog/BlogContent";
-import { auth } from "~/server/auth";
 import { PRODUCT_NAME } from "~/lib/brand";
 import { getPublicBaseUrlFromEnv } from "~/lib/urls";
 
@@ -61,7 +60,7 @@ export async function generateMetadata({
 
 export default async function BlogPostPage({ params }: BlogPostPageProps) {
   const { slug } = await params;
-  const [post, session] = await Promise.all([getBlogPost(slug), auth()]);
+  const post = await getBlogPost(slug);
 
   if (!post) {
     notFound();
@@ -99,11 +98,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
       />
-      <BlogContent
-        post={post}
-        isLoggedIn={!!session?.user}
-        userId={session?.user?.id}
-      />
+      <BlogContent post={post} />
     </>
   );
 }

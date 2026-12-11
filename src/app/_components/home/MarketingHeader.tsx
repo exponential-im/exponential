@@ -1,5 +1,4 @@
 import Link from "next/link";
-import type { Session } from "next-auth";
 import { LogoDisplay } from "~/app/_components/layout/LogoDisplay";
 import MobileNav from "~/app/_components/layout/MobileNav";
 import { ThemeToggle } from "~/app/_components/ThemeToggle";
@@ -7,7 +6,7 @@ import { themes } from "~/config/themes";
 import { getThemeDomain } from "~/config/site";
 import { FeaturesMenu } from "./FeaturesMenu";
 import { ResourcesMenu } from "./ResourcesMenu";
-import { CTAButton } from "./shared/CTAButton";
+import { AccountLinks } from "./AccountLinks";
 
 interface MarketingHeaderProps {
   /**
@@ -15,12 +14,6 @@ interface MarketingHeaderProps {
    * Everywhere else they point back at the home page (`/#self-host`).
    */
   onHomePage?: boolean;
-  /**
-   * Pass the session on pages a signed-in person can reach (learn, blog):
-   * they get one "Open app" pill in place of "Log in" and "Get started".
-   * The home page redirects signed-in visitors, so it leaves this out.
-   */
-  session?: Session | null;
   /**
    * Adds the slide-in menu below the `lg` breakpoint, where the desktop
    * links are hidden. The learn and blog pages have always had one.
@@ -41,12 +34,16 @@ const MOBILE_LINK =
  */
 export function MarketingHeader({
   onHomePage = false,
-  session = null,
   mobileNav = false,
 }: MarketingHeaderProps) {
   const theme = themes[getThemeDomain()];
   const anchor = (id: string) => (onHomePage ? `#${id}` : `/#${id}`);
-  const isSignedIn = Boolean(session?.user);
+  // Signed-in people get one "Open app" pill in place of "Log in" and "Get
+  // started". The header never reads the session on the server: that would
+  // make every marketing page render per request instead of from the cache.
+  // The middleware sends signed-in visitors on the home page to /home, so
+  // there is nothing to look up there.
+  const detectSignedIn = !onHomePage;
 
   return (
     <>
@@ -101,20 +98,11 @@ export function MarketingHeader({
                   <Link href="/blog" className={MOBILE_LINK}>
                     Blog
                   </Link>
-                  {isSignedIn ? (
-                    <Link href="/home" className={MOBILE_LINK}>
-                      Open app
-                    </Link>
-                  ) : (
-                    <>
-                      <Link href="/signin" className={MOBILE_LINK}>
-                        Log in
-                      </Link>
-                      <Link href="/signin" className={MOBILE_LINK}>
-                        Get started
-                      </Link>
-                    </>
-                  )}
+                  <AccountLinks
+                    variant="mobile"
+                    linkClassName={MOBILE_LINK}
+                    detectSignedIn={detectSignedIn}
+                  />
                 </nav>
               </MobileNav>
             )}
@@ -130,23 +118,11 @@ export function MarketingHeader({
                     : "flex items-center gap-4"
                 }
               >
-                {isSignedIn ? (
-                  <CTAButton href="/home" variant="pill">
-                    Open app
-                  </CTAButton>
-                ) : (
-                  <>
-                    <Link
-                      href="/signin"
-                      className={`hidden sm:inline whitespace-nowrap ${NAV_LINK}`}
-                    >
-                      Log in
-                    </Link>
-                    <CTAButton href="/signin" variant="pill">
-                      Get started
-                    </CTAButton>
-                  </>
-                )}
+                <AccountLinks
+                  variant="desktop"
+                  linkClassName={NAV_LINK}
+                  detectSignedIn={detectSignedIn}
+                />
               </span>
               <ThemeToggle />
             </div>

@@ -8,11 +8,10 @@ import { CommentThread } from "~/app/_components/shared/CommentThread";
 import { CommentInput } from "~/app/_components/shared/CommentInput";
 import { api } from "~/trpc/react";
 import { FinalCTASection } from "~/app/_components/home/FinalCTASection";
+import { useSignedInUser } from "~/app/_components/home/useSignedInUser";
 
 interface BlogContentProps {
   post: BlogPost;
-  isLoggedIn?: boolean;
-  userId?: string;
 }
 
 function formatDate(dateString: string): string {
@@ -23,7 +22,10 @@ function formatDate(dateString: string): string {
   });
 }
 
-export function BlogContent({ post, isLoggedIn, userId }: BlogContentProps) {
+export function BlogContent({ post }: BlogContentProps) {
+  // Looked up in the browser so the post page can be served from the cache.
+  const { status, userId } = useSignedInUser();
+  const isLoggedIn = status === "signed-in";
   const utils = api.useUtils();
   const slug = post.slug;
 
@@ -132,6 +134,8 @@ export function BlogContent({ post, isLoggedIn, userId }: BlogContentProps) {
       </article>
 
       {/* Closing call to action for visitors who are not signed in */}
+      {/* Shown while the session is loading too, so crawlers and visitors
+          get it in the cached HTML. */}
       {!isLoggedIn && <FinalCTASection />}
     </div>
   );
