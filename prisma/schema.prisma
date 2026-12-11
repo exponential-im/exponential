@@ -186,6 +186,9 @@ model User {
   resources                      Resource[]
   knowledgePages                 KnowledgePage[]
   pageDatabasesCreated           PageDatabase[]                  @relation("PageDatabaseCreator")
+  databaseRoundsCreated          DatabaseRound[]                 @relation("DatabaseRoundCreator")
+  databaseRoundMemberships       DatabaseRoundMember[]
+  databaseAnswers                DatabaseAnswer[]
   workspaceInvitationsCreated    WorkspaceInvitation[]           @relation("InvitationCreator")
   // CRM relations
   crmContactsCreated             CrmContact[]                    @relation("CrmContactCreatedBy")
@@ -3907,6 +3910,9 @@ model KnowledgePage {
   relationsFrom DatabaseRelation[] @relation("DatabaseRelationFrom")
   /// Relation edges that target this Row (`targetKind: ROW`).
   relationsToRow DatabaseRelation[] @relation("DatabaseRelationToRow")
+  /// Sealed-answer rounds this Row takes part in (ADR-0092).
+  roundRows      DatabaseRoundRow[]
+  roundAnswers   DatabaseAnswer[]
   features  FeaturePage[]
   comments  KnowledgePageComment[]
   /// Snapshots of the page after each write (ADR-0074).
@@ -3962,6 +3968,7 @@ model PageDatabase {
   createdBy User               @relation("PageDatabaseCreator", fields: [createdById], references: [id])
   rows      KnowledgePage[]    @relation("DatabaseRows")
   relations DatabaseRelation[]
+  rounds    DatabaseRound[]
 
   @@index([pageId])
   @@index([workspaceId])
@@ -4005,6 +4012,124 @@ model DatabaseRelation {
   @@index([targetKind, targetId])
   @@index([databaseId])
   @@index([targetRowPageId])
+}
+
+/// Sealed answers (ADR-0092): how a Round reveals its answers.
+enum DatabaseRoundRevealScope {
+  ROW
+  ROUND
+}
+
+/// Sealed answers (ADR-0092): what happens to an answer after the reveal.
+enum DatabaseRoundAfterReveal {
+  LOCK
+  CHANGE
+}
+
+/// A Round seals some properties of a Database (ADR-0092). While it is open,
+/// answers live in `DatabaseAnswer` and never in a Row's `properties`, so no
+/// reader of `properties` (listRows, projection, search, revisions, CSV) can
+/// see one before the reveal.
+model DatabaseRound {
+  id           String                   @id @default(cuid())
+  databaseId   String
+  name         String
+  /// Sealed property ids, in column order.
+  propertyIds  Json
+  /// Per sealed property: `{ "<propertyId>": "each" | { "person": "<personPropertyId>" } }`.
+  answeredBy   Json
+  revealScope  DatabaseRoundRevealScope
+  afterReveal  DatabaseRoundAfterReveal
+  anonymous    Boolean                  @default(false)
+  closesAt     DateTime?
+  /// ROUND scope: when everything was revealed. ROW scope uses `DatabaseRoundRow`.
+  revealedAt   DateTime?
+  revealReason String?
+  /// When the round stopped taking answers; its sealed properties become plain again.
+  closedAt     DateTime?
+  createdById  String
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+
+  database  PageDatabase          @relation(fields: [databaseId], references: [id], onDelete: Cascade)
+  createdBy User                  @relation("DatabaseRoundCreator", fields: [createdById], references: [id])
+  members   DatabaseRoundMember[]
+  rows      DatabaseRoundRow[]
+  answers   DatabaseAnswer[]
+  events    DatabaseRoundEvent[]
+
+  @@index([databaseId])
+}
+
+/// A person in a Round. `submittedAt` is set when they press Submit (ROUND scope).
+model DatabaseRoundMember {
+  id          String    @id @default(cuid())
+  roundId     String
+  userId      String
+  submittedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  round DatabaseRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  user  User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([roundId, userId])
+  @@index([userId])
+}
+
+/// A Row's state in a ROW-scope Round: its current attempt and when it was revealed.
+model DatabaseRoundRow {
+  id           String    @id @default(cuid())
+  roundId      String
+  rowPageId    String
+  attempt      Int       @default(1)
+  revealedAt   DateTime?
+  revealReason String?
+
+  round   DatabaseRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  rowPage KnowledgePage @relation(fields: [rowPageId], references: [id], onDelete: Cascade)
+
+  @@unique([roundId, rowPageId])
+  @@index([rowPageId])
+}
+
+/// One person's sealed answer to one cell. Read only through the rounds
+/// service, which shows a value to anyone but its author only after the reveal.
+model DatabaseAnswer {
+  id                   String    @id @default(cuid())
+  roundId              String
+  rowPageId            String
+  propertyId           String
+  userId               String
+  attempt              Int       @default(1)
+  value                Json
+  /// Under CHANGE: the value as first revealed, kept when the author changes it.
+  firstRevealedValue   Json?
+  changedAfterRevealAt DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  round   DatabaseRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+  rowPage KnowledgePage @relation(fields: [rowPageId], references: [id], onDelete: Cascade)
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([roundId, rowPageId, propertyId, userId, attempt])
+  @@index([rowPageId])
+  @@index([userId])
+}
+
+/// The round log: who started, answered, submitted, revealed. Never a value.
+model DatabaseRoundEvent {
+  id        String   @id @default(cuid())
+  roundId   String
+  rowPageId String?
+  actorId   String?
+  kind      String
+  detail    Json?
+  createdAt DateTime @default(now())
+
+  round DatabaseRound @relation(fields: [roundId], references: [id], onDelete: Cascade)
+
+  @@index([roundId, createdAt])
 }
 
 /// The page's history (ADR-0074; ADR-0071 change integrity). One row is a

@@ -171,6 +171,10 @@ function install(db: DeepMockProxy<PrismaClient>, role: "member" | "viewer" = "m
   db.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) => fn(db)) as never);
   db.knowledgePageRevision.findFirst.mockResolvedValue(null);
   db.knowledgePageRevision.create.mockResolvedValue({ id: "rev-new" } as never);
+  // No sealed-answer rounds (ADR-0092) unless a test sets some up.
+  db.databaseRound.findMany.mockResolvedValue([]);
+  db.databaseRoundRow.findMany.mockResolvedValue([]);
+  db.databaseAnswer.findMany.mockResolvedValue([]);
 }
 
 async function failureOf(promise: Promise<unknown>): Promise<TRPCError | null> {

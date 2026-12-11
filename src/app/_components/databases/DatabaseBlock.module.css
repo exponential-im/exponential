@@ -590,3 +590,80 @@ a.relationPill:hover {
   color: var(--color-text-muted);
   font-size: 11px;
 }
+
+/* ── sealed answers (ADR-0092) ── */
+.sealedCell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--color-text-primary);
+}
+
+.sealedCell[data-state='sealed'] {
+  color: var(--color-text-muted);
+}
+
+.sealedIcon {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.sealedText {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sealedEditor {
+  flex: 1 1 64px;
+  min-width: 56px;
+}
+
+.sealedDots {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.sealedDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-primary);
+}
+
+.sealedDot[data-filled='true'] {
+  background: var(--color-brand-primary);
+  border-color: var(--color-brand-primary);
+}
+
+.sealedStats {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.sealedWas {
+  margin-left: 4px;
+  opacity: 0.7;
+  text-decoration: line-through;
+}
+
+.sealedAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+
+.sealedAction:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
