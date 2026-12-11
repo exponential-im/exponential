@@ -19,11 +19,14 @@ export type SignedInState =
   | { status: "signed-out"; userId?: undefined }
   | { status: "signed-in"; userId: string };
 
-// One request per page load, shared by every component that asks.
-let sessionRequest: Promise<SignedInState> | null = null;
+// Components that mount together (the header and a blog post's comments)
+// share one request. The answer is not kept once it arrives: a later page,
+// or the tab coming back into focus, asks again, so signing in or out in
+// another tab shows up without a reload.
+let inFlight: Promise<SignedInState> | null = null;
 
 function fetchSignedInState(): Promise<SignedInState> {
-  sessionRequest ??= fetch("/api/auth/session", { credentials: "same-origin" })
+  inFlight ??= fetch("/api/auth/session", { credentials: "same-origin" })
     .then((res) => (res.ok ? (res.json() as Promise<unknown>) : null))
     .then((body): SignedInState => {
       const userId = (body as { user?: { id?: unknown } } | null)?.user?.id;
@@ -31,12 +34,11 @@ function fetchSignedInState(): Promise<SignedInState> {
         ? { status: "signed-in", userId }
         : { status: "signed-out" };
     })
-    .catch((): SignedInState => {
-      // Let a later mount try again rather than caching the failure.
-      sessionRequest = null;
-      return { status: "signed-out" };
+    .catch((): SignedInState => ({ status: "signed-out" }))
+    .finally(() => {
+      inFlight = null;
     });
-  return sessionRequest;
+  return inFlight;
 }
 
 export function useSignedInUser(enabled = true): SignedInState {
@@ -47,11 +49,16 @@ export function useSignedInUser(enabled = true): SignedInState {
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-    void fetchSignedInState().then((next) => {
-      if (!cancelled) setState(next);
-    });
+    const refresh = () => {
+      void fetchSignedInState().then((next) => {
+        if (!cancelled) setState(next);
+      });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", refresh);
     };
   }, [enabled]);
 
