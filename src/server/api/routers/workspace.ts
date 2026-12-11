@@ -5,6 +5,8 @@ import { TRPCError } from "@trpc/server";
 import {
   cascadeOwnerRemovedFromWorkspace,
   cascadeOwnerRoleChanged,
+  grantAgentsWorkspace,
+  requireOwnedAgents,
   revokeAgentProjectMembershipsInWorkspace,
 } from "~/server/services/externalAgentAccess";
 import {
@@ -240,9 +242,20 @@ export const workspaceRouter = createTRPCRouter({
         description: z.string().optional(),
         type: z.enum(["personal", "team", "organization"]).default("team"),
         homeLayout: z.enum(["command", "activity", "coaching"]).default("command"),
+        /**
+         * The caller's own External agents (ADR-0049) to give the new
+         * workspace to, at role `member`: the "Give these agents access" list,
+         * so a new workspace has them without a trip to Settings → Agents.
+         */
+        agentIds: z.array(z.string()).max(100).optional(),
       })
     )
     .mutation(async ({ ctx, input }) => {
+      // Refuse an agent the caller doesn't own before anything is written.
+      if (input.agentIds?.length) {
+        await requireOwnedAgents(ctx.db, ctx.session.user.id, input.agentIds);
+      }
+
       // Check if slug already exists
       const existingWorkspace = await ctx.db.workspace.findUnique({
         where: { slug: input.slug },
@@ -286,6 +299,12 @@ export const workspaceRouter = createTRPCRouter({
           },
         },
       });
+
+      // Through the same grant as Settings → Agents. The caller is the
+      // workspace's owner, so the delegation check passes.
+      if (input.agentIds?.length) {
+        await grantAgentsWorkspace(ctx.db, ctx.session.user.id, input.agentIds, workspace.id);
+      }
 
       return workspace;
     }),
