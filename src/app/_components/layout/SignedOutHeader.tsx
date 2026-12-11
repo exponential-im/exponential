@@ -16,7 +16,7 @@ export function SignedOutHeader() {
         <LogoDisplay theme={theme} href="/"/>
         <Link
           href="/signin"
-          className="px-4 py-2 rounded-lg text-red-400 hover:bg-surface-hover transition-colors"
+          className="px-4 py-2 rounded-lg text-brand-error hover:bg-surface-hover transition-colors"
         >
           Sign in
         </Link>
