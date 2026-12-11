@@ -21,6 +21,17 @@ export async function middleware(request: NextRequest) {
 
   const { pathname } = request.nextUrl;
 
+  // The marketing home page is for visitors: signed-in people go to their
+  // home. This lives here rather than in the page so the page itself stays
+  // static and the CDN can serve it. Sessions are JWTs, so `auth()` only
+  // decodes the cookie.
+  if (pathname === '/') {
+    const session = await auth();
+    if (session?.user) {
+      return NextResponse.redirect(new URL('/home', request.url));
+    }
+  }
+
   if (!isPublicPath(pathname)) {
     const session = await auth();
 
