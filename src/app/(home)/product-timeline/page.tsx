@@ -7,10 +7,24 @@ import { getPublicBaseUrlFromEnv } from "~/lib/urls";
 
 export const dynamic = "force-dynamic";
 
+const TITLE = `Product Timeline | ${PRODUCT_NAME}`;
+const DESCRIPTION = `See every change made to ${PRODUCT_NAME}. A transparent changelog powered by our git history.`;
+const PAGE_URL = `${getPublicBaseUrlFromEnv()}/product-timeline`;
+
 export const metadata: Metadata = {
-  title: `Product Timeline | ${PRODUCT_NAME}`,
-  description: `See every change made to ${PRODUCT_NAME}. A transparent changelog powered by our git history.`,
-  alternates: { canonical: `${getPublicBaseUrlFromEnv()}/product-timeline` },
+  title: TITLE,
+  description: DESCRIPTION,
+  alternates: { canonical: PAGE_URL },
+  // Without its own openGraph, the page inherits the root layout's, whose
+  // og:url is the homepage: shares and crawlers then read it as the homepage.
+  openGraph: {
+    type: "website",
+    siteName: PRODUCT_NAME,
+    title: TITLE,
+    description: DESCRIPTION,
+    url: PAGE_URL,
+    images: [{ url: "/og-image.png", width: 1200, height: 630 }],
+  },
 };
 
 export default async function ProductTimelinePage() {
