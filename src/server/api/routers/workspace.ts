@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { clearPillarDriForRemovedMember } from "~/server/services/pillars/PillarService";
-import { createTRPCRouter, protectedProcedure, publicProcedure, humanOnlyProcedure } from "~/server/api/trpc";
+import {
+  assertHumanPrincipal,
+  createTRPCRouter,
+  protectedProcedure,
+  publicProcedure,
+  humanOnlyProcedure,
+} from "~/server/api/trpc";
 import { TRPCError } from "@trpc/server";
 import {
   cascadeOwnerRemovedFromWorkspace,
@@ -251,8 +257,12 @@ export const workspaceRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      // Refuse an agent the caller doesn't own before anything is written.
+      // Giving a workspace to agents is a person's act, as in Settings →
+      // Agents (humanOnly): Zoe or a gateway acting for the person may still
+      // create the workspace, but not grant it. Refuse that, and any agent the
+      // caller doesn't own, before anything is written.
       if (input.agentIds?.length) {
+        await assertHumanPrincipal(ctx);
         await requireOwnedAgents(ctx.db, ctx.session.user.id, input.agentIds);
       }
 

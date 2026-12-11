@@ -239,6 +239,50 @@ describe("workspace.create with agentIds", () => {
     expect(db.workspaceUser.upsert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Zoe's agent-context token", "agent-context"],
+    ["a chat gateway token", "whatsapp-gateway"],
+  ])("refuses agentIds from %s, before creating anything", async (_label, tokenType) => {
+    const asAgentForHuman = createMockCaller({
+      userId: OWNER_ID,
+      db: db as unknown as PrismaClient,
+      tokenType,
+    });
+
+    await expect(
+      asAgentForHuman.workspace.create({ ...input, agentIds: ["agent-1"] }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    expect(db.workspace.create).not.toHaveBeenCalled();
+    expect(db.externalAgent.findMany).not.toHaveBeenCalled();
+    expect(db.workspaceUser.upsert).not.toHaveBeenCalled();
+  });
+
+  it("refuses agentIds from an agent principal, before creating anything", async () => {
+    db.user.findUnique.mockResolvedValue({ isAgent: true } as never);
+    db.externalAgent.findUnique.mockResolvedValue({ id: "agent-9", ownerId: "someone" } as never);
+
+    await expect(
+      caller(db).workspace.create({ ...input, agentIds: ["agent-1"] }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    expect(db.workspace.create).not.toHaveBeenCalled();
+    expect(db.workspaceUser.upsert).not.toHaveBeenCalled();
+  });
+
+  it("still lets Zoe create a workspace when no agents are asked for", async () => {
+    const asZoe = createMockCaller({
+      userId: OWNER_ID,
+      db: db as unknown as PrismaClient,
+      tokenType: "agent-context",
+    });
+
+    await asZoe.workspace.create(input);
+
+    expect(db.workspace.create).toHaveBeenCalledTimes(1);
+    expect(db.workspaceUser.upsert).not.toHaveBeenCalled();
+  });
+
   it("creates a workspace with no agents as before", async () => {
     await caller(db).workspace.create(input);
 
