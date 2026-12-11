@@ -32,7 +32,7 @@ export async function generateMetadata({
   const url = `${getPublicBaseUrlFromEnv()}/blog/${slug}`;
 
   return {
-    title: `${post.meta.title} | ${PRODUCT_NAME}`,
+    title: `${post.meta.seoTitle ?? post.meta.title} | ${PRODUCT_NAME}`,
     description: post.meta.description,
     alternates: {
       canonical: url,
