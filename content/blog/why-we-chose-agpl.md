@@ -86,6 +86,8 @@ Open source is the product. The hosted version at [exponential.im](https://www.e
 
 This is the same model that works for GitLab, Grafana, and others. The open source version is complete and useful on its own. The paid version adds convenience and enterprise features.
 
+If the licence is one of the things you're choosing on, we compared ours with Plane's and OpenProject's in [open-source Linear alternatives](/compare/open-source-linear-alternatives).
+
 ## Why this matters for AI
 
 We wrote in [our first post](/blog/why-we-are-building-exponential) that we're building an operating system where humans and AI collaborate as equals. The license choice is directly connected to that vision.

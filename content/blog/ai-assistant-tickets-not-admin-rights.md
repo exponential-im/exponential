@@ -59,4 +59,4 @@ A few details that don't make good demos:
 
 Give the agent an identity of its own, so attribution is free. Take capabilities away in code, not in the prompt. Make "I'm stuck" a first-class outcome with a way back in. And keep the last step, saying the work is done, for a person.
 
-If you want to try it, the docs explain [how to hand an action to your assistant](/docs/zoe/assistant-runs). If you'd rather bring your own agent, Claude, Cursor and Codex connect through the [MCP server, CLI and SDK](/features/integrations), each under its own name too.
+If you want to try it, the docs explain [how to hand an action to your assistant](/docs/zoe/assistant-runs). If you'd rather bring your own agent, Claude, Cursor and Codex connect through the [MCP server, CLI and SDK](/features/integrations), each under its own name too. For how this differs from assigning work to agents in Linear, see [Exponential vs Linear](/compare/linear).

@@ -182,7 +182,7 @@ AI agents are powerful precisely because they can take action. That's also why t
 
 We've spent significant time on this because we think AI-powered productivity tools are worth building. But "move fast and break things" doesn't work when the thing that breaks is your user's email account.
 
-The attacks will get more sophisticated. The defenses will need to evolve. We'll keep writing about what we learn.
+The attacks will get more sophisticated. The defenses will need to evolve. We'll keep writing about what we learn. The next step is in [We Gave Our AI Assistant Tickets, Not Admin Rights](/blog/ai-assistant-tickets-not-admin-rights): how we take tools away from an agent in code instead of asking it to behave.
 
 ---
 

@@ -51,7 +51,7 @@ When you have state — real, structured, living state about your work — routi
 
 If the system knows your goals, your outcomes, your projects, and the current status of every action item, it doesn't need you to tell it that this task is high-stakes. It *knows*. It can see that this action is connected to your most important outcome this quarter, that the deadline is in three days, and that two other people are waiting on it.
 
-If the system knows your meeting was just transcribed and that three action items came out of it, it doesn't need you to copy-paste anything. It extracts the actions, links them to the right projects, sets priority based on your existing commitments, and updates your daily plan.
+If the system knows your [meeting was just transcribed and that three action items came out of it](/features/meeting-intelligence), it doesn't need you to copy-paste anything. It extracts the actions, links them to the right projects, sets priority based on your existing commitments, and updates your daily plan.
 
 If the system maintains context about every project you're working on, it doesn't matter whether Claude or GPT or Gemini does the actual generation. The model is interchangeable. The state is not.
 
@@ -107,7 +107,7 @@ You steer. It drives.
 
 ## The Exponential Thesis
 
-We call this the Self-Steering Method. You set the direction — your goals, your outcomes, your coordinates for what matters right now. The system handles the thousand micro-decisions downstream: what to work on today, how to prioritize incoming requests, when to surface something that needs your attention, when to handle something autonomously.
+We call this the [Self-Steering Method](/blog/the-self-steering-method). You set the direction — your goals, your outcomes, your coordinates for what matters right now. The system handles the thousand micro-decisions downstream: what to work on today, how to prioritize incoming requests, when to surface something that needs your attention, when to handle something autonomously.
 
 This isn't a router. It's not a chatbot. It's not another project management tool with AI bolted on.
 

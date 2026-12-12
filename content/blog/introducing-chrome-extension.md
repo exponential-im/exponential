@@ -46,10 +46,10 @@ Setup takes about two minutes:
 
 The extension is open source — you can inspect the code, contribute, or modify it to fit your workflow.
 
-**[Read the full setup guide](/docs/features/chrome-extension)**
+**[Read the full setup guide](/docs/capture/chrome-extension)**
 
 ## Built for the way you actually work
 
-The best capture tool is the one that's already open. You don't need to leave your browser, open another app, or break your flow. Just speak, annotate, screenshot, and keep going. Everything lands in your Exponential project, organised and ready for review.
+The best capture tool is the one that's already open. You don't need to leave your browser, open another app, or break your flow. Just speak, annotate, screenshot, and keep going. Everything lands in your Exponential project, organised and ready for review. From there, [meetings become draft actions and decisions](/features/meeting-intelligence).
 
 Give it a try and let us know what you think.

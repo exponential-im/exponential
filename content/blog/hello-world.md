@@ -22,3 +22,5 @@ Here's what we'll be writing about:
 ## Stay Tuned
 
 We're just getting started. If you're building an AI-first organization — or thinking about it — we'd love to hear from you.
+
+New here? Start with [why we're building Exponential](/blog/why-we-are-building-exponential), or read [how we give our AI assistant real work without giving it admin rights](/blog/ai-assistant-tickets-not-admin-rights).

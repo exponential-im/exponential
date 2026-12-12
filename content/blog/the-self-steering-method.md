@@ -111,10 +111,10 @@ Self-steering means accepting the division of labor. You decide where to go. The
 
 At Exponential, the Self-Steering Method isn't a blog post framework — it's the product architecture.
 
-- **Coordinates** are your goals and north stars in the app
+- **Coordinates** are your [goals](/features/goals) and north stars in the app
 - **Triage** is the AI agent that reasons about priority across your entire stack — not just displaying tasks, but *ranking* them by leverage against your coordinates
-- **Execution** is daily plans built from your priorities and real calendar, not wishful thinking
-- **Reflection** is the feedback loop where the agent learns what actually worked and adjusts
+- **Execution** is [daily plans](/features/today-view) built from your priorities and real calendar, not wishful thinking
+- **Reflection** is the feedback loop, such as the [weekly review](/features/weekly-plan), where the agent learns what actually worked and adjusts
 
 We're building the engine. You bring the steering wheel.
 
