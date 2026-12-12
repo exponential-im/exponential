@@ -177,6 +177,12 @@ export interface SectionContext {
   participantUserIds: string[];
   /** Ids of the projects the ceremony is scoped to (`CeremonyProject`); empty when it has none. */
   projectIds: string[];
+  /**
+   * Ids of the projects the ceremony's scope rule added (`Ceremony.includeActiveProjects`,
+   * see `../scope.ts`); unset or empty when it has none. Sections that cover
+   * "the projects in scope" read `scopeProjectIds(ctx)`, not `projectIds`.
+   */
+  ruleProjectIds?: string[];
   now: Date;
   /** Base path for links, `/w/<slug>`. */
   workspacePath: string;
