@@ -42,7 +42,7 @@ Here's how it compares:
 | BSL | No (source-available) | Limited | No |
 | Proprietary | No | No | No |
 
-We're in good company. GitLab, Grafana, Mattermost, and Nextcloud all use the AGPL for the same reasons.
+We're in good company. Grafana, Mattermost, and Nextcloud all use the AGPL for the same reasons.
 
 ## What you can do
 
