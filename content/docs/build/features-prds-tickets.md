@@ -66,11 +66,11 @@ Install them once:
 ```bash
 npm install -g exponential-cli@latest
 exponential auth login
-claude plugin marketplace add positonic/skills
+claude plugin marketplace add exponential-im/skills
 claude plugin install syntro-skills@syntrofi
 ```
 
-The `positonic/skills` repository publishes a marketplace named `syntrofi`, which is why the install line ends in `@syntrofi` rather than `@positonic/skills`.
+The `exponential-im/skills` repository publishes a marketplace named `syntrofi`, which is why the install line ends in `@syntrofi` rather than `@exponential-im/skills`.
 
 Then, in a Claude Code session inside your repository, run `/setup-syntro-skills` once. It asks which workspace and product the repository belongs to and records the answer for the other skills.
 
