@@ -72,6 +72,13 @@ import {
 } from "~/lib/databases/csv";
 import { resolveOptionNames, resolvePersonEmails } from "~/server/services/databases/csv";
 import type { PropertyValue } from "~/lib/databases/properties";
+import {
+  joinOpenRounds,
+  lockedPropertiesForRow,
+  propertyInUseByRound,
+  sealedPropertiesOfOpenRounds,
+} from "~/server/services/databases/rounds";
+import { roundProcedures } from "./database-rounds";
 
 /**
  * Databases (ADR-0078): the typed write path for a Database and its Rows.
@@ -366,6 +373,29 @@ function requireProperty(properties: readonly PropertyDef[], key: string): Prope
   return def;
 }
 
+/**
+ * Refuse a write naming a property a round holds (ADR-0092): its answers
+ * reach the row only through the round, so a direct write would either leak
+ * a value before the reveal or overwrite what the round revealed.
+ */
+function assertNotSealed(
+  properties: readonly PropertyDef[],
+  keys: readonly string[],
+  locked: ReadonlyMap<string, string>,
+): void {
+  for (const key of keys) {
+    const def = findProperty(properties, key);
+    if (!def) continue;
+    const why = locked.get(def.id);
+    if (why) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `"${def.name}" can't be written directly: ${why}`,
+      });
+    }
+  }
+}
+
 /** The relation cells of one write, each replacing the row's edges under its property (ADR-0078 §3). */
 async function writeRelations(
   tx: Db,
@@ -400,6 +430,8 @@ async function rowRelations(
 }
 
 export const databaseRouter = createTRPCRouter({
+  ...roundProcedures,
+
   /**
    * Create a database on a page, with a title property. The caller then puts
    * the block in the body: the editor inserts the `database` node, the CLI
@@ -527,6 +559,12 @@ export const databaseRouter = createTRPCRouter({
       await ensurePageAccess(ctx.db, userId, database.page, "edit");
 
       const properties = parseProperties(database.properties);
+      const sealed = await sealedPropertiesOfOpenRounds(ctx.db, database.id);
+      assertNotSealed(
+        properties,
+        Object.entries(input.values).filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k]) => k),
+        new Map([...sealed].map(([id, round]) => [id, `it is sealed in round "${round}"`])),
+      );
       let coerced;
       try {
         coerced = coerceRowValues(properties, input.values);
@@ -557,6 +595,7 @@ export const databaseRouter = createTRPCRouter({
             authorId: userId,
             note: input.note,
           });
+          await joinOpenRounds(tx, database.id, [created.id]);
           return created;
         });
       } catch (error) {
@@ -593,6 +632,7 @@ export const databaseRouter = createTRPCRouter({
       await ensurePageAccess(ctx.db, userId, row.database.page, "edit");
 
       const properties = parseProperties(row.database.properties);
+      assertNotSealed(properties, Object.keys(input.values), await lockedPropertiesForRow(ctx.db, row.id));
       let coerced;
       try {
         coerced = coerceRowValues(properties, input.values);
@@ -789,6 +829,12 @@ export const databaseRouter = createTRPCRouter({
       const properties = parseProperties(database.properties);
       const views = parseViews(database.views);
       const { columns, preview } = resolveCsv(properties, input.csv, input.mapping);
+      const sealed = await sealedPropertiesOfOpenRounds(ctx.db, database.id);
+      assertNotSealed(
+        properties,
+        columns.flatMap((c) => (c.target.kind === "property" ? [c.target.propertyId] : [])),
+        new Map([...sealed].map(([id, round]) => [id, `it is sealed in round "${round}"`])),
+      );
       await resolvePersonEmails(ctx.db, database.workspaceId, columns, preview);
 
       // New columns get real ids now (the preview keyed their cells by
@@ -844,6 +890,7 @@ export const databaseRouter = createTRPCRouter({
           await recordPageRevision(tx, { pageId: page.id, kind: "create", authorId: userId, note: input.note });
           ids.push(page.id);
         }
+        await joinOpenRounds(tx, database.id, ids);
         return ids;
       });
       if (database.page.isPublic && !database.detachedAt) {
@@ -1204,6 +1251,8 @@ export const databaseRouter = createTRPCRouter({
             message: `The ${current.type} property "${current.name}" keeps its type`,
           });
         }
+        const inUse = await propertyInUseByRound(ctx.db, database.id, current.id, "retype");
+        if (inUse) throw new TRPCError({ code: "BAD_REQUEST", message: inUse });
       }
       const nextType = input.type ?? current.type;
       if (input.options && !hasOptions(nextType)) {
@@ -1262,6 +1311,8 @@ export const databaseRouter = createTRPCRouter({
           message: "The title property cannot be removed",
         });
       }
+      const inUse = await propertyInUseByRound(ctx.db, database.id, def.id, "remove");
+      if (inUse) throw new TRPCError({ code: "BAD_REQUEST", message: inUse });
       if (def.type !== "relation") {
         await writeDefinition(ctx.db, database.id, withoutProperty(properties, views, def.id));
         reindex(ctx.db, database.pageId);

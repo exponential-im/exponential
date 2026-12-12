@@ -34,6 +34,7 @@ import { rowValues } from "~/lib/databases/display";
 import type { RowRelations } from "~/lib/databases/relations";
 import { compileRowQuery, type RowQueryRecord } from "./query";
 import { loadRowRelations, relationMarkdown } from "./relations";
+import { sealedCellOverrides } from "./rounds";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -57,6 +58,8 @@ export interface ProjectedRow {
   createdById?: string;
   /** Relation targets by property id, resolved; a relation cell is empty without them. */
   relations?: RowRelations;
+  /** Sealed cells (ADR-0092): Markdown shown instead of the stored value, by property id. */
+  sealed?: Record<string, string>;
 }
 
 /** One database as the projection needs it. */
@@ -86,6 +89,8 @@ function cell(
     return row.href ? `[${title.replace(/([[\]])/g, "\\$1")}](${row.href})` : title;
   }
   if (def.type === "relation") return escapeTableCell(relationMarkdown(row.relations?.[def.id]));
+  const sealed = row.sealed?.[def.id];
+  if (sealed !== undefined) return sealed;
   return cellMarkdown(def, computedValue(def, row) ?? row.properties[def.id], ctx);
 }
 
@@ -119,7 +124,8 @@ export function renderRowHeader(
       const value =
         def.type === "relation"
           ? escapeTableCell(relationMarkdown(row.relations?.[def.id]))
-          : cellMarkdown(def, computedValue(def, row) ?? row.properties[def.id], ctx);
+          : (row.sealed?.[def.id] ??
+            cellMarkdown(def, computedValue(def, row) ?? row.properties[def.id], ctx));
       return `**${escapeTableCell(def.name)}:** ${value || "—"}`;
     })
     .join("\n");
@@ -182,6 +188,7 @@ export async function projectRowPage(
   if (!database) return null;
   const properties = parseProperties(database.properties);
   const relations = await loadRowRelations(db, [page.id], properties, database.workspace.slug);
+  const sealed = await sealedCellOverrides(db, database.id, properties, [page.id]);
   const row: ProjectedRow = {
     id: page.id,
     title: page.title,
@@ -190,6 +197,7 @@ export async function projectRowPage(
     updatedAt: page.updatedAt,
     createdById: page.createdById,
     relations: relations.get(page.id),
+    sealed: sealed.get(page.id),
   };
   const ctx = await personNames(db, [
     { id: database.id, name: database.name, properties, view: { filters: [], hiddenPropertyIds: [], propertyOrder: [] }, rows: [row] },
@@ -332,6 +340,7 @@ export async function expandDatabaseMarkers(
       properties,
       database.workspace.slug,
     );
+    const sealed = await sealedCellOverrides(db, database.id, properties, shown.map((row) => row.id));
     parsed.push({
       id: database.id,
       key,
@@ -347,6 +356,7 @@ export async function expandDatabaseMarkers(
         updatedAt: row.updatedAt,
         createdById: row.createdById,
         relations: relations.get(row.id),
+        sealed: sealed.get(row.id),
       })),
       ...(moreRows ? { moreRows } : {}),
       titlePropertyId: database.titlePropertyId,

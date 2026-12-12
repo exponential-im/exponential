@@ -8,7 +8,7 @@ import {
 } from "@tiptap/react";
 import { Button, UnstyledButton } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconUpload } from "@tabler/icons-react";
+import { IconLock, IconUpload } from "@tabler/icons-react";
 import { api, type RouterOutputs } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { DatabaseNode } from "~/lib/prd/database-node";
@@ -22,6 +22,9 @@ import type { PropertyDraft } from "./PropertyEditorPopover";
 import { ViewControls } from "./ViewControls";
 import { LAYOUT_LABEL, nextViewName, ViewTabs } from "./ViewTabs";
 import { CsvImportDialog } from "./CsvImportDialog";
+import { SealRoundDialog } from "./rounds/SealRoundDialog";
+import { RoundBanner } from "./rounds/RoundBanner";
+import { SealedCell, type SealedCellContext } from "./rounds/SealedCell";
 import type { RelationTarget } from "~/lib/databases/relations";
 import styles from "./DatabaseBlock.module.css";
 
@@ -213,6 +216,89 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
   }, [createRow, databaseId, setRows, utils]);
 
   /** After a schema change: fresh definition and columns, rows re-read through the view. */
+  // Sealed answers (ADR-0092): the rounds on this database as the viewer may
+  // see them, indexed by cell. The latest round on a cell wins. A revealed
+  // `person` cell is an ordinary value again (the reveal copied it into the
+  // row), unless its author may still change it.
+  const [sealing, setSealing] = useState(false);
+  const roundsQuery = api.database.getRounds.useQuery(
+    { id: databaseId ?? "" },
+    { enabled: !!databaseId, staleTime: 5_000 },
+  );
+  const roundsData = roundsQuery.data;
+  const sealedCells = useMemo(() => {
+    const map = new Map<string, SealedCellContext>();
+    for (const round of roundsData?.rounds ?? []) {
+      const firstProp = round.propertyIds[0];
+      for (const [rowId, row] of Object.entries(round.rows)) {
+        for (const propertyId of round.propertyIds) {
+          const cell = row.cells[propertyId];
+          if (!cell) continue;
+          const answeredBy = round.answeredBy[propertyId]?.kind ?? "each";
+          const key = `${rowId}\u0000${propertyId}`;
+          const closed = round.closedAt !== null;
+          if (cell.revealed && answeredBy === "person" && !(round.afterReveal === "CHANGE" && cell.isMine && !closed)) {
+            map.delete(key);
+            continue;
+          }
+          map.set(key, {
+            roundId: round.id,
+            roundName: round.name,
+            viewerId: roundsData?.viewerId ?? "",
+            anonymous: round.anonymous,
+            answeredBy,
+            afterReveal: round.afterReveal,
+            revealScope: round.revealScope,
+            closed,
+            canManage: round.canManage,
+            showRowActions: propertyId === firstProp,
+            cell,
+          });
+        }
+      }
+    }
+    return map;
+  }, [roundsData]);
+  const refreshRounds = useCallback(async () => {
+    if (!databaseId) return;
+    await Promise.all([
+      utils.database.getRounds.invalidate({ id: databaseId }),
+      utils.database.listRows.invalidate({ id: databaseId }),
+    ]);
+  }, [databaseId, utils]);
+  const onRoundError = (e: { message: string }) =>
+    notifications.show({ color: "red", title: "Sealed answers", message: e.message });
+  const answerMutation = api.database.answer.useMutation({ onSettled: refreshRounds, onError: onRoundError });
+  const submitMutation = api.database.submitRound.useMutation({ onSettled: refreshRounds, onError: onRoundError });
+  const revealMutation = api.database.revealRound.useMutation({ onSettled: refreshRounds, onError: onRoundError });
+  const revoteMutation = api.database.revoteRow.useMutation({ onSettled: refreshRounds, onError: onRoundError });
+  const closeMutation = api.database.closeRound.useMutation({ onSettled: refreshRounds, onError: onRoundError });
+  const personName = useCallback(
+    (id: string) => {
+      const p = people.get(id);
+      return p?.name ?? p?.email ?? "Someone";
+    },
+    [people],
+  );
+  const renderSealedCell = useCallback(
+    (row: { id: string }, def: PropertyDef) => {
+      const ctx = sealedCells.get(`${row.id}\u0000${def.id}`);
+      if (!ctx) return null;
+      return (
+        <SealedCell
+          def={def}
+          ctx={ctx}
+          display={{ personName }}
+          onAnswer={(value) => answerMutation.mutate({ roundId: ctx.roundId, rowId: row.id, propertyId: def.id, value })}
+          onRevealRow={() => revealMutation.mutate({ roundId: ctx.roundId, rowId: row.id })}
+          onRevote={() => revoteMutation.mutate({ roundId: ctx.roundId, rowId: row.id })}
+        />
+      );
+    },
+    [sealedCells, personName, answerMutation, revealMutation, revoteMutation],
+  );
+  const openRounds = (roundsData?.rounds ?? []).filter((r) => r.closedAt === null);
+
   const refetchSchema = useCallback(async () => {
     if (!databaseId) return;
     await Promise.all([
@@ -439,6 +525,7 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
         onSearchRelation={searchRelation}
         onCreateOption={onCreateOption}
         editTitleOf={newRowId}
+        renderSealedCell={sealedCells.size > 0 ? renderSealedCell : undefined}
       />
     );
   }
@@ -514,6 +601,19 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
         {database && editable && databaseId ? (
           <UnstyledButton
             className={styles.controlButton}
+            aria-label="Seal answers"
+            title="Seal answers: people answer before they see each other's answers"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSealing(true);
+            }}
+          >
+            <IconLock size={16} stroke={1.5} />
+          </UnstyledButton>
+        ) : null}
+        {database && editable && databaseId ? (
+          <UnstyledButton
+            className={styles.controlButton}
             aria-label="Import CSV"
             title="Import rows from a CSV"
             onClick={(e) => {
@@ -539,7 +639,31 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
           </Button>
         ) : null}
       </div>
+      {roundsData
+        ? openRounds.map((round) => (
+            <RoundBanner
+              key={round.id}
+              round={round}
+              viewerId={roundsData.viewerId}
+              personName={personName}
+              busy={submitMutation.isPending || revealMutation.isPending || closeMutation.isPending}
+              onSubmit={() => submitMutation.mutate({ roundId: round.id })}
+              onReveal={() => revealMutation.mutate({ roundId: round.id })}
+              onClose={() => closeMutation.mutate({ roundId: round.id })}
+            />
+          ))
+        : null}
       {body}
+      {database && databaseId && editable ? (
+        <SealRoundDialog
+          opened={sealing}
+          onClose={() => setSealing(false)}
+          databaseId={databaseId}
+          properties={database.properties}
+          people={people}
+          onCreated={() => void refreshRounds()}
+        />
+      ) : null}
       {database && databaseId ? (
         <CsvImportDialog
           databaseId={databaseId}
