@@ -67,12 +67,12 @@ Install them once:
 npm install -g exponential-cli@latest
 exponential auth login
 claude plugin marketplace add exponential-im/skills
-claude plugin install syntro-skills@syntrofi
+claude plugin install expo-skills@exponential
 ```
 
-The `exponential-im/skills` repository publishes a marketplace named `syntrofi`, which is why the install line ends in `@syntrofi` rather than `@exponential-im/skills`.
+The `exponential-im/skills` repository publishes a marketplace named `exponential`, which is why the install line ends in `@exponential` rather than `@exponential-im/skills`.
 
-Then, in a Claude Code session inside your repository, run `/setup-syntro-skills` once. It asks which workspace and product the repository belongs to and records the answer for the other skills.
+Then, in a Claude Code session inside your repository, run `/setup-expo-skills` once. It asks which workspace and product the repository belongs to and records the answer for the other skills.
 
 **Plan, in one session:**
 
