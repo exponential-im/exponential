@@ -166,6 +166,7 @@ model User {
   transcriptionSessions          TranscriptionSession[]
   exercises                      UserExercise[]
   verificationTokens             VerificationToken[]
+  extraEmails                    UserEmail[]
   whatsappConversations          WhatsAppConversation[]
   whatsappGatewaySessions        WhatsAppGatewaySession[]
   workflows                      Workflow[]
@@ -357,6 +358,28 @@ model User {
   decisionApprovalResponses   DecisionApprover[]                @relation("DecisionApproverRespondedBy")
   decisionApproversAdded      DecisionApprover[]                @relation("DecisionApproverAddedBy")
   decisionComments            DecisionComment[]                 @relation("DecisionCommentAuthor")
+}
+
+/// An extra email address a user owns besides their account email, added on
+/// Settings → Profile → Emails (ticket loud.shore). It counts only once
+/// `verifiedAt` is set, by the owner opening the link sent to it. Email-in
+/// accepts mail From a verified address as this user. One verified owner per
+/// address, enforced in `services/userEmails` under an advisory lock; an
+/// address can never be another user's account email.
+model UserEmail {
+  id             String    @id @default(cuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Lowercased and trimmed.
+  email          String
+  verifiedAt     DateTime?
+  /// sha256 of the pending verification token; cleared once verified.
+  tokenHash      String?   @unique
+  tokenExpiresAt DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@unique([userId, email])
+  @@index([email])
 }
 
 model VerificationToken {
