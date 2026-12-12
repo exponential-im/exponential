@@ -117,6 +117,8 @@ You need both. But most people only have the inventory system and wonder why not
 
 → *See the complete framework: [The Founder Operating System in the AI Era](/learn/founder-operating-system)*
 
+→ *Compare a focused issue tracker with a wider system: [Exponential vs Linear](/compare/linear)*
+
 ---
 
 *Exponential is an execution system, not just a task manager. [Try it free](/signin) — no credit card required.*
