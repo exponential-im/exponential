@@ -7,6 +7,7 @@ import { TEXT_LIMITS, boundedText } from "~/lib/text-limits";
 import { databaseMarker } from "~/lib/databases/marker";
 import {
   ADDABLE_PROPERTY_TYPES,
+  databaseViewSchema,
   databaseViewSettingsSchema,
   defaultTitleProperty,
   findProperty,
@@ -44,6 +45,9 @@ import { deleteDatabase } from "~/server/services/databases/lifecycle";
 import { rowValues } from "~/server/services/databases/projection";
 import {
   compileRowQuery,
+  compileTotalsQuery,
+  isTotalable,
+  readTotals,
   cursorFromOffset,
   offsetFromCursor,
   RowQueryError,
@@ -72,6 +76,16 @@ import {
 } from "~/lib/databases/csv";
 import { resolveOptionNames, resolvePersonEmails } from "~/server/services/databases/csv";
 import type { PropertyValue } from "~/lib/databases/properties";
+import {
+  expandedFormulaSize,
+  FormulaError,
+  findFormulaCycle,
+  MAX_EXPANDED_FORMULA_SIZE,
+  formulaReferences,
+  formulaText,
+  parseFormula,
+  withFormulaValues,
+} from "~/lib/databases/formula";
 
 /**
  * Databases (ADR-0078): the typed write path for a Database and its Rows.
@@ -138,9 +152,10 @@ async function loadDatabase(db: PrismaClient, id: string): Promise<DatabaseRow> 
 function presentDatabase(database: DatabaseRow) {
   const { page, properties, views: storedViews, workspace: _workspace, ...rest } = database;
   const views = parseViews(storedViews);
+  const definition = parseProperties(properties);
   return {
     ...rest,
-    properties: parseProperties(properties),
+    properties: definition.map((def) => presentProperty(def, definition)),
     views,
     /** @deprecated The first of `views`; removed in the release after V5. */
     view: views[0]!,
@@ -148,10 +163,14 @@ function presentDatabase(database: DatabaseRow) {
   };
 }
 
-/** A row as callers see it: typed values, and its relation targets resolved (empty lists when none). */
-function presentRow(row: RowRecord, relations: RowRelations = {}) {
+/**
+ * A row as callers see it: typed values — formula values computed from the
+ * others, never stored (ADR-0089 §4) — and its relation targets resolved
+ * (empty lists when none).
+ */
+function presentRow(row: RowRecord, definition: readonly PropertyDef[], relations: RowRelations = {}) {
   const { properties, ...rest } = row;
-  return { ...rest, values: rowValues(properties), relations };
+  return { ...rest, values: withFormulaValues(definition, rowValues(properties)), relations };
 }
 
 /** A typed rejection → BAD_REQUEST naming the property; anything else passes through. */
@@ -160,6 +179,33 @@ function asTRPCError(error: unknown): never {
     throw new TRPCError({ code: "BAD_REQUEST", message: error.message, cause: error });
   }
   throw error;
+}
+
+/**
+ * A view's column totals over its filtered set. A total that no longer
+ * compiles (its property was retyped) reads as empty rather than failing the
+ * whole read.
+ */
+async function viewTotals(
+  db: PrismaClient,
+  databaseId: string,
+  properties: readonly PropertyDef[],
+  view: DatabaseViewSettings,
+  spec: { propertyId: string; fn: "count" | "sum" | "avg" | "min" | "max" }[],
+): Promise<Record<string, number | null>> {
+  const usable = spec.filter(({ propertyId, fn }) => {
+    const def = properties.find((p) => p.id === propertyId);
+    return def && (fn === "count" || isTotalable(def));
+  });
+  if (usable.length === 0) return readTotals(spec, undefined);
+  try {
+    const [row] = await db.$queryRaw<Record<string, unknown>[]>(
+      compileTotalsQuery({ databaseId, properties, view }, usable),
+    );
+    return { ...readTotals(spec, undefined), ...readTotals(usable, row) };
+  } catch (error) {
+    asTRPCError(error);
+  }
 }
 
 /** A view to save or query with: every property it names must exist. */
@@ -173,6 +219,15 @@ function assertViewResolves(
       code: "BAD_REQUEST",
       message: `The view names a property this database does not have: "${unknown}"`,
     });
+  }
+  for (const [propertyId, fn] of Object.entries(view.totals ?? {})) {
+    const def = properties.find((p) => p.id === propertyId);
+    if (def && fn !== "count" && !isTotalable(def)) {
+      throw new TRPCError({
+        code: "BAD_REQUEST",
+        message: `A ${fn} total needs a number or formula property; "${def.name}" is ${def.type}`,
+      });
+    }
   }
 }
 
@@ -215,6 +270,60 @@ const creatableTypeInput = propertyTypeSchema.refine(
   (type): type is PropertyType => type !== "title",
   { message: "A property cannot be given this type here" },
 );
+
+/** Formula text as people and agents write it. */
+const formulaInput = z.string().trim().min(1).max(2000);
+
+/**
+ * `text` parsed against the schema — every `prop("…")` resolved to an id and
+ * a number or formula property — and checked for a cycle through `def`.
+ * BAD_REQUEST naming the property at fault (ADR-0089 §4).
+ */
+function parseFormulaOrThrow(text: string, properties: readonly PropertyDef[], def: Pick<PropertyDef, "id" | "name">) {
+  try {
+    const expression = parseFormula(text, properties.filter((p) => p.id !== def.id));
+    const cycle = findFormulaCycle(properties, { id: def.id, name: def.name, expression });
+    if (cycle) {
+      throw new FormulaError(`The formula would refer to itself through "${cycle}"`, cycle);
+    }
+    // With the formulas it reads inlined, this is what every sort, filter and total compiles.
+    const candidate = [...properties.filter((p) => p.id !== def.id), { ...def, type: "formula" as const, formula: { expression } }];
+    if (expandedFormulaSize(expression, candidate) > MAX_EXPANDED_FORMULA_SIZE) {
+      throw new FormulaError(
+        "The formula is too large once the formulas it reads are included; read fewer formulas, or read each one once",
+      );
+    }
+    return expression;
+  } catch (error) {
+    if (error instanceof FormulaError) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: `Formula "${def.name}": ${error.message}`, cause: error });
+    }
+    throw error;
+  }
+}
+
+/**
+ * Refuse a change to `def` while a formula reads it, naming the formula: its
+ * value would go empty on every row without anyone deciding that.
+ */
+function assertNotReadByFormula(properties: readonly PropertyDef[], def: PropertyDef, change: string): void {
+  const reader = properties.find(
+    (p) => p.id !== def.id && p.formula && formulaReferences(p.formula.expression).includes(def.id),
+  );
+  if (reader) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `The formula "${reader.name}" reads "${def.name}"; change the formula before you ${change}`,
+    });
+  }
+}
+
+/** A property as callers see it: a formula also carries its text, with the current names. */
+function presentProperty(def: PropertyDef, properties: readonly PropertyDef[]) {
+  return def.formula
+    ? { ...def, formula: { ...def.formula, text: formulaText(def.formula.expression, properties) } }
+    : def;
+}
 
 /** A CSV file as text. Two megabytes and two thousand rows is well past what a page's table is for. */
 const CSV_MAX_BYTES = 2_000_000;
@@ -568,7 +677,7 @@ export const databaseRouter = createTRPCRouter({
         await publishOnePage(ctx.db, row.id);
       }
       reindex(ctx.db, database.pageId, row.id);
-      return presentRow(row, await rowRelations(ctx.db, row.id, properties, database.workspace.slug));
+      return presentRow(row, properties, await rowRelations(ctx.db, row.id, properties, database.workspace.slug));
     }),
 
   /**
@@ -646,6 +755,7 @@ export const databaseRouter = createTRPCRouter({
       reindex(ctx.db, row.database.pageId, row.id);
       return presentRow(
         updated,
+        properties,
         await rowRelations(ctx.db, row.id, properties, row.database.workspace.slug),
       );
     }),
@@ -702,8 +812,12 @@ export const databaseRouter = createTRPCRouter({
       const database = await loadDatabase(ctx.db, input.id);
       await ensurePageAccess(ctx.db, ctx.session.user.id, database.page, "view");
       const properties = parseProperties(database.properties);
-      const view = input.view ?? resolveView(parseViews(database.views), input.viewId);
+      const saved = resolveView(parseViews(database.views), input.viewId);
+      const view = input.view ?? saved;
       if (input.view) assertViewResolves(properties, input.view);
+      // Column totals are a setting of the saved view, taken over whatever
+      // filters this read uses, across every matching row (ADR-0089 §4).
+      const totalsSpec = Object.entries(saved.totals ?? {}).map(([propertyId, fn]) => ({ propertyId, fn }));
 
       let rows: RowQueryRecord[];
       let offset: number;
@@ -730,9 +844,10 @@ export const databaseRouter = createTRPCRouter({
         database.workspace.slug,
       );
       return {
-        rows: slice.map((row) => presentRow(row, relations.get(row.id))),
+        rows: slice.map((row) => presentRow(row, properties, relations.get(row.id))),
         nextCursor: hasMore ? cursorFromOffset(offset + input.limit) : null,
         columns: visibleProperties(properties, view).map((p) => p.id),
+        ...(totalsSpec.length ? { totals: await viewTotals(ctx.db, database.id, properties, view, totalsSpec) } : {}),
       };
     }),
 
@@ -990,6 +1105,8 @@ export const databaseRouter = createTRPCRouter({
           hiddenPropertyIds: z.string().array().optional(),
           propertyOrder: z.string().array().optional(),
           columnWidths: databaseViewSettingsSchema.shape.columnWidths,
+          /** Column totals by property id: count (any column) or sum, avg, min, max (number or formula). */
+          totals: databaseViewSchema.shape.totals,
         }),
       }),
     )
@@ -1080,6 +1197,8 @@ export const databaseRouter = createTRPCRouter({
         description: boundedText("Description", TEXT_LIMITS.SHORT).optional(),
         options: optionInput.array().optional(),
         relation: relationInput.optional(),
+        /** `formula` only: e.g. `prop("Price") * prop("Qty")`, resolved to property ids. */
+        formula: formulaInput.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -1090,6 +1209,12 @@ export const databaseRouter = createTRPCRouter({
       const views = parseViews(database.views);
 
       assertUniquePropertyName(properties, input.name);
+      if (input.formula !== undefined && input.type !== "formula") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "A formula applies to formula properties only" });
+      }
+      if (input.type === "formula" && input.formula === undefined) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: 'A formula property needs its formula, e.g. prop("Price") * prop("Qty")' });
+      }
       if (input.options && !hasOptions(input.type)) {
         throw new TRPCError({
           code: "BAD_REQUEST",
@@ -1151,6 +1276,9 @@ export const databaseRouter = createTRPCRouter({
           : {}),
         ...(relation ? { relation } : {}),
       };
+      if (input.type === "formula") {
+        def.formula = { expression: parseFormulaOrThrow(input.formula!, properties, def) };
+      }
       // Every view grows by the new column (an empty order keeps following
       // definition order, so it shows last there anyway).
       const reverse = await ctx.db.$transaction(async (tx) => {
@@ -1170,7 +1298,7 @@ export const databaseRouter = createTRPCRouter({
       reindex(ctx.db, database.pageId);
       if (reverse && target) reindex(ctx.db, target.pageId);
       // Only what changed (D-0104): callers re-read the database when they need it.
-      return { property: def, reverse };
+      return { property: presentProperty(def, [...properties, def]), reverse };
     }),
 
   /**
@@ -1189,6 +1317,8 @@ export const databaseRouter = createTRPCRouter({
         type: addableTypeInput.optional(),
         /** The full option list; an option left out is removed (rows keep the old id). */
         options: optionInput.array().optional(),
+        /** A formula property's new formula, e.g. `prop("Price") * prop("Qty")`. */
+        formula: formulaInput.optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -1198,12 +1328,17 @@ export const databaseRouter = createTRPCRouter({
       const current = requireProperty(properties, input.propertyId);
 
       if (input.type !== undefined && input.type !== current.type) {
-        if (current.type === "title" || current.type === "relation") {
+        if (current.type === "title" || current.type === "relation" || current.type === "formula") {
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: `The ${current.type} property "${current.name}" keeps its type`,
           });
         }
+        // A formula reads numbers: a number it reads stays one.
+        if (current.type === "number") assertNotReadByFormula(properties, current, "change its type");
+      }
+      if (input.formula !== undefined && current.type !== "formula") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "A formula applies to formula properties only" });
       }
       const nextType = input.type ?? current.type;
       if (input.options && !hasOptions(nextType)) {
@@ -1232,12 +1367,14 @@ export const databaseRouter = createTRPCRouter({
       } else {
         delete next.options;
       }
+      if (input.formula !== undefined) {
+        next.formula = { expression: parseFormulaOrThrow(input.formula, properties, next) };
+      }
 
-      await writeDefinition(ctx.db, database.id, {
-        properties: properties.map((p) => (p.id === current.id ? next : p)),
-      });
+      const written = properties.map((p) => (p.id === current.id ? next : p));
+      await writeDefinition(ctx.db, database.id, { properties: written });
       reindex(ctx.db, database.pageId);
-      return { property: next };
+      return { property: presentProperty(next, written) };
     }),
 
   /**
@@ -1262,6 +1399,7 @@ export const databaseRouter = createTRPCRouter({
           message: "The title property cannot be removed",
         });
       }
+      assertNotReadByFormula(properties, def, "remove it");
       if (def.type !== "relation") {
         await writeDefinition(ctx.db, database.id, withoutProperty(properties, views, def.id));
         reindex(ctx.db, database.pageId);

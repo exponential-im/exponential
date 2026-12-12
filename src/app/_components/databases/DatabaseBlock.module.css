@@ -85,6 +85,46 @@
   color: var(--color-text-muted);
 }
 
+/* Column totals (ADR-0089 §4): one row under the body, quieter than the cells. */
+.totalsRow td {
+  border-top: 1px solid var(--color-border-primary);
+}
+
+.totalCell {
+  padding: 6px 8px;
+  font-size: 13px;
+  text-align: right;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.totalLabel {
+  color: var(--color-text-muted);
+}
+
+.totalButton {
+  width: 100%;
+  text-align: right;
+  font-size: 13px;
+  color: var(--color-text-primary);
+  border-radius: var(--radius-sm);
+}
+
+.totalButton:hover {
+  background: var(--color-bg-hover);
+}
+
+/* "Calculate" shows only while the footer is hovered, as in Notion. */
+.totalPlaceholder {
+  color: var(--color-text-muted);
+  opacity: 0;
+}
+
+.totalsRow:hover .totalPlaceholder,
+.totalButton:focus-visible .totalPlaceholder {
+  opacity: 1;
+}
+
 .meta {
   margin-left: 6px;
   font-size: 13px;

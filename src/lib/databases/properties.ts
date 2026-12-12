@@ -251,6 +251,11 @@ const REGISTRY: Record<PropertyType, PropertyKind> = {
     validate: (def, raw) => computed.validate(def, raw),
     markdown: (def, value, ctx) => person.markdown(def, value, ctx),
   },
+  // Computed when read from the row's numbers (ADR-0089 §4); never written.
+  formula: {
+    validate: (def) => reject(`is a formula; its value is computed from the row and cannot be written`),
+    markdown: (_def, value) => String(value),
+  },
 };
 
 /**

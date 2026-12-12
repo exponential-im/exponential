@@ -8,6 +8,7 @@ import {
   IconLetterCase,
   IconLink,
   IconList,
+  IconMathFunction,
   IconSquareCheck,
   IconUser,
   IconUserCircle,
@@ -30,6 +31,7 @@ export const PROPERTY_TYPE_ICONS: Record<PropertyType, Icon> = {
   createdTime: IconClock,
   lastEditedTime: IconClock,
   createdBy: IconUserCircle,
+  formula: IconMathFunction,
 };
 
 export { ADD_COLUMN_WIDTH, columnWidth } from "~/lib/databases/presentation";
