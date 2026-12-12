@@ -9,7 +9,6 @@ import {
   IconChecklist,
   IconCircleCheck,
   IconFileText,
-  IconLayersIntersect,
   IconMessage,
   IconPlus,
   IconSortAscending,
@@ -20,8 +19,8 @@ import { ActionIcon, Tooltip } from "@mantine/core";
 import { format, formatDistanceToNow, isAfter, isBefore, isSameDay, startOfDay } from "date-fns";
 import { api, type RouterOutputs } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
-import { ProjectTimeline } from "./ProjectTimeline";
 import { ProjectStatusUpdate } from "./ProjectStatusUpdate";
+import { ProjectMilestones } from "./ProjectMilestones";
 import { CreateGoalModal } from "./CreateGoalModal";
 import { CreateActionModal } from "./CreateActionModal";
 import { CeremonyIconTile } from "./ceremonies/CeremonyIcon";
@@ -223,7 +222,7 @@ export function ProjectOverview({ project, goals }: ProjectOverviewProps) {
   return (
     <div className={styles.dashboard}>
       <div className={styles.dashboardMain}>
-        {/* ── 4. Status: done, next, and the full log ─────── */}
+        {/* ── 4. Status: the update, milestones, done, next, and the full log ── */}
         <section className={styles.section}>
           <div className={styles.sectionHead}>
             <div className={styles.sectionTitle}>
@@ -233,6 +232,11 @@ export function ProjectOverview({ project, goals }: ProjectOverviewProps) {
           </div>
           <div className={styles.sectionBodyFlush}>
             <ProjectStatusUpdate projectId={project.id} />
+            <ProjectMilestones
+              projectStart={project.startDate ?? project.createdAt}
+              projectDue={project.endDate}
+              goals={goals}
+            />
             <div className={styles.statusSubhead}>
               <IconCircleCheck size={13} className={styles.sectionTitleIcon} />
               {doneGroup && !doneGroup.isToday
@@ -525,17 +529,6 @@ export function ProjectOverview({ project, goals }: ProjectOverviewProps) {
               </div>
             )}
           </div>
-        </section>
-
-        {/* ── 2. Timeline ─────────────────────────────────── */}
-        <section className={styles.section}>
-          <div className={styles.sectionHead}>
-            <div className={styles.sectionTitle}>
-              <IconLayersIntersect size={14} className={styles.sectionTitleIcon} />
-              Timeline
-            </div>
-          </div>
-          <ProjectTimeline projectId={project.id} />
         </section>
 
         {/* ── 2b. Ceremonies ──────────────────────────────── */}
