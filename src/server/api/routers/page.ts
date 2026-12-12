@@ -271,9 +271,11 @@ async function ensureMayChangeGrant(
 }
 
 /**
- * Pages that can't be made invite-only (ADR-0069): a Workspace update's body
- * and a ceremony occurrence's notes canvas are shared surfaces by design —
- * reviewers and ceremony participants must keep reaching them.
+ * Pages whose invite-only switch is not the page's own (ADR-0069): a
+ * Workspace update's body is a shared surface by design, and a ceremony
+ * occurrence's notes canvas is invite-only exactly when its ceremony is
+ * private to participants (`services/ceremonies/pageAccess.ts`, ADR-0069
+ * amendment 2026-12-03) — set on the ceremony, never page by page.
  */
 async function inviteOnlyBlocker(
   db: PrismaClient,
@@ -287,7 +289,9 @@ async function inviteOnlyBlocker(
     },
   });
   if (page?.workspaceUpdate) return "A workspace update can't be invite-only.";
-  if (page?.ceremonyOccurrence) return "Ceremony notes can't be invite-only.";
+  if (page?.ceremonyOccurrence) {
+    return "Ceremony notes follow the ceremony's \"Private to participants\" setting.";
+  }
   return null;
 }
 
@@ -2084,6 +2088,19 @@ export const pageRouter = createTRPCRouter({
         const blocker = await inviteOnlyBlocker(ctx.db, page.id);
         if (blocker) {
           throw new TRPCError({ code: "BAD_REQUEST", message: blocker });
+        }
+      } else {
+        // A private ceremony's notes stay private until its owner turns the
+        // setting off on the ceremony; opening one page would undo it there.
+        const notesOf = await ctx.db.ceremonyOccurrence.findUnique({
+          where: { notesPageId: page.id },
+          select: { id: true },
+        });
+        if (notesOf) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Ceremony notes follow the ceremony's \"Private to participants\" setting.",
+          });
         }
       }
       return ctx.db.knowledgePage.update({

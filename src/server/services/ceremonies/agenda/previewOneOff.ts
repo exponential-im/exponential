@@ -82,6 +82,7 @@ export async function previewOneOffAgenda(
     // Matches the booking: a one-off carries only its ticked sections.
     includeProjects: false,
     autoExtractOutputs: false,
+    privateToParticipants: false,
     matrixRoomId: null,
     meetingUrl: null,
     isActive: true,

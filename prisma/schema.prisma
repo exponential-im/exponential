@@ -2882,6 +2882,11 @@ model Ceremony {
   /// ceremony's occurrences, instead of waiting for someone to press the
   /// button. Drafts only; a person still reviews them (ADR-0007).
   autoExtractOutputs Boolean   @default(false)
+  /// The pages this ceremony makes for its occurrences (the notes canvas and
+  /// the pre-read) are invite-only, shared with the participants and the
+  /// owner and nobody else (ADR-0069 amendment, 2026-12-03). Only the owner
+  /// changes it, or who takes part while it is on.
+  privateToParticipants Boolean @default(false)
   isActive        Boolean      @default(true)
   /// An ad hoc meeting scheduled from a project (ADR-0059 amendment,
   /// 2026-10-07): no cadence rule, exactly one occurrence, never listed with
