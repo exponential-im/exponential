@@ -547,6 +547,8 @@
   border-radius: var(--radius-md);
   background: var(--color-bg-primary);
 }
+/* Focusable only so its shortcuts keep working; not a tab stop. */
+.statusComposer:focus { outline: none; }
 .healthPicker { display: flex; flex-wrap: wrap; gap: 6px; }
 .healthOption {
   display: inline-flex;
