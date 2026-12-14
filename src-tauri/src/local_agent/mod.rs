@@ -8,7 +8,7 @@
 //!   * `run_api` is the app's claim API. The app owns run state.
 //!   * `keychain` holds the runner key, bound to this shell's own origin. The
 //!     page hands the secret in once and never gets it back.
-//!   * `runner` works one claimed run.
+//!   * `runner` works one claimed run; `events` is the transcript it sends.
 //!
 //! This file is the wiring: the IPC commands Settings calls, and the thread
 //! that polls for runs while the app is open.
@@ -18,6 +18,7 @@
 
 mod claude;
 mod driver;
+mod events;
 mod keychain;
 mod run_api;
 mod runner;
@@ -34,7 +35,7 @@ use tauri::{Manager, Url};
 use driver::{Driver, DriverState};
 use keychain::{KeyStore, OsKeychain, StoredKey};
 use run_api::{ApiError, HttpRunApi};
-use runner::RunContext;
+use runner::{RunContext, SystemClock};
 
 /// How often the runner asks the app for a queued run.
 const POLL_INTERVAL: Duration = Duration::from_secs(15);
@@ -274,10 +275,11 @@ fn work_queued_runs(shared: &Shared, key: &StoredKey, instance_url: &mut String)
             instance_url,
             runner_key: &key.secret,
             work_root: &shared.work_root,
+            clock: &SystemClock,
         };
         match runner::work_next_run(&api, shared.driver.as_ref(), &context) {
             Ok(Some(outcome)) => {
-                eprintln!("[local-agent] run {} ended {:?}", outcome.run_id, outcome.status);
+                eprintln!("[local-agent] run {} ended {:?}", outcome.run_id, outcome.end);
             }
             Ok(None) => return,
             Err(ApiError::Moved { location }) => {
@@ -471,10 +473,11 @@ mod tests {
             instance_url: url.trim_end_matches('/'),
             runner_key: secret.trim(),
             work_root: root.path(),
+            clock: &SystemClock,
         };
         let mut worked = 0;
         while let Some(outcome) = runner::work_next_run(&api, &driver, &context).expect("the app must answer") {
-            println!("run {} for \"{}\" ended {:?}", outcome.run_id, outcome.action_name, outcome.status);
+            println!("run {} for \"{}\" ended {:?}", outcome.run_id, outcome.action_name, outcome.end);
             worked += 1;
         }
         println!("worked {worked} run(s)");

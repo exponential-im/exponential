@@ -1,14 +1,26 @@
-//! Working one claimed run: claim, run the CLI, report (ADR-0091 §1).
+//! Working one claimed run: claim, run the CLI, keep the app informed, report
+//! (ADR-0091 §1).
 //!
 //! Vendor-neutral by construction: this file knows a `Driver` and a `RunApi`
 //! and nothing about any CLI. The app owns run state; the runner only reports.
+//!
+//! While the session works, one loop does three things in turn:
+//!
+//!   * it reads the session's next event and notes it in the transcript;
+//!   * every few seconds it sends the transcript's new events, at most 200 a
+//!     call. A call that fails keeps its events, and they go out again;
+//!   * every 15 seconds it sends a heartbeat. The app times out a run that is
+//!     silent for five minutes. A heartbeat that says the run is no longer
+//!     RUNNING means the owner cancelled it: the CLI is stopped and nothing
+//!     more is reported.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::driver::{AgentEvent, Driver, McpServer, Next, TurnRequest, Usage};
+use super::driver::{AgentEvent, Driver, McpServer, Next, Session, TurnRequest, Usage};
+use super::events::EventLog;
 use super::run_api::{
     clip, ApiError, ClaimedRun, FinishInput, FinishStatus, RunApi, MAX_ERROR_CHARS, MAX_SUMMARY_CHARS,
 };
@@ -18,6 +30,37 @@ pub const MCP_SERVER_NAME: &str = "exponential";
 
 /// How long one wait for the session's next event lasts.
 const EVENT_WAIT: Duration = Duration::from_millis(500);
+
+/// How often new transcript events go to the app.
+const SEND_EVENTS_EVERY: Duration = Duration::from_secs(2);
+
+/// How often a working run tells the app it is alive. The app wants one sign
+/// of life a minute at least; this also bounds how long a cancelled run's CLI
+/// keeps going.
+const HEARTBEAT_EVERY: Duration = Duration::from_secs(15);
+
+/// How many times the last events and the final report are tried when the app
+/// does not answer, and the wait before the second try. Each wait doubles.
+const REPORT_ATTEMPTS: u32 = 4;
+const REPORT_FIRST_WAIT: Duration = Duration::from_secs(2);
+
+/// Time, so that tests can run a three-minute session in no time.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+    fn sleep(&self, duration: Duration);
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
 
 /// What the runner needs to work runs for one instance.
 pub struct RunContext<'a> {
@@ -29,16 +72,29 @@ pub struct RunContext<'a> {
     pub runner_key: &'a str,
     /// Where per-run directories are made.
     pub work_root: &'a Path,
+    pub clock: &'a dyn Clock,
+}
+
+/// How a claimed run ended on this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunEnd {
+    /// The runner told the app how the run ended.
+    Reported(FinishStatus),
+    /// The app said the run is no longer this runner's to work (the owner
+    /// cancelled it). The CLI was stopped and nothing was reported.
+    Stopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOutcome {
     pub run_id: String,
     pub action_name: String,
-    pub status: FinishStatus,
+    pub end: RunEnd,
 }
 
 /// Claim one run and work it to the end. `Ok(None)` when nothing was queued.
+///
+/// One run at a time: this returns only when the run it claimed is over.
 pub fn work_next_run(
     api: &dyn RunApi,
     driver: &dyn Driver,
@@ -47,13 +103,8 @@ pub fn work_next_run(
     let Some(run) = api.claim(context.runner_id)? else {
         return Ok(None);
     };
-    let outcome = work_run(driver, context, &run);
-    api.finish(&run.id, context.runner_id, &outcome)?;
-    Ok(Some(RunOutcome {
-        run_id: run.id,
-        action_name: run.action.name,
-        status: outcome.status,
-    }))
+    let end = work_run(api, driver, context, &run)?;
+    Ok(Some(RunOutcome { run_id: run.id, action_name: run.action.name, end }))
 }
 
 fn failed(error: impl Into<String>) -> FinishInput {
@@ -65,41 +116,194 @@ fn failed(error: impl Into<String>) -> FinishInput {
     }
 }
 
-/// Run the CLI for one claimed run and decide what to report.
-fn work_run(driver: &dyn Driver, context: &RunContext<'_>, run: &ClaimedRun) -> FinishInput {
+/// What the session said about its own turn.
+#[derive(Default)]
+struct Turn {
+    last_text: Option<String>,
+    result: Option<String>,
+    error: Option<String>,
+    usage: Option<Value>,
+}
+
+impl Turn {
+    fn note(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::Text(text) => self.last_text = Some(text),
+            AgentEvent::Error(message) => self.error = Some(message),
+            AgentEvent::Done { model, result, usage, .. } => {
+                self.result = result;
+                self.usage = Some(usage_payload(model.as_deref(), &usage));
+            }
+            AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. } => {}
+        }
+    }
+
+    /// The report for a turn that ran to its end.
+    fn into_report(self) -> FinishInput {
+        let summary = self.result.or(self.last_text).map(|text| clip(&text, MAX_SUMMARY_CHARS));
+        match self.error {
+            Some(error) => FinishInput { summary, usage: self.usage, ..failed(error) },
+            None => FinishInput { status: FinishStatus::Succeeded, summary, error: None, usage: self.usage },
+        }
+    }
+}
+
+/// Run the CLI for one claimed run, keep the app informed, and report the end.
+fn work_run(
+    api: &dyn RunApi,
+    driver: &dyn Driver,
+    context: &RunContext<'_>,
+    run: &ClaimedRun,
+) -> Result<RunEnd, ApiError> {
+    let report = match watch_session(api, driver, context, run) {
+        Watched::Ended(report) => report,
+        Watched::Lost => return Ok(RunEnd::Stopped),
+    };
+    let status = report.status;
+    match with_retries(context.clock, || api.finish(&run.id, context.runner_id, &report)) {
+        Ok(()) => Ok(RunEnd::Reported(status)),
+        // A cancel that landed while the session was ending.
+        Err(error) if error.means_the_run_is_lost() => Ok(RunEnd::Stopped),
+        Err(error) => Err(error),
+    }
+}
+
+enum Watched {
+    /// The session is over; this is what to report.
+    Ended(FinishInput),
+    /// The run is no longer this runner's. The CLI is stopped.
+    Lost,
+}
+
+fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>, run: &ClaimedRun) -> Watched {
     let dirs = match RunDirs::create(context.work_root, &run.id) {
         Ok(dirs) => dirs,
-        Err(e) => return failed(format!("could not make a scratch directory: {e}")),
+        Err(e) => return Watched::Ended(failed(format!("could not make a scratch directory: {e}"))),
     };
     let mut session = match driver.run_turn(turn_request(context, run, &dirs)) {
         Ok(session) => session,
-        Err(e) => return failed(e),
+        Err(e) => return Watched::Ended(failed(e)),
     };
 
-    let mut last_text: Option<String> = None;
-    let mut result: Option<String> = None;
-    let mut error: Option<String> = None;
-    let mut usage: Option<Value> = None;
+    let clock = context.clock;
+    let mut reporter = Reporter {
+        api,
+        run_id: &run.id,
+        runner_id: context.runner_id,
+        log: EventLog::starting_at(run.next_seq.unwrap_or(1)),
+    };
+    let mut turn = Turn::default();
+    let mut last_heartbeat = clock.now();
+    let mut last_send = clock.now();
     loop {
         match session.next(EVENT_WAIT) {
-            Next::Idle => continue,
+            Next::Idle => {}
             Next::Closed => break,
-            Next::Event(AgentEvent::Text(text)) => last_text = Some(text),
-            Next::Event(AgentEvent::Error(message)) => error = Some(message),
-            Next::Event(AgentEvent::Done { model, result: answer, usage: reported, .. }) => {
-                result = answer;
-                usage = Some(usage_payload(model.as_deref(), &reported));
+            Next::Event(event) => {
+                reporter.log.record(&event);
+                turn.note(event);
             }
-            Next::Event(AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }) => {}
+        }
+        let now = clock.now();
+        let mut still_ours = true;
+        if now.duration_since(last_send) >= SEND_EVENTS_EVERY {
+            last_send = now;
+            still_ours = reporter.send_events();
+        }
+        if still_ours && now.duration_since(last_heartbeat) >= HEARTBEAT_EVERY {
+            last_heartbeat = now;
+            still_ours = reporter.heartbeat();
+        }
+        if !still_ours {
+            return stop(session);
         }
     }
     drop(session);
     drop(dirs);
 
-    let summary = result.or(last_text).map(|text| clip(&text, MAX_SUMMARY_CHARS));
-    match error {
-        Some(error) => FinishInput { summary, usage, ..failed(error) },
-        None => FinishInput { status: FinishStatus::Succeeded, summary, error: None, usage },
+    // The session is over. Its last events go out before the report, with a
+    // few tries: after the report the app takes no more events for this run.
+    for attempt in 0..REPORT_ATTEMPTS {
+        if !reporter.send_events() {
+            return Watched::Lost;
+        }
+        if reporter.log.is_empty() {
+            break;
+        }
+        clock.sleep(wait_before_retry(attempt));
+    }
+    Watched::Ended(turn.into_report())
+}
+
+/// End the CLI process of a run that is no longer this runner's.
+fn stop(mut session: Box<dyn Session>) -> Watched {
+    session.stop();
+    Watched::Lost
+}
+
+fn wait_before_retry(attempt: u32) -> Duration {
+    REPORT_FIRST_WAIT * 2u32.pow(attempt)
+}
+
+/// Try a call again while the app does not answer. A refusal is final.
+fn with_retries<T>(clock: &dyn Clock, mut call: impl FnMut() -> Result<T, ApiError>) -> Result<T, ApiError> {
+    let mut attempt = 0;
+    loop {
+        match call() {
+            Err(ApiError::Unreachable(detail)) if attempt + 1 < REPORT_ATTEMPTS => {
+                eprintln!("[local-agent] the app did not answer ({detail}); trying again");
+                clock.sleep(wait_before_retry(attempt));
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// The runner's calls about one working run. Each answers whether the run is
+/// still this runner's.
+struct Reporter<'a> {
+    api: &'a dyn RunApi,
+    run_id: &'a str,
+    runner_id: &'a str,
+    log: EventLog,
+}
+
+impl Reporter<'_> {
+    /// Send the events the app does not have yet. Events of a call that fails
+    /// stay in the log and go out again with the next call.
+    fn send_events(&mut self) -> bool {
+        while !self.log.is_empty() {
+            let batch = self.log.next_batch();
+            let count = batch.len();
+            match self.api.append_events(self.run_id, self.runner_id, batch) {
+                Ok(()) => self.log.sent(count),
+                Err(error) if error.means_the_run_is_lost() => return false,
+                Err(ApiError::Refused { code, message }) => {
+                    // Sending the same events again cannot work; drop them
+                    // rather than block every later event behind them.
+                    eprintln!("[local-agent] the app refused {count} events ({code}: {message})");
+                    self.log.sent(count);
+                }
+                Err(error) => {
+                    eprintln!("[local-agent] could not send {count} events ({error}); they go out again");
+                    return true;
+                }
+            }
+        }
+        true
+    }
+
+    fn heartbeat(&self) -> bool {
+        match self.api.heartbeat(self.run_id, self.runner_id) {
+            Ok(still_running) => still_running,
+            Err(error) if error.means_the_run_is_lost() => false,
+            Err(error) => {
+                // A network fault says nothing about the run: keep working.
+                eprintln!("[local-agent] heartbeat failed ({error})");
+                true
+            }
+        }
     }
 }
 
@@ -193,15 +397,42 @@ impl Drop for RunDirs {
 mod tests {
     use super::*;
     use crate::local_agent::claude::fixtures::{events_of, MCP_TOOL_CALL};
-    use crate::local_agent::testing::{claimed_run, Call, FakeApi, FakeDriver, TestRoot};
+    use crate::local_agent::testing::{
+        claimed_run, offline, run_is_cancelled, Call, FakeApi, FakeClock, FakeDriver, Step, TestRoot,
+    };
+    use std::sync::Arc;
 
+    /// A test's work root and clock. The clock is leaked so that a context can
+    /// borrow it for as long as the root: a few bytes for each test.
     fn context<'a>(root: &'a TestRoot) -> RunContext<'a> {
+        context_at(root, &FakeClock::new())
+    }
+
+    fn context_at<'a>(root: &'a TestRoot, clock: &Arc<FakeClock>) -> RunContext<'a> {
+        let clock: &'static FakeClock = Box::leak(Box::new(Arc::clone(clock)));
         RunContext {
             runner_id: "test-mac",
             instance_url: "http://localhost:3000",
             runner_key: "exp_agent_test",
             work_root: root.path(),
+            clock,
         }
+    }
+
+    fn text(line: &str) -> Step {
+        Step::Event(AgentEvent::Text(line.to_owned()))
+    }
+
+    fn tool_call(tool: &str) -> Step {
+        Step::Event(AgentEvent::ToolCall {
+            server: Some("exponential".to_owned()),
+            tool: tool.to_owned(),
+            input: json!({}),
+        })
+    }
+
+    fn quiet(seconds: u64) -> Step {
+        Step::Quiet(Duration::from_secs(seconds))
     }
 
     #[test]
@@ -212,11 +443,13 @@ mod tests {
 
         let outcome = work_next_run(&api, &driver, &context(&root)).unwrap().unwrap();
 
-        assert_eq!(outcome.status, FinishStatus::Succeeded);
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Succeeded));
         let calls = api.calls();
         assert_eq!(calls[0], Call::Claim { runner_id: "test-mac".to_owned() });
-        let Call::Finish { run_id, runner_id, outcome } = &calls[1] else {
-            panic!("the second call must be finish, got {:?}", calls[1]);
+        // The transcript goes first: the app takes no events after the report.
+        assert!(matches!(&calls[1], Call::AppendEvents { run_id, .. } if run_id == "run_1"));
+        let Call::Finish { run_id, runner_id, outcome } = &calls[2] else {
+            panic!("the last call must be finish, got {:?}", calls[2]);
         };
         assert_eq!(run_id, "run_1");
         assert_eq!(runner_id, "test-mac");
@@ -231,7 +464,243 @@ mod tests {
         assert_eq!(usage["model"], "claude-opus-5[1m]");
         assert!(usage["inputTokens"].as_u64().is_some_and(|tokens| tokens > 0));
         assert!(usage["outputTokens"].as_u64().is_some_and(|tokens| tokens > 0));
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 3);
+    }
+
+    #[test]
+    fn the_transcript_is_numbered_from_the_seq_the_app_left_free() {
+        let root = TestRoot::new("transcript");
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::replaying(vec![events_of(MCP_TOOL_CALL)]);
+
+        work_next_run(&api, &driver, &context(&root)).unwrap();
+
+        let batches = api.batches();
+        assert_eq!(batches.len(), 1);
+        let sent: Vec<(u64, &str)> = batches[0].iter().map(|event| (event.seq, event.kind)).collect();
+        // The claim's own status event is seq 1; `claimed_run` says to start at 2.
+        assert_eq!(sent, [(2, "text"), (3, "tool_call"), (4, "tool_result"), (5, "text")]);
+        assert_eq!(batches[0][1].payload["tool"], "comments");
+    }
+
+    #[test]
+    fn one_run_is_worked_to_its_end_before_the_next_is_claimed() {
+        let root = TestRoot::new("one-at-a-time");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1"), claimed_run("run_2")]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![text("First."), quiet(40), text("Still first.")], vec![text("Second.")]],
+        );
+        let context = context_at(&root, &clock);
+
+        while work_next_run(&api, &driver, &context).unwrap().is_some() {}
+
+        // Which run each call was about, in order. A claim shows as "claim".
+        let order: Vec<String> = api
+            .calls()
+            .into_iter()
+            .map(|call| match call {
+                Call::Claim { .. } => "claim".to_owned(),
+                Call::Heartbeat { run_id, .. } => format!("{run_id} heartbeat"),
+                Call::AppendEvents { run_id, .. } => format!("{run_id} events"),
+                Call::Finish { run_id, .. } => format!("{run_id} finish"),
+            })
+            .collect();
+        let second_claim = order.iter().rposition(|call| call == "claim").unwrap() - 1;
+        let first_finish = order.iter().position(|call| call == "run_1 finish").unwrap();
+        assert!(first_finish < second_claim, "run_2 was claimed while run_1 was open: {order:?}");
+        assert!(order[..first_finish].iter().all(|call| !call.starts_with("run_2")), "{order:?}");
+        // Claimed twice, then once more to find the queue empty.
+        assert_eq!(order.iter().filter(|call| *call == "claim").count(), 3);
+        assert_eq!(api.finishes().len(), 2);
+    }
+
+    #[test]
+    fn a_long_quiet_run_sends_a_heartbeat_at_least_once_a_minute() {
+        let root = TestRoot::new("heartbeat");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        // A tool that takes four minutes: close to the five the app allows.
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![tool_call("search"), quiet(240), text("Found it.")]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Succeeded));
+        assert_eq!(clock.passed(), Duration::from_secs(240));
+        // One every 15 seconds.
+        assert_eq!(api.heartbeats(), 16);
+        assert!(api.heartbeats() >= 4, "at least one a minute");
+        assert!(matches!(
+            api.calls().iter().find(|call| matches!(call, Call::Heartbeat { .. })),
+            Some(Call::Heartbeat { run_id, runner_id }) if run_id == "run_1" && runner_id == "test-mac"
+        ));
+    }
+
+    #[test]
+    fn events_reach_the_app_while_the_run_is_still_working() {
+        let root = TestRoot::new("live-events");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![tool_call("search"), quiet(10), tool_call("comments"), quiet(10), text("Done.")]],
+        );
+
+        work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap();
+
+        // Three calls, not one at the end: the owner sees the count grow.
+        let seqs: Vec<Vec<u64>> =
+            api.batches().iter().map(|batch| batch.iter().map(|event| event.seq).collect()).collect();
+        assert_eq!(seqs, [vec![2], vec![3], vec![4]]);
+        // Each call was made before the report.
+        assert!(matches!(api.calls().last(), Some(Call::Finish { .. })));
+    }
+
+    #[test]
+    fn a_batch_the_app_did_not_take_is_sent_again() {
+        let root = TestRoot::new("retry");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]).appends_answer(vec![Err(offline()), Ok(())]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![tool_call("search"), quiet(2), tool_call("comments"), quiet(2), text("Done.")]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        let seqs: Vec<Vec<u64>> =
+            api.batches().iter().map(|batch| batch.iter().map(|event| event.seq).collect()).collect();
+        // The first call failed, so seq 2 goes out again with what came after.
+        assert_eq!(seqs, [vec![2], vec![2, 3], vec![4]]);
+        assert_eq!(api.batches()[0][0], api.batches()[1][0]);
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Succeeded));
+    }
+
+    #[test]
+    fn the_last_events_are_tried_again_before_the_report() {
+        let root = TestRoot::new("retry-at-end");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")])
+            .appends_answer(vec![Err(offline()), Err(offline()), Ok(())]);
+        let driver = FakeDriver::stepping(Arc::clone(&clock), vec![vec![text("Done.")]]);
+
+        work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap();
+
+        assert_eq!(api.batches().len(), 3);
+        // It waited between the tries.
+        assert_eq!(clock.passed(), Duration::from_secs(2 + 4));
+        let calls = api.calls();
+        assert!(matches!(calls[calls.len() - 2], Call::AppendEvents { .. }));
+        assert!(matches!(calls[calls.len() - 1], Call::Finish { .. }));
+    }
+
+    #[test]
+    fn a_long_transcript_goes_out_in_batches_of_at_most_200() {
+        let root = TestRoot::new("batches");
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let lines: Vec<AgentEvent> = (0..450).map(|n| AgentEvent::Text(format!("line {n}"))).collect();
+        let driver = FakeDriver::replaying(vec![lines]);
+
+        work_next_run(&api, &driver, &context(&root)).unwrap();
+
+        let sizes: Vec<usize> = api.batches().iter().map(Vec::len).collect();
+        assert_eq!(sizes, [200, 200, 50]);
+        let seqs: Vec<u64> = api.batches().concat().iter().map(|event| event.seq).collect();
+        assert_eq!(seqs, (2..452).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn a_cancel_stops_the_cli_and_sends_no_finish() {
+        let root = TestRoot::new("cancel");
+        let clock = FakeClock::new();
+        // The second heartbeat finds the run no longer RUNNING.
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]).heartbeats_answer(vec![Ok(true), Ok(false)]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![tool_call("search"), quiet(600), text("Never said.")]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::Stopped);
+        assert_eq!(driver.stopped_sessions(), 1);
+        assert!(api.finishes().is_empty(), "a cancelled run gets no finish");
+        // It stopped at the heartbeat, not ten minutes later.
+        assert_eq!(clock.passed(), Duration::from_secs(30));
+        assert_eq!(api.heartbeats(), 2);
+        // The run's directory, and the key in it, is gone.
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_refusal_that_says_the_run_is_over_stops_the_cli_too() {
+        // The usual answer after a cancel: the app refuses the call outright.
+        for refused_call in ["heartbeat", "events"] {
+            let root = TestRoot::new(&format!("refused-{refused_call}"));
+            let clock = FakeClock::new();
+            let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+            let api = match refused_call {
+                "heartbeat" => api.heartbeats_answer(vec![Err(run_is_cancelled())]),
+                _ => api.appends_answer(vec![Err(run_is_cancelled())]),
+            };
+            let driver = FakeDriver::stepping(
+                Arc::clone(&clock),
+                vec![vec![tool_call("search"), quiet(600), text("Never said.")]],
+            );
+
+            let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+            assert_eq!(outcome.end, RunEnd::Stopped, "{refused_call}");
+            assert_eq!(driver.stopped_sessions(), 1, "{refused_call}");
+            assert!(api.finishes().is_empty(), "{refused_call}");
+            assert!(clock.passed() <= Duration::from_secs(15), "{refused_call}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_that_lands_as_the_session_ends_is_not_an_error() {
+        let root = TestRoot::new("late-cancel");
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]).finishes_answer(vec![Err(run_is_cancelled())]);
+        let driver = FakeDriver::replaying(vec![vec![AgentEvent::Text("Done.".to_owned())]]);
+
+        let outcome = work_next_run(&api, &driver, &context(&root)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::Stopped);
+        assert_eq!(api.finishes().len(), 1, "it is not sent again");
+    }
+
+    #[test]
+    fn a_heartbeat_that_cannot_reach_the_app_does_not_stop_the_run() {
+        let root = TestRoot::new("offline-heartbeat");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")])
+            .heartbeats_answer(vec![Err(offline()), Err(offline())]);
+        let driver =
+            FakeDriver::stepping(Arc::clone(&clock), vec![vec![tool_call("search"), quiet(60), text("Done.")]]);
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Succeeded));
+        assert_eq!(driver.stopped_sessions(), 0);
+        assert_eq!(api.heartbeats(), 4);
+    }
+
+    #[test]
+    fn the_report_is_tried_again_while_the_app_does_not_answer() {
+        let root = TestRoot::new("retry-finish");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]).finishes_answer(vec![Err(offline()), Ok(())]);
+        let driver = FakeDriver::stepping(Arc::clone(&clock), vec![vec![text("Done.")]]);
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Succeeded));
+        assert_eq!(api.finishes().len(), 2);
+        assert_eq!(api.finishes()[0], api.finishes()[1]);
     }
 
     #[test]
@@ -320,9 +789,9 @@ mod tests {
 
         let outcome = work_next_run(&api, &driver, &context(&root)).unwrap().unwrap();
 
-        assert_eq!(outcome.status, FinishStatus::Failed);
-        let Call::Finish { outcome, .. } = &api.calls()[1] else { panic!("finish expected") };
-        assert_eq!(outcome.error.as_deref(), Some("the CLI is gone"));
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Failed));
+        assert_eq!(api.finishes()[0].error.as_deref(), Some("the CLI is gone"));
+        assert!(api.batches().is_empty());
     }
 
     #[test]
@@ -336,7 +805,7 @@ mod tests {
 
         work_next_run(&api, &driver, &context(&root)).unwrap();
 
-        let Call::Finish { outcome, .. } = &api.calls()[1] else { panic!("finish expected") };
+        let outcome = &api.finishes()[0];
         assert_eq!(outcome.status, FinishStatus::Failed);
         assert_eq!(outcome.error.as_deref(), Some("Not signed in"));
         assert_eq!(outcome.summary.as_deref(), Some("Trying."));

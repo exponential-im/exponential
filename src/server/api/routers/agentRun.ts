@@ -184,8 +184,9 @@ export const agentRunRouter = createTRPCRouter({
         });
         if (claimed.count !== 1) continue;
 
+        let claimedEvent: { seq: number };
         try {
-          await appendRunEvent(ctx.db, {
+          claimedEvent = await appendRunEvent(ctx.db, {
             runId: run.id,
             kind: "status",
             payload: { status: "RUNNING", claimedBy: input.runnerId },
@@ -204,6 +205,13 @@ export const agentRunRouter = createTRPCRouter({
           predecessorId: run.predecessorId,
           claimedBy: input.runnerId,
           startedAt: now,
+          /**
+           * The first `seq` the runner may use in `appendEvents`. The app
+           * numbers its own events too (the claim above took one), and
+           * `appendEvents` drops a `seq` that is already stored, so a runner
+           * that numbers from 1 loses its first events.
+           */
+          nextSeq: claimedEvent.seq + 1,
           action: {
             id: run.action.id,
             name: run.action.name,

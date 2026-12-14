@@ -3,11 +3,12 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::driver::{AgentEvent, Driver, DriverInfo, DriverState, Next, Session, TurnRequest};
-use super::run_api::{ApiError, ClaimedAction, ClaimedRun, FinishInput, Message, RunApi};
+use super::run_api::{ApiError, ClaimedAction, ClaimedRun, FinishInput, Message, RunApi, RunEvent};
+use super::runner::Clock;
 
 /// A claimed run with a persona, workspace instructions and no brief, so the
 /// runner's fallback brief shows.
@@ -19,6 +20,39 @@ pub fn claimed_run(id: &str) -> ClaimedRun {
             Message { role: "system".to_owned(), content: "You are Aria.".to_owned() },
             Message { role: "system".to_owned(), content: "Workspace instructions.".to_owned() },
         ],
+        // The app's own claim event took seq 1.
+        next_seq: Some(2),
+    }
+}
+
+/// A clock that moves only when a test's session idles or the runner sleeps.
+pub struct FakeClock {
+    start: Instant,
+    passed: Mutex<Duration>,
+}
+
+impl FakeClock {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self { start: Instant::now(), passed: Mutex::new(Duration::ZERO) })
+    }
+
+    pub fn advance(&self, by: Duration) {
+        *self.passed.lock().unwrap() += by;
+    }
+
+    /// How much time went by since the test began.
+    pub fn passed(&self) -> Duration {
+        *self.passed.lock().unwrap()
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Instant {
+        self.start + self.passed()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.advance(duration);
     }
 }
 
@@ -48,13 +82,29 @@ impl Drop for TestRoot {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
     Claim { runner_id: String },
+    Heartbeat { run_id: String, runner_id: String },
+    AppendEvents { run_id: String, runner_id: String, events: Vec<RunEvent> },
     Finish { run_id: String, runner_id: String, outcome: FinishInput },
 }
 
+/// A refusal the app gives once a run is no longer RUNNING.
+pub fn run_is_cancelled() -> ApiError {
+    ApiError::Refused { code: "PRECONDITION_FAILED".to_owned(), message: "Run is CANCELLED".to_owned() }
+}
+
+pub fn offline() -> ApiError {
+    ApiError::Unreachable("offline".to_owned())
+}
+
+/// A run API that records every call. Each kind of call answers "fine" unless
+/// a test queued other answers for it; those are used up in order.
 #[derive(Default)]
 pub struct FakeApi {
     queue: Mutex<VecDeque<ClaimedRun>>,
     calls: Mutex<Vec<Call>>,
+    heartbeat_answers: Mutex<VecDeque<Result<bool, ApiError>>>,
+    append_answers: Mutex<VecDeque<Result<(), ApiError>>>,
+    finish_answers: Mutex<VecDeque<Result<(), ApiError>>>,
 }
 
 impl FakeApi {
@@ -62,8 +112,45 @@ impl FakeApi {
         Self { queue: Mutex::new(runs.into()), ..Self::default() }
     }
 
+    pub fn heartbeats_answer(self, answers: Vec<Result<bool, ApiError>>) -> Self {
+        Self { heartbeat_answers: Mutex::new(answers.into()), ..self }
+    }
+
+    pub fn appends_answer(self, answers: Vec<Result<(), ApiError>>) -> Self {
+        Self { append_answers: Mutex::new(answers.into()), ..self }
+    }
+
+    pub fn finishes_answer(self, answers: Vec<Result<(), ApiError>>) -> Self {
+        Self { finish_answers: Mutex::new(answers.into()), ..self }
+    }
+
     pub fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
+    }
+
+    pub fn heartbeats(&self) -> usize {
+        self.calls().iter().filter(|call| matches!(call, Call::Heartbeat { .. })).count()
+    }
+
+    /// The event batches the runner sent, failed calls included.
+    pub fn batches(&self) -> Vec<Vec<RunEvent>> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::AppendEvents { events, .. } => Some(events),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn finishes(&self) -> Vec<FinishInput> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::Finish { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -73,13 +160,30 @@ impl RunApi for FakeApi {
         Ok(self.queue.lock().unwrap().pop_front())
     }
 
+    fn heartbeat(&self, run_id: &str, runner_id: &str) -> Result<bool, ApiError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(Call::Heartbeat { run_id: run_id.to_owned(), runner_id: runner_id.to_owned() });
+        self.heartbeat_answers.lock().unwrap().pop_front().unwrap_or(Ok(true))
+    }
+
+    fn append_events(&self, run_id: &str, runner_id: &str, events: &[RunEvent]) -> Result<(), ApiError> {
+        self.calls.lock().unwrap().push(Call::AppendEvents {
+            run_id: run_id.to_owned(),
+            runner_id: runner_id.to_owned(),
+            events: events.to_vec(),
+        });
+        self.append_answers.lock().unwrap().pop_front().unwrap_or(Ok(()))
+    }
+
     fn finish(&self, run_id: &str, runner_id: &str, outcome: &FinishInput) -> Result<(), ApiError> {
         self.calls.lock().unwrap().push(Call::Finish {
             run_id: run_id.to_owned(),
             runner_id: runner_id.to_owned(),
             outcome: outcome.clone(),
         });
-        Ok(())
+        self.finish_answers.lock().unwrap().pop_front().unwrap_or(Ok(()))
     }
 }
 
@@ -94,9 +198,20 @@ pub struct SeenTurn {
     pub private_dir_mode: Option<u32>,
 }
 
-/// A driver whose sessions replay scripted events, one script per turn.
+/// One step of a scripted session.
+#[derive(Debug, Clone)]
+pub enum Step {
+    Event(AgentEvent),
+    /// Nothing happens for this long, as while a slow tool works.
+    Quiet(Duration),
+}
+
+/// A driver whose sessions replay scripted steps, one script per turn.
 pub struct FakeDriver {
-    scripts: Mutex<VecDeque<Vec<AgentEvent>>>,
+    scripts: Mutex<VecDeque<Vec<Step>>>,
+    clock: Arc<FakeClock>,
+    /// How many sessions the runner stopped before they ended.
+    stopped: Arc<Mutex<usize>>,
     start_error: Option<String>,
     requests: Mutex<Vec<SeenTurn>>,
     state: Mutex<DriverState>,
@@ -104,9 +219,18 @@ pub struct FakeDriver {
 }
 
 impl FakeDriver {
+    /// Sessions that say their events one after another, in no time.
     pub fn replaying(scripts: Vec<Vec<AgentEvent>>) -> Self {
+        let scripts = scripts.into_iter().map(|events| events.into_iter().map(Step::Event).collect()).collect();
+        Self::stepping(FakeClock::new(), scripts)
+    }
+
+    /// Sessions that take time: a quiet step moves `clock` on.
+    pub fn stepping(clock: Arc<FakeClock>, scripts: Vec<Vec<Step>>) -> Self {
         Self {
             scripts: Mutex::new(scripts.into()),
+            clock,
+            stopped: Arc::new(Mutex::new(0)),
             start_error: None,
             requests: Mutex::new(Vec::new()),
             state: Mutex::new(DriverState::Ready { version: Some("1.0.0".to_owned()) }),
@@ -126,6 +250,11 @@ impl FakeDriver {
 
     pub fn failing_to_start(reason: &str) -> Self {
         Self { start_error: Some(reason.to_owned()), ..Self::replaying(Vec::new()) }
+    }
+
+    /// How many sessions the runner stopped before they ended.
+    pub fn stopped_sessions(&self) -> usize {
+        *self.stopped.lock().unwrap()
     }
 
     /// Every turn the runner asked for.
@@ -162,23 +291,38 @@ impl Driver for FakeDriver {
             return Err(reason.clone());
         }
         let script = self.scripts.lock().unwrap().pop_front().unwrap_or_default();
-        Ok(Box::new(FakeSession { events: script.into() }))
+        Ok(Box::new(FakeSession {
+            steps: script.into(),
+            clock: Arc::clone(&self.clock),
+            stopped: Arc::clone(&self.stopped),
+        }))
     }
 }
 
 struct FakeSession {
-    events: VecDeque<AgentEvent>,
+    steps: VecDeque<Step>,
+    clock: Arc<FakeClock>,
+    stopped: Arc<Mutex<usize>>,
 }
 
 impl Session for FakeSession {
-    fn next(&mut self, _wait: Duration) -> Next {
-        match self.events.pop_front() {
-            Some(event) => Next::Event(event),
+    fn next(&mut self, wait: Duration) -> Next {
+        match self.steps.pop_front() {
+            Some(Step::Event(event)) => Next::Event(event),
+            Some(Step::Quiet(quiet)) => {
+                // One wait passes; the rest of the quiet stays for the next call.
+                self.clock.advance(wait.min(quiet));
+                if quiet > wait {
+                    self.steps.push_front(Step::Quiet(quiet - wait));
+                }
+                Next::Idle
+            }
             None => Next::Closed,
         }
     }
 
     fn stop(&mut self) {
-        self.events.clear();
+        *self.stopped.lock().unwrap() += 1;
+        self.steps.clear();
     }
 }

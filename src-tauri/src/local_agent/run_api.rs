@@ -24,12 +24,30 @@ pub struct ClaimedAction {
 
 /// A run this runner now holds.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClaimedRun {
     pub id: String,
     pub action: ClaimedAction,
     /// The persona and AI instructions (`system`), then the brief (`user`).
     pub messages: Vec<Message>,
+    /// The first `seq` this runner may use. The app numbers its own events in
+    /// the same sequence, and drops a `seq` it already has. An app that does
+    /// not say gets 1.
+    #[serde(default)]
+    pub next_seq: Option<u64>,
 }
+
+/// One entry of the run's transcript, numbered by the runner.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunEvent {
+    pub seq: u64,
+    /// `text`, `tool_call`, `tool_result` or `error`.
+    pub kind: &'static str,
+    pub payload: Value,
+}
+
+/// The most events one `appendEvents` call takes.
+pub const MAX_EVENTS_PER_BATCH: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -62,6 +80,19 @@ pub enum ApiError {
     Moved { location: String },
 }
 
+impl ApiError {
+    /// The app says this run is no longer this runner's to work: the owner
+    /// cancelled it, the sweep ended it, another runner holds it, or the key
+    /// was revoked. The runner stops the CLI and reports nothing more.
+    pub fn means_the_run_is_lost(&self) -> bool {
+        matches!(
+            self,
+            ApiError::Refused { code, .. }
+                if matches!(code.as_str(), "PRECONDITION_FAILED" | "NOT_FOUND" | "FORBIDDEN" | "UNAUTHORIZED")
+        )
+    }
+}
+
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -75,6 +106,12 @@ impl std::fmt::Display for ApiError {
 pub trait RunApi {
     /// Claim the oldest queued run, or `None` when nothing waits.
     fn claim(&self, runner_id: &str) -> Result<Option<ClaimedRun>, ApiError>;
+    /// Keep a claimed run alive. `Ok(false)` means the run left RUNNING while
+    /// the call was under way: the owner cancelled it.
+    fn heartbeat(&self, run_id: &str, runner_id: &str) -> Result<bool, ApiError>;
+    /// Add events to the run's transcript. The app ignores a `seq` it already
+    /// has, so a batch that failed is simply sent again.
+    fn append_events(&self, run_id: &str, runner_id: &str, events: &[RunEvent]) -> Result<(), ApiError>;
     fn finish(&self, run_id: &str, runner_id: &str, outcome: &FinishInput) -> Result<(), ApiError>;
 }
 
@@ -193,6 +230,17 @@ impl RunApi for HttpRunApi {
             .map_err(|e| ApiError::Unreachable(format!("the claimed run has an unexpected shape: {e}")))
     }
 
+    fn heartbeat(&self, run_id: &str, runner_id: &str) -> Result<bool, ApiError> {
+        let data = self.mutate("agentRun.heartbeat", &json!({ "runId": run_id, "runnerId": runner_id }))?;
+        // An answer without `ok` is an app this runner does not know: carry on.
+        Ok(data.get("ok").and_then(Value::as_bool).unwrap_or(true))
+    }
+
+    fn append_events(&self, run_id: &str, runner_id: &str, events: &[RunEvent]) -> Result<(), ApiError> {
+        let input = json!({ "runId": run_id, "runnerId": runner_id, "events": events });
+        self.mutate("agentRun.appendEvents", &input).map(|_| ())
+    }
+
     fn finish(&self, run_id: &str, runner_id: &str, outcome: &FinishInput) -> Result<(), ApiError> {
         let mut input = serde_json::to_value(outcome).map_err(|e| ApiError::Unreachable(e.to_string()))?;
         input["runId"] = json!(run_id);
@@ -219,6 +267,39 @@ mod tests {
         assert_eq!(run.action.name, "Say hello");
         assert_eq!(run.messages.len(), 2);
         assert_eq!(run.messages[1].role, "user");
+        // An app from before `nextSeq`.
+        assert_eq!(run.next_seq, None);
+    }
+
+    #[test]
+    fn a_claimed_run_carries_the_first_seq_the_runner_may_use() {
+        let run: ClaimedRun = serde_json::from_value(json!({
+            "id": "run_1", "nextSeq": 2, "action": { "name": "Say hello" }, "messages": [],
+        }))
+        .unwrap();
+        assert_eq!(run.next_seq, Some(2));
+    }
+
+    #[test]
+    fn an_event_goes_out_as_seq_kind_and_payload() {
+        let event = RunEvent { seq: 2, kind: "tool_call", payload: json!({ "tool": "comments" }) };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            json!({ "seq": 2, "kind": "tool_call", "payload": { "tool": "comments" } })
+        );
+    }
+
+    #[test]
+    fn a_refusal_that_names_the_run_as_gone_means_stop() {
+        let refused = |code: &str| ApiError::Refused { code: code.to_owned(), message: String::new() };
+        // Cancelled or timed out, deleted, held by another runner, key revoked.
+        assert!(refused("PRECONDITION_FAILED").means_the_run_is_lost());
+        assert!(refused("NOT_FOUND").means_the_run_is_lost());
+        assert!(refused("FORBIDDEN").means_the_run_is_lost());
+        assert!(refused("UNAUTHORIZED").means_the_run_is_lost());
+        // A bad payload or a network fault says nothing about the run.
+        assert!(!refused("BAD_REQUEST").means_the_run_is_lost());
+        assert!(!ApiError::Unreachable("offline".to_owned()).means_the_run_is_lost());
     }
 
     #[test]
