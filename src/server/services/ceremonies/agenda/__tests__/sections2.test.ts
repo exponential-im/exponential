@@ -52,7 +52,8 @@ describe("retro_actions", () => {
     const items = await retroActionsSection.run(ctx(db), { key: "retro", type: "retro_actions", title: "Retro" });
     const where = db.ceremonyOccurrence.findFirst.mock.calls[0]![0]!.where!;
     expect(where).toMatchObject({ workspaceId: "ws-1", ceremony: { kind: "RETROSPECTIVE" }, id: { not: "occ-1" } });
-    expect(db.action.findMany.mock.calls[0]![0]!.where).toMatchObject({ transcriptionSession: { occurrenceId: "retro-1" } });
+    // Never a restricted meeting: the agenda is read by everyone at the ceremony (ADR-0092).
+    expect(db.action.findMany.mock.calls[0]![0]!.where).toMatchObject({ transcriptionSession: { occurrenceId: "retro-1", isInviteOnly: false } });
     expect(items.map((i) => [i.refId, i.resolvedAt !== null])).toEqual([["a-1", false], ["a-2", true]]);
     expect(items[0]!.detail).toBe("from the retro on 27 Aug · active · Andi");
   });

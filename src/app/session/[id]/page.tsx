@@ -1,5 +1,7 @@
 import { redirect, notFound } from "next/navigation";
+import { auth } from "~/server/auth";
 import { db } from "~/server/db";
+import { resolveMeetingRedirectPath } from "~/server/services/meetings/meetingRedirectPath";
 
 interface PageProps {
   params: Promise<{ id: string }>;
@@ -7,48 +9,14 @@ interface PageProps {
 
 export default async function SessionRedirectPage({ params }: PageProps) {
   const { id } = await params;
+  const session = await auth();
 
-  const session = await db.transcriptionSession.findUnique({
-    where: { id },
-    select: {
-      projectId: true,
-      workspaceId: true,
-      project: {
-        select: {
-          id: true,
-          slug: true,
-          workspaceId: true,
-          workspace: {
-            select: { slug: true },
-          },
-        },
-      },
-      workspace: {
-        select: { slug: true },
-      },
-    },
-  });
-
-  if (!session) {
+  // Signed out, no such meeting, or a meeting the viewer cannot see: all three
+  // are "not found", so the id never reveals a workspace or project slug.
+  const path = await resolveMeetingRedirectPath(db, session?.user?.id, id);
+  if (!path) {
     notFound();
   }
 
-  // Resolve workspace slug and project slug
-  const workspaceSlug =
-    session.project?.workspace?.slug ?? session.workspace?.slug;
-  const projectSlug = session.project
-    ? `${session.project.slug}-${session.project.id}`
-    : null;
-
-  if (workspaceSlug && projectSlug) {
-    redirect(`/w/${workspaceSlug}/projects/${projectSlug}?tab=transcriptions`);
-  }
-
-  // Fallback: if we have a workspace but no project, go to workspace home
-  if (workspaceSlug) {
-    redirect(`/w/${workspaceSlug}`);
-  }
-
-  // Last resort: go to recordings page
-  redirect("/recordings");
+  redirect(path);
 }

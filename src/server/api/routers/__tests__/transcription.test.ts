@@ -138,6 +138,7 @@ vi.mock("~/server/services/ceremonies/activity", () => ({
 
 // ── Imports of code under test (must come AFTER vi.mock calls) ───────
 import { createMockCaller } from "~/test/trpc-helpers";
+import { createCaller } from "~/server/api/root";
 import { attachMeetingToOccurrence } from "~/server/services/ceremonies/autoAttach";
 import { recordOccurrenceCaptured } from "~/server/services/ceremonies/activity";
 import { uploadToBlob } from "~/lib/blob";
@@ -610,6 +611,95 @@ describe("transcription router (mocked) — saveTranscription notes", () => {
     await caller.transcription.saveTranscription({ id: "sess1", transcription: "more" });
 
     expect(updateData()).toHaveProperty("embeddingStatus", "pending");
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// saveScreenshot — the extension's upload, by session or API key. ADR-0092
+// known gap: it wrote to any meeting id without checking the caller.
+// ──────────────────────────────────────────────────────────────────────
+describe("transcription router (mocked) — saveScreenshot", () => {
+  let dbMock: DeepMockProxy<PrismaClient>;
+  const callerId = "caller-1";
+  const input = { sessionId: "sess1", screenshot: "aGVsbG8=", timestamp: "2026-12-14T10:00:00Z" };
+
+  beforeEach(() => {
+    dbMock = getDbMock();
+    mockReset(dbMock);
+    vi.mocked(uploadToBlob).mockClear();
+  });
+
+  function stubMeeting(userId: string) {
+    dbMock.transcriptionSession.findUnique.mockResolvedValue({
+      id: "sess1",
+      userId,
+      projectId: null,
+      workspaceId: null,
+      isInviteOnly: false,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+  }
+
+  /** A caller with no session, authenticated by `x-api-key` alone. */
+  function apiKeyCaller(userId: string) {
+    dbMock.verificationToken.findFirst.mockResolvedValue({
+      userId,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+    return createCaller({
+      db: dbMock,
+      session: null,
+      headers: new Headers({ "x-api-key": "key-1" }),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+  }
+
+  it("saves a screenshot on the caller's own meeting", async () => {
+    stubMeeting(callerId);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+
+    const result = await caller.transcription.saveScreenshot(input);
+
+    expect(result).toEqual({ success: true, url: "blob://test" });
+    expect(dbMock.screenshot.create.mock.calls[0]?.[0]?.data).toMatchObject({
+      transcriptionSessionId: "sess1",
+    });
+  });
+
+  it("refuses a meeting the caller cannot edit, before uploading anything", async () => {
+    stubMeeting("someone-else");
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+
+    await expect(caller.transcription.saveScreenshot(input)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(uploadToBlob).not.toHaveBeenCalled();
+    expect(dbMock.screenshot.create).not.toHaveBeenCalled();
+  });
+
+  it("checks the API key's user, not just that a key was presented", async () => {
+    stubMeeting("someone-else");
+
+    await expect(
+      apiKeyCaller(callerId).transcription.saveScreenshot(input),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(uploadToBlob).not.toHaveBeenCalled();
+
+    stubMeeting(callerId);
+    expect(await apiKeyCaller(callerId).transcription.saveScreenshot(input)).toEqual({
+      success: true,
+      url: "blob://test",
+    });
+  });
+
+  it("404s for an unknown meeting", async () => {
+    dbMock.transcriptionSession.findUnique.mockResolvedValue(null);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+
+    await expect(caller.transcription.saveScreenshot(input)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect(uploadToBlob).not.toHaveBeenCalled();
   });
 });
 

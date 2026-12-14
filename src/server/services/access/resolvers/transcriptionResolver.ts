@@ -27,6 +27,7 @@
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { TRPCError } from "@trpc/server";
 import type { WorkspaceRole } from "../types";
 import {
   getProjectAccess,
@@ -229,6 +230,85 @@ export function canManageTranscriptionAccess(
   access: TranscriptionAccessInfo,
 ): boolean {
   return canManageSharedAccess(access);
+}
+
+/**
+ * Load a Meeting and require that the user may view or edit it. Throws
+ * NOT_FOUND when it does not exist and FORBIDDEN when the resolver refuses.
+ * Returns the access columns so the caller can check placement (workspace,
+ * project) without a second read.
+ *
+ * Use on every write that attaches something to a Meeting by id (a
+ * screenshot, an Action link, re-embedding): the caller's standing in the
+ * workspace says nothing about a restricted Meeting.
+ */
+export async function assertTranscriptionAccess(
+  db: PrismaClient,
+  userId: string,
+  transcriptionSessionId: string,
+  permission: "view" | "edit",
+): Promise<TranscriptionForAccess> {
+  const session = await db.transcriptionSession.findUnique({
+    where: { id: transcriptionSessionId },
+    select: TRANSCRIPTION_ACCESS_SELECT,
+  });
+  if (!session) {
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "Transcription session not found",
+    });
+  }
+  const access = await getTranscriptionAccess(db, userId, session);
+  const allowed =
+    permission === "view"
+      ? canViewTranscription(access)
+      : canEditTranscription(access);
+  if (!allowed) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message:
+        permission === "view"
+          ? "You don't have access to this meeting"
+          : "You don't have permission to change this meeting",
+    });
+  }
+  return session;
+}
+
+/**
+ * Null the Meeting on every row whose Meeting the user cannot view.
+ *
+ * A row that points back at a Meeting (an Action created from it) is often
+ * visible to more people than the Meeting is. Run the rows through this
+ * before returning them, or before copying the Meeting's title anywhere, so
+ * the back-link never shows a restricted Meeting's title. One query for the
+ * whole list, through {@link buildTranscriptionAccessWhere}.
+ */
+export async function hideUnviewableMeetings<
+  T extends { transcriptionSession?: { id: string } | null },
+>(db: PrismaClient, userId: string, rows: T[]): Promise<T[]> {
+  const meetingIds = [
+    ...new Set(
+      rows.flatMap((row) =>
+        row.transcriptionSession ? [row.transcriptionSession.id] : [],
+      ),
+    ),
+  ];
+  if (meetingIds.length === 0) return rows;
+
+  const viewable = await db.transcriptionSession.findMany({
+    where: {
+      AND: [{ id: { in: meetingIds } }, buildTranscriptionAccessWhere(userId)],
+    },
+    select: { id: true },
+  });
+  const viewableIds = new Set(viewable.map((meeting) => meeting.id));
+
+  return rows.map((row) =>
+    row.transcriptionSession && !viewableIds.has(row.transcriptionSession.id)
+      ? { ...row, transcriptionSession: null }
+      : row,
+  );
 }
 
 /**

@@ -17,7 +17,7 @@ import { enqueueAgentRunsForAssignees, cancelQueuedRunsForUnassigned } from "~/s
 import { triggerDispatch } from "~/server/services/agentRuns/dispatch";
 import { activeRunInclude, withActiveRun } from "~/server/services/agentRuns/include";
 import { RUN_ELIGIBLE_AGENT_WHERE } from "~/server/services/agentRuns/constants";
-import { getActionAccess, canViewAction, canEditAction, getProjectAccess, hasProjectAccess, isProjectInsider, canEditProject, buildActionAccessWhere, buildActionEditWhere, buildActionDeleteWhere, buildTranscriptionAccessWhere, canViewTranscription, getTranscriptionAccess, TRANSCRIPTION_ACCESS_SELECT, requireProjectAccess } from "~/server/services/access";
+import { getActionAccess, canViewAction, canEditAction, getProjectAccess, hasProjectAccess, isProjectInsider, canEditProject, buildActionAccessWhere, buildActionEditWhere, buildActionDeleteWhere, buildTranscriptionAccessWhere, canViewTranscription, getTranscriptionAccess, assertTranscriptionAccess, hideUnviewableMeetings, TRANSCRIPTION_ACCESS_SELECT, requireProjectAccess } from "~/server/services/access";
 import { apiKeyMiddleware, resolveApiKeyCallerPrincipal } from "~/server/api/middleware/apiKeyAuth";
 import { resolvePrincipal, type Principal } from "~/server/services/access/principal";
 import { actionSourceForPrincipal } from "~/server/utils/actionSource";
@@ -1250,6 +1250,15 @@ export const actionRouter = createTRPCRouter({
       transcriptionSessionId: z.string() 
     }))
     .mutation(async ({ ctx, input }) => {
+      // Linking puts the caller's Actions on the Meeting's Actions tab, so it
+      // is a write to the Meeting: edit access, through the resolver.
+      await assertTranscriptionAccess(
+        ctx.db,
+        ctx.session.user.id,
+        input.transcriptionSessionId,
+        "edit",
+      );
+
       const result = await ctx.db.action.updateMany({
         where: {
           id: { in: input.actionIds },
@@ -3055,7 +3064,7 @@ export const actionRouter = createTRPCRouter({
         }
       }
 
-      return ctx.db.action.findMany({
+      const actions = await ctx.db.action.findMany({
         where,
         include: {
           project: true,
@@ -3070,6 +3079,10 @@ export const actionRouter = createTRPCRouter({
         orderBy: { createdAt: "desc" },
         take: input.limit,
       });
+
+      // An Action can be visible to people who cannot see the Meeting it came
+      // from. They get the Action without the Meeting's title (ADR-0092).
+      return hideUnviewableMeetings(ctx.db, userId, actions);
     }),
 
   /**

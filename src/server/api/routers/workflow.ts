@@ -8,7 +8,7 @@ import {
   type WorkflowWithCredentials,
   type WorkflowConfig,
 } from "~/server/services/sync";
-import { getProjectAccess, hasProjectAccess } from "~/server/services/access";
+import { getProjectAccess, hasProjectAccess, hideUnviewableMeetings } from "~/server/services/access";
 import { getDecryptedKey } from "~/server/utils/credentialHelper";
 import { toIntegrationTRPCError } from "~/server/utils/integrationErrors";
 
@@ -398,16 +398,23 @@ async function runNotionPushSync(ctx: any, workflow: any, runId: string, overwri
     }
   }
 
-  const actions = await ctx.db.action.findMany({
-    where: actionsQuery,
-    include: {
-      project: true,
-      transcriptionSession: true,
-    },
-    orderBy: {
-      dueDate: 'asc',
-    },
-  });
+  // The meeting title goes into the pushed description, so it is dropped for
+  // a meeting the caller cannot view (ADR-0092).
+  // `ctx` is untyped here, so the rows are too: keep them `any`, as before.
+  const actions = await hideUnviewableMeetings<any>(
+    ctx.db,
+    ctx.session.user.id,
+    await ctx.db.action.findMany({
+      where: actionsQuery,
+      include: {
+        project: true,
+        transcriptionSession: { select: { id: true, title: true } },
+      },
+      orderBy: {
+        dueDate: 'asc',
+      },
+    }),
+  );
 
 
   // Check for deletions before pushing to avoid showing stale sync status
@@ -1463,15 +1470,21 @@ export const workflowRouter = createTRPCRouter({
           // Note: Actions don't have createdAt field, so we'll get recent actions by ID
           // In practice, you might want to add a createdAt field to the Action model
 
-          const actions = await ctx.db.action.findMany({
-            where: actionsQuery,
-            include: {
-              project: true,
-              transcriptionSession: true,
-            },
-            orderBy: { id: 'desc' }, // Actions don't have createdAt, use id instead
-            take: 50, // Limit to avoid processing too many at once
-          });
+          // The meeting title goes into the pushed description, so it is
+          // dropped for a meeting the caller cannot view (ADR-0092).
+          const actions = await hideUnviewableMeetings(
+            ctx.db,
+            ctx.session.user.id,
+            await ctx.db.action.findMany({
+              where: actionsQuery,
+              include: {
+                project: true,
+                transcriptionSession: { select: { id: true, title: true } },
+              },
+              orderBy: { id: 'desc' }, // Actions don't have createdAt, use id instead
+              take: 50, // Limit to avoid processing too many at once
+            }),
+          );
 
 
           // Since we already filtered by Monday-configured projects in the query, 

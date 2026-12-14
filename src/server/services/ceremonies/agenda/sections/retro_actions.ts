@@ -36,7 +36,13 @@ export const retroActionsSection: SectionModule = {
     });
     if (!lastRetro) return [];
     const actions = await ctx.db.action.findMany({
-      where: { transcriptionSession: { occurrenceId: lastRetro.id }, status: { not: "DRAFT" } },
+      where: {
+        // An agenda is read by everyone at the ceremony, so it never draws on
+        // a restricted meeting (ADR-0092). A ceremony recording cannot be
+        // restricted today; the filter keeps that true if the rule changes.
+        transcriptionSession: { occurrenceId: lastRetro.id, isInviteOnly: false },
+        status: { not: "DRAFT" },
+      },
       select: {
         id: true,
         name: true,
