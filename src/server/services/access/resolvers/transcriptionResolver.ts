@@ -87,6 +87,12 @@ export interface TranscriptionAccessInfo {
   canEditProject: boolean;
   /** Workspace role for project-less sessions; null when not a member. */
   workspaceRole: WorkspaceRole | null;
+  /**
+   * Whether the user belongs to the meeting's workspace, in every mode. A
+   * fact about the person, not a way in: `workspaceRole` is what grants
+   * access, and it is null for a restricted or project meeting.
+   */
+  isWorkspaceMember: boolean;
 }
 
 export async function getTranscriptionAccess(
@@ -136,6 +142,7 @@ export async function getTranscriptionAccess(
       hasProjectAccess: false,
       canEditProject: false,
       workspaceRole: null,
+      isWorkspaceMember: !!membership,
     };
   }
 
@@ -154,6 +161,7 @@ export async function getTranscriptionAccess(
     hasProjectAccess: projectAccess ? hasProjectAccess(projectAccess) : false,
     canEditProject: projectAccess ? canEditProject(projectAccess) : false,
     workspaceRole,
+    isWorkspaceMember: !!membership,
   };
 }
 

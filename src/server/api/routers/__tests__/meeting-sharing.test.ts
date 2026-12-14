@@ -303,7 +303,6 @@ describe("meeting sharing rules (ADR-0092)", () => {
     // Its past feed events go: the feed is read by the whole workspace.
     expect(db.workspaceActivityEvent.deleteMany).toHaveBeenCalledWith({
       where: {
-        workspaceId: WORKSPACE_ID,
         OR: [{ entityType: "meeting", entityId: MEETING_ID }],
       },
     });
@@ -316,6 +315,26 @@ describe("meeting sharing rules (ADR-0092)", () => {
       (await errorOf(createMockCaller({ userId: EDITOR, db }).transcription.sharing({ id: MEETING_ID })))
         .code,
     ).toBe("FORBIDDEN");
+    // A grant holder who belongs to the workspace is still told so: feature
+    // links and workspace chat depend on membership, not on placement.
+    db.transcriptionSession.findUnique.mockImplementation((() =>
+      Promise.resolve({
+        id: MEETING_ID,
+        userId: OWNER,
+        projectId: null,
+        workspaceId: WORKSPACE_ID,
+        isInviteOnly: true,
+        occurrenceId: null,
+        transcription: "hello",
+        sentencesJson: null,
+        analyticsJson: null,
+        notes: null,
+        featureLinks: [{ id: "link-1" }],
+      })) as never);
+    expect(
+      await createMockCaller({ userId: WS_VIEWER, db }).transcription.getDetail({ id: MEETING_ID }),
+    ).toMatchObject({ isWorkspaceMember: true, featureLinks: [{ id: "link-1" }] });
+    install(db, meeting, grants);
     // A grant holder sees it, and may not manage it.
     const sharing = await createMockCaller({ userId: WS_VIEWER, db }).transcription.sharing({
       id: MEETING_ID,

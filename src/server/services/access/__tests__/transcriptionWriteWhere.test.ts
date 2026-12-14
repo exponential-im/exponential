@@ -104,6 +104,7 @@ function accessOf(s: SessionRow): TranscriptionAccessInfo {
       hasProjectAccess: false,
       canEditProject: false,
       workspaceRole: null,
+      isWorkspaceMember: workspaceRoleOf(s.workspace) !== null,
     };
   }
   return {
@@ -116,6 +117,7 @@ function accessOf(s: SessionRow): TranscriptionAccessInfo {
     canEditProject: pa ? canEditProject(pa) : false,
     // Only resolved for project-less sessions, like the resolver.
     workspaceRole: !s.projectId && s.workspaceId ? workspaceRoleOf(s.workspace) : null,
+    isWorkspaceMember: workspaceRoleOf(s.workspace) !== null,
   };
 }
 
