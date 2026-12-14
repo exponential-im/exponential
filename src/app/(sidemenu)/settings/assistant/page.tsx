@@ -26,6 +26,7 @@ import { AiNotConfiguredNote } from '~/app/_components/ai/AiNotConfiguredNote';
 import { TelegramGatewayCard } from '~/app/_components/TelegramGatewayCard';
 import { MatrixGatewayCard } from '~/app/_components/MatrixGatewayCard';
 import { MarkdownInput } from '~/app/_components/shared/MarkdownInput';
+import { RunOnThisDevice } from '~/app/_components/settings/RunOnThisDevice';
 
 const PERSONALITY_PLACEHOLDER = `Example: You're warm, direct, and a little playful. You have opinions and share them honestly. Skip the corporate tone — be real. When something doesn't add up, say so (kindly). You're genuinely helpful, not performatively helpful.`;
 
@@ -441,6 +442,7 @@ export default function AssistantSettingsPage() {
 
             {assistant.externalAgent.executor === 'LOCAL_CLI' && (
               <Stack gap="sm" mt="md">
+                <RunOnThisDevice assistantId={assistant.id} assistantName={assistant.name} />
                 <Group justify="space-between" align="center">
                   <div>
                     <Text size="sm" fw={500} className="text-text-primary">

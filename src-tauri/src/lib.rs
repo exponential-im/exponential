@@ -22,6 +22,7 @@
 //! confirm it is talking to the shell.
 
 mod auth;
+mod local_agent;
 mod source;
 mod wiki;
 
@@ -224,8 +225,11 @@ pub fn run() {
             wiki::wiki_status,
             source::wiki_fetch_url,
             source::wiki_read_external,
+            local_agent::local_agent_status,
+            local_agent::local_agent_store_key,
         ])
         .setup(|app| {
+            local_agent::start(app.handle());
             resolve_wiki_root(app.handle());
             let _main = build_main_window(app.handle())?;
             #[cfg(target_os = "macos")]

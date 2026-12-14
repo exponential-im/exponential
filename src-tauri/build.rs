@@ -25,6 +25,8 @@ fn main() {
                 "wiki_status",
                 "wiki_fetch_url",
                 "wiki_read_external",
+                "local_agent_status",
+                "local_agent_store_key",
             ]),
         ),
     )

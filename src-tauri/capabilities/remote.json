@@ -33,6 +33,8 @@
     "allow-wiki-get-root",
     "allow-wiki-status",
     "allow-wiki-fetch-url",
-    "allow-wiki-read-external"
+    "allow-wiki-read-external",
+    "allow-local-agent-status",
+    "allow-local-agent-store-key"
   ]
 }

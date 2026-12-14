@@ -1,0 +1,121 @@
+/**
+ * The local agent, as the web app sees it (ADR-0091, CONTEXT.md **Local
+ * agent**): the desktop shell works an Assistant's queued Agent runs on the
+ * owner's own coding-agent CLI.
+ *
+ * This module is the seam to the shell's `local_agent_*` commands
+ * (`src-tauri/src/local_agent/`). It names no CLI vendor: every text that
+ * names one comes back from the shell's driver in `LocalAgentStatus.driver`,
+ * and callers show it as it is.
+ *
+ * The runner key passes through here once, from `assistant.createRunnerKey`
+ * to the shell's keychain. Nothing in the page keeps it.
+ */
+
+/** What the shell's driver found on this device. */
+export type LocalAgentDriverState = "not_installed" | "signed_out" | "ready";
+
+export interface LocalAgentStatus {
+  driver: {
+    state: LocalAgentDriverState;
+    /** The CLI's version, when the driver is ready and could read it. */
+    version: string | null;
+    /** The CLI's name, for display. */
+    displayName: string;
+    /** Where the user gets the CLI. The app never installs it. */
+    installUrl: string;
+    /** What the user does to sign in. The app never signs them in. */
+    signInHint: string;
+  };
+  /** This device holds a runner key for this instance. */
+  hasKey: boolean;
+  deviceName: string;
+}
+
+export interface LocalAgentBridge {
+  status: () => Promise<LocalAgentStatus>;
+  /** Hand a new runner key to the shell's keychain. The shell never hands it back. */
+  storeKey: (key: { keyId: string; secret: string }) => Promise<void>;
+}
+
+type TauriWindow = Window & {
+  __TAURI_INTERNALS__?: {
+    invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  };
+};
+
+function invoker(): ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | null {
+  if (typeof window === "undefined") return null;
+  const invoke = (window as TauriWindow).__TAURI_INTERNALS__?.invoke;
+  return typeof invoke === "function" ? invoke : null;
+}
+
+const DRIVER_STATES: readonly string[] = ["not_installed", "signed_out", "ready"];
+
+/** Narrow an IPC result to a status; anything else is a shell this page cannot use. */
+function asStatus(value: unknown): LocalAgentStatus {
+  const status = value as Partial<LocalAgentStatus> | null;
+  const driver = status?.driver;
+  if (
+    !status ||
+    !driver ||
+    !DRIVER_STATES.includes(driver.state) ||
+    typeof driver.displayName !== "string" ||
+    typeof driver.installUrl !== "string" ||
+    typeof driver.signInHint !== "string" ||
+    typeof status.hasKey !== "boolean" ||
+    typeof status.deviceName !== "string"
+  ) {
+    throw new Error("This build of the desktop app did not report a local agent status");
+  }
+  return {
+    driver: {
+      state: driver.state,
+      version: typeof driver.version === "string" ? driver.version : null,
+      displayName: driver.displayName,
+      installUrl: driver.installUrl,
+      signInHint: driver.signInHint,
+    },
+    hasKey: status.hasKey,
+    deviceName: status.deviceName,
+  };
+}
+
+/**
+ * The local agent bridge for this device, or null in a browser and in the
+ * Electron shell. A Tauri build from before the local agent has the bridge
+ * but not the commands: `status()` rejects there, and callers treat that as
+ * "not available".
+ */
+export function getLocalAgentBridge(): LocalAgentBridge | null {
+  const invoke = invoker();
+  if (!invoke) return null;
+
+  return {
+    status: async () => asStatus(await invoke("local_agent_status")),
+    storeKey: async ({ keyId, secret }) => {
+      await invoke("local_agent_store_key", { keyId, secret });
+    },
+  };
+}
+
+/**
+ * "Run on this Mac": create a runner key named after the device and hand it to
+ * the shell. If the shell cannot keep the key, the key is revoked again, so no
+ * key exists that no device holds. Returns the status after the change.
+ */
+export async function setUpThisDevice(deps: {
+  bridge: LocalAgentBridge;
+  createKey: (name: string) => Promise<{ keyId: string; secret: string }>;
+  revokeKey: (keyId: string) => Promise<unknown>;
+}): Promise<LocalAgentStatus> {
+  const { deviceName } = await deps.bridge.status();
+  const key = await deps.createKey(deviceName);
+  try {
+    await deps.bridge.storeKey({ keyId: key.keyId, secret: key.secret });
+  } catch (error) {
+    await deps.revokeKey(key.keyId).catch(() => undefined);
+    throw error;
+  }
+  return deps.bridge.status();
+}
