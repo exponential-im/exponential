@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { TRPCError } from "@trpc/server";
 import { MondayService } from "~/server/services/MondayService";
@@ -327,6 +328,13 @@ async function runNotionPullSync(ctx: any, workflow: any, runId: string, deletio
 }
 
 // Helper function for Notion push sync
+/** What the Notion push reads of an Action: its project and its meeting's title. */
+const NOTION_PUSH_ACTION_INCLUDE = {
+  project: true,
+  transcriptionSession: { select: { id: true, title: true } },
+} satisfies Prisma.ActionInclude;
+type NotionPushAction = Prisma.ActionGetPayload<{ include: typeof NOTION_PUSH_ACTION_INCLUDE }>;
+
 async function runNotionPushSync(ctx: any, workflow: any, runId: string, overwriteMode = false, projectId?: string, actionIds?: string[]) {
   const config = workflow.config as {
     databaseId: string;
@@ -400,21 +408,15 @@ async function runNotionPushSync(ctx: any, workflow: any, runId: string, overwri
 
   // The meeting title goes into the pushed description, so it is dropped for
   // a meeting the caller cannot view (ADR-0092).
-  // `ctx` is untyped here, so the rows are too: keep them `any`, as before.
-  const actions = await hideUnviewableMeetings<any>(
-    ctx.db,
-    ctx.session.user.id,
-    await ctx.db.action.findMany({
-      where: actionsQuery,
-      include: {
-        project: true,
-        transcriptionSession: { select: { id: true, title: true } },
-      },
-      orderBy: {
-        dueDate: 'asc',
-      },
-    }),
-  );
+  // `ctx` is untyped here, so the rows are named by their Prisma payload.
+  const rows: NotionPushAction[] = await ctx.db.action.findMany({
+    where: actionsQuery,
+    include: NOTION_PUSH_ACTION_INCLUDE,
+    orderBy: {
+      dueDate: 'asc',
+    },
+  });
+  const actions = await hideUnviewableMeetings(ctx.db, ctx.session.user.id, rows);
 
 
   // Check for deletions before pushing to avoid showing stale sync status
