@@ -26,7 +26,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::driver::{AgentEvent, Driver, DriverInfo, DriverState, Next, Session, TurnRequest, Usage};
+use super::driver::{
+    AgentEvent, Driver, DriverInfo, DriverState, McpServer, Next, Session, TurnRequest, Usage,
+};
 
 const BINARY: &str = "claude";
 
@@ -35,6 +37,18 @@ const WEB_SEARCH_TOOL: &str = "WebSearch";
 
 /// How much of the CLI's stderr an error message carries.
 const STDERR_TAIL: usize = 2000;
+
+/// Set in some environments to start the first turn before the MCP servers
+/// have connected. A run needs its tools from the first turn, so the child
+/// never gets it.
+const NONBLOCKING_MCP_ENV: &str = "MCP_CONNECTION_NONBLOCKING";
+
+/// The CLI can hold MCP tools back and hand them out through a built-in
+/// search tool. `--tools` removes that built-in with the rest, and the session
+/// then has no MCP tools at all (seen on 2.1.218). With the search off, the
+/// CLI connects the servers and loads their tools before the first turn, so
+/// the first line says for certain whether the session has its tools.
+const TOOL_SEARCH_ENV: (&str, &str) = ("ENABLE_TOOL_SEARCH", "false");
 
 #[derive(Default)]
 pub struct ClaudeCode {
@@ -118,8 +132,8 @@ impl Driver for ClaudeCode {
         let located = self
             .locate()
             .ok_or_else(|| "Claude Code is not installed".to_owned())?;
-        let config_path = write_mcp_config(&request)?;
-        let session = ProcessSession::spawn(&located, &request, &config_path)?;
+        let config = McpConfigFile::write(&request)?;
+        let session = ProcessSession::spawn(&located, &request, config)?;
         Ok(Box::new(session))
     }
 }
@@ -144,23 +158,40 @@ pub(super) fn mcp_config(request: &TurnRequest) -> Value {
     json!({ "mcpServers": servers })
 }
 
-/// Write the config where only this user can read it: it holds the runner key.
-fn write_mcp_config(request: &TurnRequest) -> Result<PathBuf, String> {
-    let path = request.private_dir.join("mcp.json");
-    let body = serde_json::to_vec(&mcp_config(request)).map_err(|e| e.to_string())?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+/// The MCP config on disk. It holds the runner key, so only this user can read
+/// it, and it is deleted when the session that owns it ends.
+struct McpConfigFile(PathBuf);
+
+impl McpConfigFile {
+    fn write(request: &TurnRequest) -> Result<Self, String> {
+        let path = request.private_dir.join("mcp.json");
+        let body = serde_json::to_vec(&mcp_config(request)).map_err(|e| e.to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&path)
+            .map_err(|e| format!("could not write the MCP config: {e}"))?;
+        // From here the file exists: the guard deletes it on every way out.
+        let config = Self(path);
+        file.write_all(&body)
+            .map_err(|e| format!("could not write the MCP config: {e}"))?;
+        Ok(config)
     }
-    let mut file = options
-        .open(&path)
-        .map_err(|e| format!("could not write the MCP config: {e}"))?;
-    file.write_all(&body)
-        .map_err(|e| format!("could not write the MCP config: {e}"))?;
-    Ok(path)
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for McpConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// The tools the session may call without a prompt: every tool of each MCP
@@ -178,19 +209,43 @@ fn allowed_tools(request: &TurnRequest) -> String {
 
 /// The argument list. The brief is not here: it goes in on stdin, so it never
 /// shows in the process list and can never be read as a flag.
+///
+/// The session's tools are a hard limit that the user's own Claude Code
+/// settings cannot widen (ADR-0091 §2):
+///
+///   * `--strict-mcp-config`: only the servers in the per-run config file. The
+///     user's own MCP servers do not load.
+///   * `--tools`: web search is the only built-in tool. No shell, no file
+///     read, no file edit.
+///   * `--setting-sources ""`: no user, project or local settings, so no
+///     hooks, no permission rules and no `CLAUDE.md` of the user's. The CLI
+///     still finds its own sign-in.
+///   * `--disable-slash-commands`: no skills.
+///   * `--no-session-persistence`: the session leaves no transcript in the
+///     user's own session list.
 pub(super) fn build_args(request: &TurnRequest, mcp_config_path: &Path) -> Vec<String> {
-    vec![
-        "-p".to_owned(),
-        "--output-format".to_owned(),
-        "stream-json".to_owned(),
-        "--verbose".to_owned(),
-        "--append-system-prompt".to_owned(),
-        request.system_prompt.clone(),
-        "--mcp-config".to_owned(),
-        mcp_config_path.to_string_lossy().into_owned(),
-        "--allowedTools".to_owned(),
-        allowed_tools(request),
+    [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--append-system-prompt",
+        request.system_prompt.as_str(),
+        "--mcp-config",
+        mcp_config_path.to_string_lossy().as_ref(),
+        "--strict-mcp-config",
+        "--tools",
+        WEB_SEARCH_TOOL,
+        "--allowedTools",
+        allowed_tools(request).as_str(),
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--no-session-persistence",
     ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect()
 }
 
 /// Turns `stream-json` lines into `AgentEvent`s.
@@ -198,11 +253,23 @@ pub(super) fn build_args(request: &TurnRequest, mcp_config_path: &Path) -> Vec<S
 pub(super) struct StreamParser {
     session_id: Option<String>,
     model: Option<String>,
+    /// The MCP servers the session cannot work without.
+    required_servers: Vec<String>,
     /// A `result` line arrived: the turn ended in the CLI's own words.
     pub(super) saw_done: bool,
+    /// The session cannot do its work and must be stopped now.
+    pub(super) must_stop: bool,
 }
 
 impl StreamParser {
+    /// A parser for a session that needs every one of `servers` connected.
+    pub(super) fn requiring(servers: &[McpServer]) -> Self {
+        Self {
+            required_servers: servers.iter().map(|server| server.name.clone()).collect(),
+            ..Self::default()
+        }
+    }
+
     /// Feed one line. Returns the events it produced, possibly none.
     pub(super) fn feed(&mut self, line: &str) -> Vec<AgentEvent> {
         let Ok(parsed) = serde_json::from_str::<Value>(line.trim()) else {
@@ -210,17 +277,43 @@ impl StreamParser {
         };
         match parsed.get("type").and_then(Value::as_str) {
             Some("system") => {
-                if parsed.get("subtype").and_then(Value::as_str) == Some("init") {
-                    self.session_id = string_at(&parsed, "session_id");
-                    self.model = string_at(&parsed, "model");
+                if parsed.get("subtype").and_then(Value::as_str) != Some("init") {
+                    return Vec::new();
                 }
-                Vec::new()
+                self.session_id = string_at(&parsed, "session_id");
+                self.model = string_at(&parsed, "model");
+                match self.server_not_connected(&parsed) {
+                    Some(message) => {
+                        self.must_stop = true;
+                        vec![AgentEvent::Error(message)]
+                    }
+                    None => Vec::new(),
+                }
             }
             Some("assistant") => assistant_events(&parsed),
             Some("user") => tool_result_events(&parsed),
             Some("result") => self.result_events(&parsed),
             _ => Vec::new(),
         }
+    }
+
+    /// The CLI starts the turn even when an MCP server did not connect. The
+    /// session would then answer with no way to act, and the run would look
+    /// done. Catch it at the first line instead.
+    ///
+    /// A line that does not report its servers at all passes: a CLI release
+    /// that drops the field must not fail every run.
+    fn server_not_connected(&self, init: &Value) -> Option<String> {
+        let reported = init.get("mcp_servers")?.as_array()?;
+        self.required_servers.iter().find_map(|required| {
+            let status = reported
+                .iter()
+                .find(|server| server.get("name").and_then(Value::as_str) == Some(required))
+                .map(|server| server.get("status").and_then(Value::as_str).unwrap_or("unknown"))
+                .unwrap_or("missing");
+            (status != "connected")
+                .then(|| format!("Claude Code could not connect to the {required} tools (MCP server {status})"))
+        })
     }
 
     fn result_events(&mut self, parsed: &Value) -> Vec<AgentEvent> {
@@ -348,18 +441,30 @@ fn first_model_used(parsed: &Value) -> Option<String> {
         .and_then(|models| models.keys().next().cloned())
 }
 
+/// The command for one turn: the binary, its arguments, where it runs and the
+/// three things about its environment that are not the user's own.
+fn command_for(located: &Located, request: &TurnRequest, mcp_config_path: &Path) -> Command {
+    let mut command = Command::new(&located.binary);
+    command
+        .args(build_args(request, mcp_config_path))
+        .current_dir(&request.cwd)
+        .env("PATH", &located.path_env)
+        .env(TOOL_SEARCH_ENV.0, TOOL_SEARCH_ENV.1)
+        .env_remove(NONBLOCKING_MCP_ENV);
+    command
+}
+
 /// A running `claude` process and the events its output has produced so far.
 struct ProcessSession {
     events: Receiver<AgentEvent>,
     child: Arc<Mutex<Child>>,
+    /// Kept so the file lives as long as the process and no longer.
+    _mcp_config: McpConfigFile,
 }
 
 impl ProcessSession {
-    fn spawn(located: &Located, request: &TurnRequest, mcp_config_path: &Path) -> Result<Self, String> {
-        let mut child = Command::new(&located.binary)
-            .args(build_args(request, mcp_config_path))
-            .current_dir(&request.cwd)
-            .env("PATH", &located.path_env)
+    fn spawn(located: &Located, request: &TurnRequest, mcp_config: McpConfigFile) -> Result<Self, String> {
+        let mut child = command_for(located, request, mcp_config.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -384,13 +489,21 @@ impl ProcessSession {
         let child = Arc::new(Mutex::new(child));
         let (sender, events) = mpsc::channel();
         let reader_child = Arc::clone(&child);
+        let mut parser = StreamParser::requiring(&request.mcp_servers);
         std::thread::spawn(move || {
-            let mut parser = StreamParser::default();
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 for event in parser.feed(&line) {
                     if sender.send(event).is_err() {
                         return;
                     }
+                }
+                if parser.must_stop {
+                    // The error is already sent; do not let the turn go on.
+                    if let Ok(mut child) = reader_child.lock() {
+                        let _ = child.kill();
+                        let _ = child.try_wait();
+                    }
+                    return;
                 }
             }
             // Stdout closed. A process that ended without a `result` line
@@ -402,7 +515,7 @@ impl ProcessSession {
             }
         });
 
-        Ok(Self { events, child })
+        Ok(Self { events, child, _mcp_config: mcp_config })
     }
 }
 
@@ -494,7 +607,6 @@ pub(super) mod fixtures {
 mod tests {
     use super::fixtures::{events_of, MCP_TOOL_CALL, PLAIN_ANSWER};
     use super::*;
-    use crate::local_agent::driver::McpServer;
 
     fn request() -> TurnRequest {
         TurnRequest {
@@ -574,6 +686,43 @@ mod tests {
     }
 
     #[test]
+    fn a_session_whose_mcp_server_did_not_connect_is_stopped_at_the_first_line() {
+        let init = |servers: &str| {
+            format!(r#"{{"type":"system","subtype":"init","session_id":"s","model":"m","mcp_servers":{servers}}}"#)
+        };
+        let feed = |servers: &str| {
+            let mut parser = StreamParser::requiring(&request().mcp_servers);
+            let events = parser.feed(&init(servers));
+            (events, parser.must_stop)
+        };
+
+        assert_eq!(feed(r#"[{"name":"exponential","status":"connected"}]"#), (Vec::new(), false));
+        assert_eq!(
+            feed(r#"[{"name":"exponential","status":"pending"}]"#),
+            (
+                vec![AgentEvent::Error(
+                    "Claude Code could not connect to the exponential tools (MCP server pending)".to_owned()
+                )],
+                true
+            )
+        );
+        let (events, must_stop) = feed("[]");
+        assert!(must_stop);
+        assert!(matches!(&events[0], AgentEvent::Error(message) if message.contains("MCP server missing")));
+
+        // A release that does not report its servers must not fail every run.
+        let mut parser = StreamParser::requiring(&request().mcp_servers);
+        assert!(parser.feed(r#"{"type":"system","subtype":"init","session_id":"s"}"#).is_empty());
+        assert!(!parser.must_stop);
+        // Both recorded sessions pass: one has no server to need, one has it.
+        let mut parser = StreamParser::requiring(&request().mcp_servers);
+        assert!(MCP_TOOL_CALL.lines().all(|line| {
+            parser.feed(line);
+            !parser.must_stop
+        }));
+    }
+
+    #[test]
     fn lines_it_does_not_understand_become_nothing() {
         let mut parser = StreamParser::default();
         assert!(parser.feed("not json").is_empty());
@@ -601,14 +750,60 @@ mod tests {
     }
 
     #[test]
+    fn the_argument_list_locks_the_session_down() {
+        let args = build_args(&request(), Path::new("/tmp/run/mcp.json"));
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--append-system-prompt",
+                "You are Aria.",
+                "--mcp-config",
+                "/tmp/run/mcp.json",
+                // Only the servers in that file.
+                "--strict-mcp-config",
+                // Web search is the only built-in tool.
+                "--tools",
+                "WebSearch",
+                "--allowedTools",
+                "mcp__exponential,WebSearch",
+                // No user, project or local settings.
+                "--setting-sources",
+                "",
+                "--disable-slash-commands",
+                "--no-session-persistence",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_session_runs_in_the_scratch_directory_with_its_tools_loaded_up_front() {
+        use std::ffi::OsStr;
+        let located = Located {
+            binary: PathBuf::from("/Users/me/.local/bin/claude"),
+            path_env: "/Users/me/.local/bin:/usr/bin".to_owned(),
+        };
+        let command = command_for(&located, &request(), Path::new("/tmp/run/mcp.json"));
+
+        assert_eq!(command.get_program(), "/Users/me/.local/bin/claude");
+        assert_eq!(command.get_current_dir(), Some(Path::new("/tmp/run/scratch")));
+        let env: Vec<(&OsStr, Option<&OsStr>)> = command.get_envs().collect();
+        assert!(env.contains(&(OsStr::new("PATH"), Some(OsStr::new("/Users/me/.local/bin:/usr/bin")))));
+        // Tools load before the first turn, and the turn waits for them.
+        assert!(env.contains(&(OsStr::new("ENABLE_TOOL_SEARCH"), Some(OsStr::new("false")))));
+        assert!(env.contains(&(OsStr::new("MCP_CONNECTION_NONBLOCKING"), None)));
+        // Nothing else is set or taken away: the rest is the user's own.
+        assert_eq!(env.len(), 3);
+    }
+
+    #[test]
     fn the_brief_and_the_key_never_reach_the_argument_list() {
         let args = build_args(&request(), Path::new("/tmp/run/mcp.json"));
         assert!(!args.iter().any(|arg| arg.contains("Do the work.")));
         assert!(!args.iter().any(|arg| arg.contains("exp_agent_test")));
-        assert!(args.windows(2).any(|pair| pair == ["--mcp-config", "/tmp/run/mcp.json"]));
-        assert!(args
-            .windows(2)
-            .any(|pair| pair == ["--allowedTools", "mcp__exponential,WebSearch"]));
     }
 
     #[test]
@@ -623,18 +818,27 @@ mod tests {
     }
 
     #[test]
-    fn the_config_file_is_readable_by_the_owner_only() {
+    fn the_config_file_is_owner_only_and_goes_with_the_session() {
         let dir = std::env::temp_dir().join(format!("exp-local-agent-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let request = TurnRequest { private_dir: dir.clone(), ..request() };
-        let path = write_mcp_config(&request).unwrap();
+
+        let config = McpConfigFile::write(&request).unwrap();
+        let path = config.path().to_owned();
+        assert_eq!(path, dir.join("mcp.json"));
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk, mcp_config(&request));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+
+        // A session owns the file; when the session goes, so does the file.
+        drop(config);
+        assert!(!path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

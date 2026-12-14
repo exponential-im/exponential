@@ -179,6 +179,7 @@ pub fn start(app: &tauri::AppHandle) {
         .app_cache_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("im.exponential.beta"))
         .join("local-agent");
+    runner::clear_leftover_runs(&work_root);
     let shared = Arc::new(Shared {
         driver: Box::new(claude::ClaudeCode::default()),
         keys: Box::new(OsKeychain::for_origin(&origin_of(&configured_url))),

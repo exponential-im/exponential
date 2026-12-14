@@ -150,8 +150,16 @@ fn usage_payload(model: Option<&str>, usage: &Usage) -> Value {
     payload
 }
 
+/// Remove what a run left behind when the app stopped before the run ended:
+/// its directory, and with it an MCP config that holds the runner key. Called
+/// once at startup, before any run is claimed.
+pub fn clear_leftover_runs(work_root: &Path) {
+    let _ = std::fs::remove_dir_all(work_root);
+}
+
 /// One run's directories: `root` for the driver's own files, `scratch` for the
-/// session to work in. Both go when this is dropped.
+/// session to work in. Both are new and empty for each run, and both go when
+/// this is dropped.
 struct RunDirs {
     root: PathBuf,
     scratch: PathBuf,
@@ -234,7 +242,7 @@ mod tests {
 
         work_next_run(&api, &driver, &context(&root)).unwrap();
 
-        let request = driver.requests().remove(0);
+        let request = driver.requests().remove(0).request;
         assert_eq!(request.system_prompt, "You are Aria.\n\nWorkspace instructions.");
         assert_eq!(request.prompt, "You have been assigned the action \"Say hello\".");
         assert_eq!(
@@ -245,6 +253,52 @@ mod tests {
                 headers: vec![("Authorization".to_owned(), "Bearer exp_agent_test".to_owned())],
             }]
         );
+    }
+
+    #[test]
+    fn each_run_gets_a_fresh_scratch_directory_that_is_deleted_afterwards() {
+        let root = TestRoot::new("scratch");
+        // A file a crashed run left in this run's directory must not survive.
+        let stale = root.path().join("run-run1").join("scratch");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("left-over.txt"), "old").unwrap();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1"), claimed_run("run_2")]);
+        let driver = FakeDriver::replaying(vec![events_of(MCP_TOOL_CALL), events_of(MCP_TOOL_CALL)]);
+
+        work_next_run(&api, &driver, &context(&root)).unwrap();
+        work_next_run(&api, &driver, &context(&root)).unwrap();
+
+        let seen = driver.requests();
+        assert_eq!(seen.len(), 2);
+        for turn in &seen {
+            // The session works in an empty directory inside the app's own
+            // cache, and the driver's private files sit outside it.
+            assert!(turn.request.cwd.starts_with(root.path()));
+            assert_eq!(turn.cwd_entries, Some(0));
+            assert!(turn.request.private_dir.starts_with(root.path()));
+            assert_ne!(turn.request.cwd, turn.request.private_dir);
+            assert!(!turn.request.private_dir.starts_with(&turn.request.cwd));
+            #[cfg(unix)]
+            assert_eq!(turn.private_dir_mode, Some(0o700));
+        }
+        assert_ne!(seen[0].request.cwd, seen[1].request.cwd);
+        // Nothing of either run is left.
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn leftovers_of_a_run_the_app_did_not_finish_are_cleared_at_startup() {
+        let root = TestRoot::new("leftovers");
+        let work_root = root.path().join("local-agent");
+        let run = work_root.join("run-abc");
+        std::fs::create_dir_all(run.join("scratch")).unwrap();
+        std::fs::write(run.join("mcp.json"), "{}").unwrap();
+
+        clear_leftover_runs(&work_root);
+
+        assert!(!run.exists());
+        // A work root that was never made is fine too.
+        clear_leftover_runs(&work_root);
     }
 
     #[test]

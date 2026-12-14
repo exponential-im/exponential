@@ -83,11 +83,22 @@ impl RunApi for FakeApi {
     }
 }
 
+/// One turn the runner asked for, and what its directories looked like at
+/// that moment. The runner deletes them when the run ends.
+#[derive(Debug, Clone)]
+pub struct SeenTurn {
+    pub request: TurnRequest,
+    /// How many entries the working directory held; `None` if it was missing.
+    pub cwd_entries: Option<usize>,
+    /// The permission bits of the driver's private directory.
+    pub private_dir_mode: Option<u32>,
+}
+
 /// A driver whose sessions replay scripted events, one script per turn.
 pub struct FakeDriver {
     scripts: Mutex<VecDeque<Vec<AgentEvent>>>,
     start_error: Option<String>,
-    requests: Mutex<Vec<TurnRequest>>,
+    requests: Mutex<Vec<SeenTurn>>,
 }
 
 impl FakeDriver {
@@ -100,7 +111,7 @@ impl FakeDriver {
     }
 
     /// Every turn the runner asked for.
-    pub fn requests(&self) -> Vec<TurnRequest> {
+    pub fn requests(&self) -> Vec<SeenTurn> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -119,7 +130,15 @@ impl Driver for FakeDriver {
     }
 
     fn run_turn(&self, request: TurnRequest) -> Result<Box<dyn Session>, String> {
-        self.requests.lock().unwrap().push(request);
+        let cwd_entries = std::fs::read_dir(&request.cwd).ok().map(Iterator::count);
+        #[cfg(unix)]
+        let private_dir_mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(&request.private_dir).ok().map(|meta| meta.permissions().mode() & 0o777)
+        };
+        #[cfg(not(unix))]
+        let private_dir_mode = None;
+        self.requests.lock().unwrap().push(SeenTurn { request, cwd_entries, private_dir_mode });
         if let Some(reason) = &self.start_error {
             return Err(reason.clone());
         }
