@@ -97,7 +97,25 @@ export function ProjectStatusUpdate({ projectId }: { projectId: string }) {
       )}
 
       {isComposing ? (
-        <div className={styles.statusComposer}>
+        // The shortcuts belong to the whole card, so they also work from a health
+        // chip, the Preview tab or a footer button. tabIndex lets a click on the
+        // card's own space (or on a button in Safari) keep focus inside it, and
+        // preventDefault stops the keys from also pressing a focused button.
+        <div
+          className={styles.statusComposer}
+          role="group"
+          aria-label="Project update"
+          tabIndex={-1}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              submit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              setIsComposing(false);
+            }
+          }}
+        >
           <div className={styles.healthPicker} role="radiogroup" aria-label="Health">
             {HEALTH_OPTIONS.map((option) => (
               <button
@@ -117,15 +135,6 @@ export function ProjectStatusUpdate({ projectId }: { projectId: string }) {
           <MarkdownInput
             value={content}
             onChange={(value) => setContent(value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                submit();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                setIsComposing(false);
-              }
-            }}
             placeholder="Where does this project stand, and what is it waiting on?"
             minRows={3}
             autoFocus
