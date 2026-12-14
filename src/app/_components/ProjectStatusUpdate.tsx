@@ -63,12 +63,11 @@ export function ProjectStatusUpdate({ projectId }: { projectId: string }) {
   const earlier = updates.slice(1);
   const canPost = access?.canEdit ?? false;
   const canSubmit = content.trim().length > 0 && !addUpdate.isPending;
-  // Start from the health the last update gave: most updates keep it.
+  // A fresh update starts from the health the last one gave: most keep it.
+  // Cancel keeps the draft, so a draft reopens with the health picked for it.
   const openComposer = () => {
-    const last = latest?.health;
-    if (last && (PROJECT_UPDATE_HEALTH_VALUES as readonly string[]).includes(last)) {
-      setHealth(last as ProjectUpdateHealth);
-    }
+    const last = PROJECT_UPDATE_HEALTH_VALUES.find((value) => value === latest?.health);
+    if (content.trim().length === 0) setHealth(last ?? "on-track");
     setIsComposing(true);
   };
   const submit = () => {
