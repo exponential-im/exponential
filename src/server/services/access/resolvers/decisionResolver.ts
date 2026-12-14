@@ -211,3 +211,51 @@ export function buildDecisionAccessWhereAcrossWorkspaces(
     ],
   };
 }
+
+/**
+ * Drop the supersede-chain entries the user cannot read.
+ *
+ * A decision names the decision that superseded it (`supersededBy`) and the
+ * ones it supersedes (`supersedes`), each with its statement. The two ends of
+ * a chain can sit behind different audiences: one from an open meeting, the
+ * other from a restricted one (ADR-0092). Run every row that carries a chain
+ * through this before returning it, so a readable decision never shows the
+ * statement of one that is not. One query for the whole list, through
+ * {@link buildDecisionAccessWhere}.
+ */
+export async function hideUnreadableDecisionChain<
+  T extends {
+    supersededBy?: { id: string } | null;
+    supersedes?: { id: string }[];
+  },
+>(db: PrismaClient, userId: string, workspaceId: string, rows: T[]): Promise<T[]> {
+  const linkedIds = [
+    ...new Set(
+      rows.flatMap((row) => [
+        ...(row.supersededBy ? [row.supersededBy.id] : []),
+        ...(row.supersedes ?? []).map((d) => d.id),
+      ]),
+    ),
+  ];
+  if (linkedIds.length === 0) return rows;
+
+  const readable = await db.decision.findMany({
+    where: {
+      AND: [{ id: { in: linkedIds } }, buildDecisionAccessWhere(userId, workspaceId)],
+    },
+    select: { id: true },
+  });
+  const readableIds = new Set(readable.map((d) => d.id));
+
+  return rows.map((row) => {
+    const hideSuccessor = !!row.supersededBy && !readableIds.has(row.supersededBy.id);
+    const kept = row.supersedes?.filter((d) => readableIds.has(d.id));
+    const hidPredecessor = !!kept && kept.length !== row.supersedes?.length;
+    if (!hideSuccessor && !hidPredecessor) return row;
+    return {
+      ...row,
+      ...(hideSuccessor ? { supersededBy: null } : {}),
+      ...(hidPredecessor ? { supersedes: kept } : {}),
+    };
+  });
+}

@@ -83,3 +83,6 @@ Meeting specifics:
   screenshot upload, linking Actions to a Meeting and re-embedding a Meeting need edit access
   (`assertTranscriptionAccess`). An Action still carries its Meeting's id
   (`transcriptionSessionId`, `sourceId`); the id opens nothing by itself.
+- A Decision's supersede chain is filtered too (`hideUnreadableDecisionChain`). A Decision from a
+  restricted Meeting can supersede, or be superseded by, one that more people can read; each end
+  of the chain is shown only to someone who may read that Decision.

@@ -159,6 +159,7 @@ export {
   canEditDecision,
   buildDecisionAccessWhere,
   buildDecisionAccessWhereAcrossWorkspaces,
+  hideUnreadableDecisionChain,
 } from "./resolvers/decisionResolver";
 export type {
   DecisionAccessInfo,

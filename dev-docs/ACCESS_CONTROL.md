@@ -248,6 +248,12 @@ Monday pushes in `workflow.ts`). It nulls `transcriptionSession` on the rows
 whose meeting the caller cannot view, in one query. Never select a meeting's
 title through another entity without it.
 
+A Decision from a meeting is readable exactly when the meeting is
+(`decisionResolver`). Its supersede chain is the one place a Decision carries
+another Decision's statement: pass rows through
+`hideUnreadableDecisionChain(db, userId, workspaceId, rows)` before returning
+`supersededBy` or `supersedes`, as the `decision` router does.
+
 **Links by id.** `/session/[id]` and `/redirect-recording-to-workspace/[id]`
 resolve through `resolveMeetingRedirectPath`
 (`services/meetings/meetingRedirectPath.ts`): signed out, missing and not

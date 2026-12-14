@@ -19,6 +19,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
 import { buildActionAccessWhere, buildActionEditWhere } from "~/server/services/access/resolvers/actionResolver";
+import { buildDecisionAccessWhere } from "~/server/services/access/resolvers/decisionResolver";
 
 vi.hoisted(() => {
   process.env.OPENAI_API_KEY ??= "sk-test-dummy";
@@ -2126,6 +2127,39 @@ describe("decision router — accept, confirm-with-status, label lookup", () => 
         expect.objectContaining({ where: { id: "dec-6" } }),
       );
       expect(result.label).toBe("D-0006");
+    });
+
+    // A decision and the one that superseded it can come from meetings with
+    // different audiences (ADR-0092). Reading one must not show the other.
+    it("get drops the supersede-chain ends the caller cannot read", async () => {
+      withWorkspaceRole(db, "member");
+      withRow({ reviewState: "CONFIRMED" });
+      db.decision.findUniqueOrThrow.mockResolvedValue({
+        id: "dec-6",
+        workspaceId: WORKSPACE_ID,
+        number: 6,
+        status: "ACCEPTED",
+        reviewState: "CONFIRMED",
+        ownerId: null,
+        supersededBy: { id: "dec-secret", number: 9, title: null, statement: "From a restricted meeting", status: "ACCEPTED" },
+        supersedes: [
+          { id: "dec-open", number: 2, title: null, statement: "An open one", status: "SUPERSEDED" },
+          { id: "dec-secret-2", number: 3, title: null, statement: "Another restricted one", status: "SUPERSEDED" },
+        ],
+      } as never);
+      // The resolver's clause admits only the open decision.
+      db.decision.findMany.mockResolvedValue([{ id: "dec-open" }] as never);
+
+      const result = await caller(db).decision.get({ workspaceId: WORKSPACE_ID, decisionId: "dec-6" });
+
+      expect(result.supersededBy).toBeNull();
+      expect(result.supersedes.map((d) => d.id)).toEqual(["dec-open"]);
+      expect(db.decision.findMany.mock.calls[0]?.[0]?.where).toEqual({
+        AND: [
+          { id: { in: ["dec-secret", "dec-open", "dec-secret-2"] } },
+          buildDecisionAccessWhere(USER_ID, WORKSPACE_ID),
+        ],
+      });
     });
 
     it("still enforces access: a viewer cannot see a draft by its label", async () => {
