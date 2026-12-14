@@ -14,22 +14,71 @@ use super::run_api::{clip, RunEvent, MAX_EVENTS_PER_BATCH};
 const MAX_TEXT_CHARS: usize = 2000;
 const MAX_TOOL_CHARS: usize = 500;
 
+/// The app's own tools for a session that works an Agent run. The app offers
+/// them on its MCP endpoint for that run only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunTool {
+    /// A one-line note for the transcript. The app writes nothing for it: the
+    /// runner records the line.
+    ReportProgress,
+    /// The session asks its owner a question. The app parks the run.
+    AskOwner,
+    /// The session finishes the run itself.
+    FinishRun,
+}
+
+impl RunTool {
+    /// The run tool this event calls, if it calls one.
+    pub fn called_by(event: &AgentEvent) -> Option<Self> {
+        let AgentEvent::ToolCall { server: Some(_), tool, .. } = event else { return None };
+        match tool.as_str() {
+            "report_progress" => Some(Self::ReportProgress),
+            "ask_owner" => Some(Self::AskOwner),
+            "finish_run" => Some(Self::FinishRun),
+            _ => None,
+        }
+    }
+}
+
 /// The events the app does not have yet, numbered in the order they happened.
 pub struct EventLog {
     next_seq: u64,
     pending: Vec<RunEvent>,
+    /// The last tool call was a run tool, so its result is not an entry.
+    skip_next_result: bool,
 }
 
 impl EventLog {
     /// `first_seq` is the first number the app left free for this runner.
     pub fn starting_at(first_seq: u64) -> Self {
-        Self { next_seq: first_seq.max(1), pending: Vec::new() }
+        Self { next_seq: first_seq.max(1), pending: Vec::new(), skip_next_result: false }
     }
 
     /// Note what the session just did. An event that is not part of the
     /// transcript (the end of the turn) adds nothing.
     pub fn record(&mut self, event: &AgentEvent) {
-        let Some((kind, payload)) = translate(event) else { return };
+        let entry = match (RunTool::called_by(event), event) {
+            (Some(tool), AgentEvent::ToolCall { input, .. }) => {
+                self.skip_next_result = true;
+                match tool {
+                    // The session's own progress line: a note, not a tool row.
+                    RunTool::ReportProgress => input
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.trim().is_empty())
+                        .map(|text| ("text", json!({ "text": clip(text, MAX_TOOL_CHARS) }))),
+                    // The app writes these two into the transcript itself,
+                    // as it ends the run.
+                    RunTool::AskOwner | RunTool::FinishRun => None,
+                }
+            }
+            (_, AgentEvent::ToolResult { .. }) if self.skip_next_result => {
+                self.skip_next_result = false;
+                None
+            }
+            _ => translate(event),
+        };
+        let Some((kind, payload)) = entry else { return };
         self.pending.push(RunEvent { seq: self.next_seq, kind, payload });
         self.next_seq += 1;
     }
@@ -149,6 +198,65 @@ mod tests {
         assert_eq!(log.next_batch().len(), 50);
         log.sent(50);
         assert!(log.is_empty());
+    }
+
+    fn run_tool(tool: &str, input: Value) -> AgentEvent {
+        AgentEvent::ToolCall { server: Some("exponential".to_owned()), tool: tool.to_owned(), input }
+    }
+
+    fn result(output: &str) -> AgentEvent {
+        AgentEvent::ToolResult { output: output.to_owned(), is_error: false }
+    }
+
+    #[test]
+    fn a_progress_note_is_a_line_of_text_not_a_tool_row() {
+        let log = log_of(
+            &[
+                run_tool("report_progress", json!({ "text": "Searching the CRM" })),
+                result(r#"{"ok":true,"text":"Searching the CRM"}"#),
+                run_tool("search", json!({ "query": "venues" })),
+                result("3 results"),
+            ],
+            2,
+        );
+        let batch = log.next_batch();
+
+        let kinds: Vec<&str> = batch.iter().map(|event| event.kind).collect();
+        // The note, then the real tool and its result. The note's own result is not an entry.
+        assert_eq!(kinds, ["text", "tool_call", "tool_result"]);
+        assert_eq!(batch[0].payload, json!({ "text": "Searching the CRM" }));
+        assert_eq!(batch[1].payload["tool"], "search");
+        assert_eq!(batch[2].payload["output"], "3 results");
+        assert_eq!(batch.iter().map(|event| event.seq).collect::<Vec<_>>(), [2, 3, 4]);
+    }
+
+    #[test]
+    fn the_app_writes_the_question_and_the_finish_itself() {
+        for tool in ["ask_owner", "finish_run"] {
+            let log = log_of(
+                &[
+                    AgentEvent::Text("One more thing.".to_owned()),
+                    run_tool(tool, json!({ "question": "Which city?", "summary": "Done." })),
+                    result(r#"{"finished":true}"#),
+                ],
+                2,
+            );
+            let kinds: Vec<&str> = log.next_batch().iter().map(|event| event.kind).collect();
+            assert_eq!(kinds, ["text"], "{tool}");
+        }
+    }
+
+    #[test]
+    fn only_the_apps_own_tools_are_run_tools() {
+        // A built-in tool of the CLI that happens to share a name is an ordinary tool.
+        let built_in =
+            AgentEvent::ToolCall { server: None, tool: "ask_owner".to_owned(), input: json!({}) };
+        assert_eq!(RunTool::called_by(&built_in), None);
+        assert_eq!(RunTool::called_by(&run_tool("comments", json!({}))), None);
+        assert_eq!(RunTool::called_by(&run_tool("ask_owner", json!({}))), Some(RunTool::AskOwner));
+        assert_eq!(RunTool::called_by(&run_tool("finish_run", json!({}))), Some(RunTool::FinishRun));
+        assert_eq!(RunTool::called_by(&run_tool("report_progress", json!({}))), Some(RunTool::ReportProgress));
+        assert_eq!(RunTool::called_by(&AgentEvent::Text("ask_owner".to_owned())), None);
     }
 
     #[test]

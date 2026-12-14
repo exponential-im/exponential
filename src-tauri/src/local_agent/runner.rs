@@ -13,6 +13,10 @@
 //!     silent for five minutes. A heartbeat that says the run is no longer
 //!     RUNNING means the owner cancelled it: the CLI is stopped and nothing
 //!     more is reported.
+//!
+//! The session can also end its own run through the app's run tools: it asks
+//! its owner a question (the app parks the run) or it finishes the run. Then
+//! the app already has the end, and the runner reports nothing.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,7 +24,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::driver::{AgentEvent, Driver, McpServer, Next, Session, TurnRequest, Usage};
-use super::events::EventLog;
+use super::events::{EventLog, RunTool};
 use super::run_api::{
     clip, ApiError, ClaimedRun, FinishInput, FinishStatus, RunApi, MAX_ERROR_CHARS, MAX_SUMMARY_CHARS,
 };
@@ -43,6 +47,10 @@ const HEARTBEAT_EVERY: Duration = Duration::from_secs(15);
 /// does not answer, and the wait before the second try. Each wait doubles.
 const REPORT_ATTEMPTS: u32 = 4;
 const REPORT_FIRST_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a session may go on after it ended its own run. The app takes
+/// nothing more for that run, so more work would only spend the owner's plan.
+const WIND_DOWN: Duration = Duration::from_secs(30);
 
 /// Time, so that tests can run a three-minute session in no time.
 pub trait Clock: Send + Sync {
@@ -80,6 +88,11 @@ pub struct RunContext<'a> {
 pub enum RunEnd {
     /// The runner told the app how the run ended.
     Reported(FinishStatus),
+    /// The session asked its owner a question. The app parked the run; the
+    /// owner's reply starts a new run.
+    AskedOwner,
+    /// The session finished the run itself, with its own summary.
+    FinishedBySession,
     /// The app said the run is no longer this runner's to work (the owner
     /// cancelled it). The CLI was stopped and nothing was reported.
     Stopped,
@@ -123,10 +136,34 @@ struct Turn {
     result: Option<String>,
     error: Option<String>,
     usage: Option<Value>,
+    /// The session called `ask_owner` or `finish_run` and the answer is not in yet.
+    run_tool_in_flight: Option<RunTool>,
+    /// The session ended the run itself, with this tool.
+    ended_by: Option<RunTool>,
 }
 
 impl Turn {
-    fn note(&mut self, event: AgentEvent) {
+    /// Note one event. Answers `true` when the session just called a tool
+    /// that ends the run: the transcript so far should go out at once, before
+    /// the app closes the run to more events.
+    fn note(&mut self, event: AgentEvent) -> bool {
+        match RunTool::called_by(&event) {
+            Some(tool @ (RunTool::AskOwner | RunTool::FinishRun)) => {
+                self.run_tool_in_flight = Some(tool);
+                return true;
+            }
+            Some(RunTool::ReportProgress) => return false,
+            None => {}
+        }
+        if let AgentEvent::ToolResult { is_error, .. } = &event {
+            // A call the app refused or that never arrived ended nothing:
+            // the run is still this runner's to report.
+            if let Some(tool) = self.run_tool_in_flight.take() {
+                if !is_error {
+                    self.ended_by = Some(tool);
+                }
+            }
+        }
         match event {
             AgentEvent::Text(text) => self.last_text = Some(text),
             AgentEvent::Error(message) => self.error = Some(message),
@@ -136,6 +173,7 @@ impl Turn {
             }
             AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. } => {}
         }
+        false
     }
 
     /// The report for a turn that ran to its end.
@@ -157,6 +195,8 @@ fn work_run(
 ) -> Result<RunEnd, ApiError> {
     let report = match watch_session(api, driver, context, run) {
         Watched::Ended(report) => report,
+        Watched::EndedBySession(RunTool::AskOwner) => return Ok(RunEnd::AskedOwner),
+        Watched::EndedBySession(_) => return Ok(RunEnd::FinishedBySession),
         Watched::Lost => return Ok(RunEnd::Stopped),
     };
     let status = report.status;
@@ -171,6 +211,9 @@ fn work_run(
 enum Watched {
     /// The session is over; this is what to report.
     Ended(FinishInput),
+    /// The session ended the run itself through one of the app's run tools.
+    /// The app has the end already: a report now would be a second one.
+    EndedBySession(RunTool),
     /// The run is no longer this runner's. The CLI is stopped.
     Lost,
 }
@@ -195,18 +238,30 @@ fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>
     let mut turn = Turn::default();
     let mut last_heartbeat = clock.now();
     let mut last_send = clock.now();
+    let mut ended_at: Option<Instant> = None;
     loop {
+        let mut send_now = false;
         match session.next(EVENT_WAIT) {
             Next::Idle => {}
             Next::Closed => break,
             Next::Event(event) => {
                 reporter.log.record(&event);
-                turn.note(event);
+                send_now = turn.note(event);
             }
         }
         let now = clock.now();
+        if turn.ended_by.is_some() {
+            // The app has the run's end from the session itself. Nothing is
+            // left to report; the session gets a moment to end its turn.
+            let since = *ended_at.get_or_insert(now);
+            if now.duration_since(since) >= WIND_DOWN {
+                session.stop();
+                break;
+            }
+            continue;
+        }
         let mut still_ours = true;
-        if now.duration_since(last_send) >= SEND_EVENTS_EVERY {
+        if send_now || now.duration_since(last_send) >= SEND_EVENTS_EVERY {
             last_send = now;
             still_ours = reporter.send_events();
         }
@@ -214,12 +269,17 @@ fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>
             last_heartbeat = now;
             still_ours = reporter.heartbeat();
         }
-        if !still_ours {
+        // While the session's own ask or finish is on its way, "not running"
+        // is what that call does. Its answer says how the run ended.
+        if !still_ours && turn.run_tool_in_flight.is_none() {
             return stop(session);
         }
     }
     drop(session);
     drop(dirs);
+    if let Some(tool) = turn.ended_by {
+        return Watched::EndedBySession(tool);
+    }
 
     // The session is over. Its last events go out before the report, with a
     // few tries: after the report the app takes no more events for this run.
@@ -328,11 +388,35 @@ fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &RunDirs) -> T
         mcp_servers: vec![McpServer {
             name: MCP_SERVER_NAME.to_owned(),
             url: format!("{}/api/mcp", context.instance_url),
-            headers: vec![("Authorization".to_owned(), format!("Bearer {}", context.runner_key))],
+            headers: vec![
+                ("Authorization".to_owned(), format!("Bearer {}", context.runner_key)),
+                // These two name the run. For it alone the app offers the run
+                // tools: report progress, ask the owner, finish the run.
+                (RUN_ID_HEADER.to_owned(), header_value(&run.id)),
+                (RUNNER_ID_HEADER.to_owned(), header_value(context.runner_id)),
+            ],
         }],
         cwd: dirs.scratch.clone(),
         private_dir: dirs.root.clone(),
     }
+}
+
+const RUN_ID_HEADER: &str = "X-Exponential-Run-Id";
+const RUNNER_ID_HEADER: &str = "X-Exponential-Runner-Id";
+
+/// A value as an HTTP header can carry it: percent-encoded UTF-8. A runner id
+/// is the device's name, which is often not plain ASCII ("James’s MacBook
+/// Pro"). The app decodes it.
+fn header_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 /// What the run records about the model work. The owner's own plan paid, so
@@ -719,9 +803,156 @@ mod tests {
             vec![McpServer {
                 name: "exponential".to_owned(),
                 url: "http://localhost:3000/api/mcp".to_owned(),
-                headers: vec![("Authorization".to_owned(), "Bearer exp_agent_test".to_owned())],
+                headers: vec![
+                    ("Authorization".to_owned(), "Bearer exp_agent_test".to_owned()),
+                    ("X-Exponential-Run-Id".to_owned(), "run_1".to_owned()),
+                    ("X-Exponential-Runner-Id".to_owned(), "test-mac".to_owned()),
+                ],
             }]
         );
+    }
+
+    #[test]
+    fn a_device_name_goes_into_the_header_percent_encoded() {
+        assert_eq!(header_value("test-mac_1.local~"), "test-mac_1.local~");
+        // What `decodeURIComponent` on the app's side turns back into the name.
+        assert_eq!(header_value("James’s MacBook Pro"), "James%E2%80%99s%20MacBook%20Pro");
+        assert_eq!(header_value("a/b?c\r\n"), "a%2Fb%3Fc%0D%0A");
+        assert!(header_value("Büro-Mac ✨").is_ascii());
+    }
+
+    fn run_tool(tool: &str, input: Value) -> Step {
+        Step::Event(AgentEvent::ToolCall { server: Some("exponential".to_owned()), tool: tool.to_owned(), input })
+    }
+
+    fn tool_result(output: &str, is_error: bool) -> Step {
+        Step::Event(AgentEvent::ToolResult { output: output.to_owned(), is_error })
+    }
+
+    #[test]
+    fn a_run_that_asked_its_owner_gets_no_finish() {
+        let root = TestRoot::new("ask-owner");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![
+                text("I need the city."),
+                run_tool("ask_owner", json!({ "question": "Which city?" })),
+                tool_result(r#"{"finished":true,"status":"WAITING_ON_OWNER","stop":true}"#, false),
+                text("I asked and will stop here."),
+            ]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::AskedOwner);
+        assert!(api.finishes().is_empty(), "the app already parked the run");
+        // What the session said before it asked went out at once, while the
+        // app still took events for the run. Nothing was sent after.
+        let batches = api.batches();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0][0].payload["text"], "I need the city.");
+        assert_eq!(driver.stopped_sessions(), 0, "the session ended by itself");
+        assert_eq!(api.heartbeats(), 0);
+    }
+
+    #[test]
+    fn a_run_the_session_finished_itself_gets_no_second_finish() {
+        let root = TestRoot::new("finish-run");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![
+                tool_call("comments"),
+                tool_result("{}", false),
+                run_tool("finish_run", json!({ "summary": "Booked it.", "readyToClose": true })),
+                tool_result(r#"{"finished":true,"status":"SUCCEEDED"}"#, false),
+                text("Done."),
+                Step::Event(AgentEvent::Done {
+                    session_id: None,
+                    model: None,
+                    result: Some("Done.".to_owned()),
+                    usage: Usage::default(),
+                }),
+            ]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::FinishedBySession);
+        assert!(api.finishes().is_empty());
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_run_tool_the_app_refused_ends_nothing() {
+        let root = TestRoot::new("ask-refused");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![
+                run_tool("ask_owner", json!({ "question": "Which city?" })),
+                tool_result("Unknown tool: ask_owner", true),
+                text("I could not ask, so here is what I found."),
+            ]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        // The run is still this runner's to report.
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Succeeded));
+        assert_eq!(api.finishes()[0].summary.as_deref(), Some("I could not ask, so here is what I found."));
+    }
+
+    #[test]
+    fn the_runs_own_end_is_not_mistaken_for_a_cancel() {
+        let root = TestRoot::new("ask-then-refusal");
+        let clock = FakeClock::new();
+        // The question lands before the runner's events do: the app refuses
+        // them, because the run is parked.
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]).appends_answer(vec![Err(run_is_cancelled())]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![
+                text("I need the city."),
+                run_tool("ask_owner", json!({ "question": "Which city?" })),
+                quiet(1),
+                tool_result(r#"{"finished":true}"#, false),
+            ]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::AskedOwner);
+        assert_eq!(driver.stopped_sessions(), 0, "the session was left to read the answer");
+        assert!(api.finishes().is_empty());
+    }
+
+    #[test]
+    fn a_session_that_keeps_working_after_it_ended_its_run_is_stopped() {
+        let root = TestRoot::new("wind-down");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![
+                run_tool("ask_owner", json!({ "question": "Which city?" })),
+                tool_result(r#"{"finished":true}"#, false),
+                quiet(600),
+                text("Never said."),
+            ]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::AskedOwner);
+        assert_eq!(driver.stopped_sessions(), 1);
+        assert_eq!(clock.passed(), Duration::from_secs(30));
+        assert!(api.finishes().is_empty());
+        assert_eq!(api.heartbeats(), 0, "a parked run is not kept alive");
     }
 
     #[test]
