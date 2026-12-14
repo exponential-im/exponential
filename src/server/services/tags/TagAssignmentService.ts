@@ -264,7 +264,7 @@ async function resolveEntity(
           projectId: true,
           reviewState: true,
           transcriptionSession: {
-            select: { id: true, userId: true, projectId: true, workspaceId: true },
+            select: { id: true, userId: true, projectId: true, workspaceId: true, isInviteOnly: true },
           },
           tags: { select: { tagId: true }, orderBy: { createdAt: "asc" } },
         },

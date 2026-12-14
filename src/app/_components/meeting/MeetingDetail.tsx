@@ -16,6 +16,7 @@ import {
 import "./meeting-detail.css";
 import { MeetingHeader } from "./MeetingHeader";
 import { PostToMatrixButton } from "~/app/_components/matrix/PostToMatrixButton";
+import { MeetingShareMenu } from "~/app/_components/meeting/MeetingShareMenu";
 import { SummaryTab } from "./SummaryTab";
 import { NotesTab } from "./NotesTab";
 import { OutputsTab } from "./OutputsTab";
@@ -575,6 +576,13 @@ export function MeetingDetail({
           workspaceName={session.workspace?.name ?? null}
           backHref={backHref}
           onShare={handleShare}
+          shareControl={
+            <MeetingShareMenu
+              meetingId={session.id}
+              isRestricted={session.isInviteOnly}
+              onCopyLink={handleShare}
+            />
+          }
           extraActions={
             <PostToMatrixButton
               meetingId={session.id}

@@ -21,6 +21,7 @@ import {
   assertCanEditKeyResults,
   AccessControlService,
   projectAccessDeniedError,
+  buildTranscriptionAccessWhere,
 } from "~/server/services/access";
 import {
   assertAgentProjectMembership,
@@ -1198,6 +1199,9 @@ export const projectRouter = createTRPCRouter({
             },
           },
           transcriptionSessions: {
+            // Project view is not enough by itself: a restricted meeting in
+            // the project is hidden from its other members (ADR-0092).
+            where: buildTranscriptionAccessWhere(ctx.session.user.id),
             select: {
               id: true,
               sessionId: true,

@@ -33,6 +33,7 @@ import { parseEvidence, type DecisionEvidenceTurn } from "~/lib/decision-evidenc
 import { canEditDecision, getDecisionAccess } from "~/server/services/access/resolvers/decisionResolver";
 import { buildActionEditWhere } from "~/server/services/access/resolvers/actionResolver";
 import type { Principal } from "~/server/services/access/principal";
+import type { TranscriptionForAccess } from "~/server/services/access/resolvers/transcriptionResolver";
 import { isCompareAndSetMiss } from "~/server/services/revisions/revisionConflict";
 import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGroupLinks";
 import {
@@ -312,8 +313,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
   // The resolver's view of the meeting, when there is one: a named approver
   // must be able to see the decision, and a meeting-linked one is visible
   // only through its meeting.
-  let meetingSubject: { id: string; userId: string | null; projectId: string | null; workspaceId: string | null } | null =
-    null;
+  let meetingSubject: TranscriptionForAccess | null = null;
 
   await assertScopeInWorkspace(db, input.workspaceId, input);
 
@@ -338,6 +338,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
         // The meeting's owner, for checking a named approver can see it.
         userId: true,
         projectId: true,
+        isInviteOnly: true,
         occurrenceId: true,
         meetingDate: true,
         participants: { select: { userId: true, name: true, email: true } },
@@ -357,6 +358,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
       userId: meeting.userId,
       projectId: meeting.projectId,
       workspaceId: meeting.workspaceId,
+      isInviteOnly: meeting.isInviteOnly,
     };
     decidedAt ??= meeting.meetingDate ?? null;
     occurrenceId ??= meeting.occurrenceId ?? null;
@@ -1211,7 +1213,7 @@ async function applyDraftResolution(
       projectId: true,
       workspaceId: true,
       reviewState: true,
-      transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true } },
+      transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true, isInviteOnly: true } },
       ...deciderClaimSelect,
     },
   });

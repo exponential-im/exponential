@@ -170,7 +170,16 @@ export const decisionProducer: Producer<DecisionSubject> = {
   async load(db: PrismaClient, decisionId: string): Promise<DecisionSubject | null> {
     // Confirmed rows only: a draft is never posted, whatever row got enqueued.
     const row = await db.decision.findFirst({
-      where: { id: decisionId, reviewState: "CONFIRMED" },
+      // A decision from a restricted meeting is never posted to a room: the
+      // meeting is for its owner and the people it is shared with (ADR-0092).
+      where: {
+        id: decisionId,
+        reviewState: "CONFIRMED",
+        OR: [
+          { transcriptionSessionId: null },
+          { transcriptionSession: { isInviteOnly: false } },
+        ],
+      },
       select: {
         id: true,
         number: true,

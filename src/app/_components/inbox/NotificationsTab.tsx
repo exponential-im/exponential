@@ -54,6 +54,7 @@ const CATEGORY_DISPLAY: Record<NotificationCategory, { label: string; icon: Icon
   [NOTIFICATION_CATEGORIES.SUMMARY]: { label: 'Summaries', icon: IconNews },
   [NOTIFICATION_CATEGORIES.UPDATE_REVIEW]: { label: 'Updates to review', icon: IconSparkles },
   [NOTIFICATION_CATEGORIES.PAGE_SHARED]: { label: 'Shared pages', icon: IconFileText },
+  [NOTIFICATION_CATEGORIES.MEETING_SHARED]: { label: 'Shared meetings', icon: IconCalendarEvent },
   [NOTIFICATION_CATEGORIES.AGENT_RUN]: { label: 'Assistant runs', icon: IconRobot },
   [NOTIFICATION_CATEGORIES.POSITION_ASSIGNED]: { label: 'Positions', icon: IconBriefcase },
   [NOTIFICATION_CATEGORIES.BILLING]: { label: 'Billing', icon: IconCreditCard },

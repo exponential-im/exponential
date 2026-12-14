@@ -15,6 +15,7 @@ import {
   canEditTranscription,
   canViewTranscription,
   getTranscriptionAccess,
+  TRANSCRIPTION_ACCESS_SELECT,
   requireWorkspaceMembership,
 } from "~/server/services/access";
 import {
@@ -272,7 +273,7 @@ async function ensureMeetingEditable(
 ) {
   const meeting = await db.transcriptionSession.findUnique({
     where: { id: transcriptionSessionId },
-    select: { id: true, userId: true, projectId: true, workspaceId: true },
+    select: TRANSCRIPTION_ACCESS_SELECT,
   });
   if (!meeting || meeting.workspaceId !== workspaceId) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Meeting not found" });
@@ -600,7 +601,7 @@ export const decisionRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const meeting = await ctx.db.transcriptionSession.findUnique({
         where: { id: input.transcriptionSessionId },
-        select: { id: true, userId: true, projectId: true, workspaceId: true },
+        select: TRANSCRIPTION_ACCESS_SELECT,
       });
       if (!meeting) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Meeting not found" });

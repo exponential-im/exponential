@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { requireWorkspaceMembership } from "~/server/services/access/middleware";
-import { assertWorkspaceWriteRole } from "~/server/services/access";
+import { assertWorkspaceWriteRole, buildTranscriptionAccessWhere } from "~/server/services/access";
 import { TRPCError } from "@trpc/server";
 import { encryptString, decryptBufferSafe } from "~/server/utils/encryption";
 import { Prisma } from "@prisma/client";
@@ -230,7 +230,13 @@ type ContactMeeting = {
 // the participant's email to the contact's email. Deduped and sorted newest-first.
 async function loadContactMeetings(
   db: PrismaClient,
-  params: { workspaceId: string; contactId: string; contactEmail: string | null },
+  params: {
+    workspaceId: string;
+    contactId: string;
+    contactEmail: string | null;
+    /** Only meetings this person can see are returned (the transcription resolver). */
+    viewerId: string;
+  },
 ): Promise<ContactMeeting[]> {
   const participantOr: Prisma.TranscriptionSessionParticipantWhereInput[] = [
     { contactId: params.contactId },
@@ -245,6 +251,7 @@ async function loadContactMeetings(
     where: {
       workspaceId: params.workspaceId,
       OR: participantOr,
+      transcriptionSession: buildTranscriptionAccessWhere(params.viewerId),
     },
     select: {
       transcriptionSession: {
@@ -1529,6 +1536,7 @@ export const crmContactRouter = createTRPCRouter({
           workspaceId: contact.workspaceId,
           contactId,
           contactEmail,
+          viewerId: ctx.session.user.id,
         }),
       ]);
 

@@ -24,6 +24,11 @@ interface MeetingHeaderProps {
   workspaceName: string | null;
   backHref: string;
   onShare: () => void;
+  /**
+   * Replaces the plain Share (copy link) button, e.g. with the Share popover
+   * that also says who can see the meeting.
+   */
+  shareControl?: React.ReactNode;
   /** Extra actions rendered beside Share, e.g. posting the summary to a chat room. */
   extraActions?: React.ReactNode;
 }
@@ -160,6 +165,7 @@ export function MeetingHeader({
   workspaceName,
   backHref,
   onShare,
+  shareControl,
   extraActions,
 }: MeetingHeaderProps) {
   return (
@@ -222,9 +228,11 @@ export function MeetingHeader({
           </div>
         </div>
         <div className="mp-head-actions">
-          <button className="mp-btn" onClick={onShare}>
-            <IconShare size={14} /> Share
-          </button>
+          {shareControl ?? (
+            <button className="mp-btn" onClick={onShare}>
+              <IconShare size={14} /> Share
+            </button>
+          )}
           {extraActions}
         </div>
       </div>

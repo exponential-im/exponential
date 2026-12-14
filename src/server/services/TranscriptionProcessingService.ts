@@ -7,8 +7,9 @@ import { NotificationServiceFactory } from './notifications/NotificationServiceF
 import { SlackChannelResolver } from './SlackChannelResolver';
 import { SlackNotificationService } from './notifications/SlackNotificationService';
 import {
-  getProjectAccess,
-  hasProjectAccess as userHasProjectAccess,
+  canEditTranscription,
+  getTranscriptionAccess,
+  type TranscriptionForAccess,
 } from './access';
 import { assignMeetingPlacement } from './meetings/assignMeetingPlacement';
 import {
@@ -176,11 +177,8 @@ export class TranscriptionProcessingService {
       });
       console.log(`[generateDraftActions] Found ${screenshots.length} screenshots for session`);
 
-      if (transcription.userId !== userId) {
-        const hasAccess = await this.verifyUserAccess(
-          userId,
-          transcription.projectId
-        );
+      {
+        const hasAccess = await this.verifyUserAccess(userId, transcription);
         if (!hasAccess) {
           console.log("[generateDraftActions] User does not have access");
           result.errors.push("User does not have access to this transcription");
@@ -522,7 +520,7 @@ export class TranscriptionProcessingService {
       }
 
       // 2. Verify user has access
-      const hasAccess = await this.verifyUserAccess(userId, transcription.projectId);
+      const hasAccess = await this.verifyUserAccess(userId, transcription);
       if (!hasAccess) {
         return { success: false, error: 'Access denied' };
       }
@@ -644,7 +642,7 @@ export class TranscriptionProcessingService {
       });
 
       // 2. Verify user has access
-      const hasAccess = await this.verifyUserAccess(userId, transcription.projectId);
+      const hasAccess = await this.verifyUserAccess(userId, transcription);
       if (!hasAccess) {
         return { success: false, error: 'Access denied' };
       }
@@ -787,16 +785,17 @@ export class TranscriptionProcessingService {
   }
 
   /**
-   * Verify user has access to a project. Defers to the centralized access
-   * service so isRestricted, isPublic, workspace membership, and the
-   * workspace owner/admin escape hatch are all honored consistently.
+   * May this person act on the meeting (extract its actions, post its summary
+   * to Slack)? Each of those is at least as sensitive as editing it, so it
+   * takes edit access from the transcription resolver — the same bar as
+   * posting to Matrix and extracting decisions. Project view used to be the
+   * gate, which let any signed-in user act on a project-less meeting.
    */
   private static async verifyUserAccess(
     userId: string,
-    projectId: string | null
+    transcription: TranscriptionForAccess,
   ): Promise<boolean> {
-    if (!projectId) return true;
-    const access = await getProjectAccess(db, userId, projectId);
-    return userHasProjectAccess(access);
+    const access = await getTranscriptionAccess(db, userId, transcription);
+    return canEditTranscription(access);
   }
 }

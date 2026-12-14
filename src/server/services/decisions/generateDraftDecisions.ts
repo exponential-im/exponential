@@ -207,6 +207,7 @@ export async function generateDraftDecisions(
         userId: true,
         projectId: true,
         workspaceId: true,
+        isInviteOnly: true,
         occurrenceId: true,
         meetingDate: true,
         transcription: true,

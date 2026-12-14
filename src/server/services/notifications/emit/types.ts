@@ -64,6 +64,15 @@ export interface PageSharedSubject {
 }
 
 /**
+ * Meeting shared (ADR-0092): a Meeting and the workspace members just granted
+ * access to it. The access gate re-checks each still can view the meeting.
+ */
+export interface MeetingSharedSubject {
+  sessionId: string;
+  invitedUserIds: string[];
+}
+
+/**
  * Meeting notes ready: a meeting (TranscriptionSession) whose summary just
  * landed (null → value). Recipients are the meeting's team-member (userId)
  * participants, resolved from the participant rows by the resolver.
@@ -272,6 +281,10 @@ export type EmitNotificationInput = {
   | {
       category: typeof NOTIFICATION_CATEGORIES.PAGE_SHARED;
       subject: PageSharedSubject;
+    }
+  | {
+      category: typeof NOTIFICATION_CATEGORIES.MEETING_SHARED;
+      subject: MeetingSharedSubject;
     }
   | {
       category: typeof NOTIFICATION_CATEGORIES.AGENT_RUN;

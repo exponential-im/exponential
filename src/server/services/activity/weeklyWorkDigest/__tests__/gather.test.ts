@@ -57,7 +57,11 @@ describe("gatherWeeklyWorkBundle", () => {
     expect(meetingWhere).toMatchObject({
       userId: "user-1",
       workspaceId: { in: ["ws-1", "ws-2"] },
-      transcriptionSession: { createdAt: { gte: weekStart, lte: weekEnd } },
+      // The week window, and only meetings this person can still see: being
+      // an attendee does not open a restricted meeting (ADR-0092).
+      transcriptionSession: {
+        AND: [{ createdAt: { gte: weekStart, lte: weekEnd } }, expect.anything()],
+      },
     });
   });
 

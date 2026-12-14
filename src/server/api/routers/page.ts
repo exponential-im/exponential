@@ -74,10 +74,9 @@ import {
   canManageKnowledgePageAccess,
   canShareKnowledgePage,
   canGrantKnowledgePageRole,
-  canChangeKnowledgePageGrant,
   getWorkspaceRoles,
+  knowledgePageSharedAccess,
   type KnowledgePageAccessInfo,
-  type KnowledgePageInviteRole,
   isKnowledgePageInviteRole,
   buildKnowledgePageAccessWhere,
   getProjectAccess,
@@ -88,6 +87,15 @@ import {
   listKnowledgePageViewers,
   projectAccessDeniedError,
 } from "~/server/services/access";
+import {
+  GRANT_BATCH_LIMIT,
+  changeGrantRole,
+  listGrantees,
+  pageGrantStore,
+  removeGrant,
+  shareWith,
+} from "~/server/services/sharing/grants";
+import { describeAudience } from "~/server/services/sharing/audience";
 import { emitNotification } from "~/server/services/notifications/emit/emitNotification";
 import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
 import { deletePageWithDocuments } from "~/server/services/emailIn/pageAttachments";
@@ -196,7 +204,7 @@ function snippetAround(body: string, needle: string): string {
 }
 
 /** Most people one `page.invite` call may add. */
-const INVITE_BATCH_LIMIT = 50;
+const INVITE_BATCH_LIMIT = GRANT_BATCH_LIMIT;
 /** Rows per `createMany` when "Apply to sub-pages" fans invitees out over sub-pages. */
 const SUBPAGE_INVITE_ROWS_PER_STATEMENT = 500;
 
@@ -211,7 +219,7 @@ const inviteRoleSchema = z.enum(["viewer", "editor"]);
 /**
  * Load the caller's access to a page and refuse unless they may share it
  * (ADR-0080: anyone who can edit). Returns the access for the finer rules
- * ({@link canGrantKnowledgePageRole}, {@link canChangeKnowledgePageGrant}).
+ * (the shared grant service, `services/sharing/grants`).
  */
 async function ensureCanShare(
   db: PrismaClient,
@@ -225,49 +233,20 @@ async function ensureCanShare(
   return access;
 }
 
-/** Refuse unless the caller may give every one of `userIds` `role`. */
-async function assertMayGrantRole(
+/** The page as the shared grant service reads it (ADR-0092). */
+function grantContext(
   db: PrismaClient,
+  callerId: string,
+  page: PageForAccess,
   access: KnowledgePageAccessInfo,
-  workspaceId: string,
-  userIds: string[],
-  role: KnowledgePageInviteRole,
-): Promise<void> {
-  if (canManageKnowledgePageAccess(access)) return;
-  const roles = await getWorkspaceRoles(db, workspaceId, userIds);
-  if (userIds.some((id) => !canGrantKnowledgePageRole(access, role, roles.get(id) ?? null))) {
-    throw new TRPCError({
-      code: "FORBIDDEN",
-      message:
-        "Only the page's owner can make someone with the workspace Viewer role an editor",
-    });
-  }
-}
-
-/**
- * Refuse unless the caller may change or remove `granteeId`'s grant.
- * NOT_FOUND when the person holds no grant.
- */
-async function ensureMayChangeGrant(
-  db: PrismaClient,
-  access: KnowledgePageAccessInfo,
-  userId: string,
-  pageId: string,
-  granteeId: string,
-): Promise<void> {
-  const grant = await db.knowledgePageMember.findUnique({
-    where: { pageId_userId: { pageId, userId: granteeId } },
-    select: { invitedById: true },
-  });
-  if (!grant) {
-    throw new TRPCError({ code: "NOT_FOUND", message: "Not shared with this person" });
-  }
-  if (!canChangeKnowledgePageGrant(access, userId, grant)) {
-    throw new TRPCError({
-      code: "FORBIDDEN",
-      message: "You can only change people you added — ask the page's owner",
-    });
-  }
+) {
+  return {
+    db,
+    store: pageGrantStore,
+    item: { id: page.id, ownerId: page.createdById, workspaceId: page.workspaceId, noun: "page" },
+    access: knowledgePageSharedAccess(access),
+    callerId,
+  };
 }
 
 /**
@@ -381,9 +360,6 @@ async function copyableGrants(
   );
 }
 
-/** Most people `page.audience` returns; the rest are only counted. */
-const AUDIENCE_PEOPLE_LIMIT = 50;
-
 /** What {@link buildAudience} needs to know about a Page. */
 const AUDIENCE_PAGE_SELECT = {
   id: true,
@@ -422,14 +398,9 @@ async function buildAudience(
     getWorkspaceMembership(db, userId, page.workspaceId),
   ]);
   // Hydrate only what the avatar row shows; `total` carries the rest.
-  const people = membership
-    ? await db.user.findMany({
-        where: { id: { in: viewers.map((v) => v.userId) } },
-        select: { id: true, name: true, image: true },
-        orderBy: { name: "asc" },
-        take: AUDIENCE_PEOPLE_LIMIT,
-      })
-    : [];
+  const { total, people, includesAdminEscapeHatch } = await describeAudience(db, viewers, {
+    namesVisible: membership !== null,
+  });
   return {
     isWorkspaceMember: membership !== null,
     audience: {
@@ -438,9 +409,9 @@ async function buildAudience(
       isInviteOnly: page.isInviteOnly,
       isPublishedToWeb: page.isPublic,
       isPublicProject,
-      total: viewers.length,
+      total,
       people,
-      includesAdminEscapeHatch: viewers.some((v) => v.viaAdminEscapeHatch),
+      includesAdminEscapeHatch,
     },
   };
 }
@@ -2028,22 +1999,9 @@ export const pageRouter = createTRPCRouter({
       ]);
       // Names go to workspace members only; the owner chose these people, so
       // an owner who has since left the workspace still sees and manages them.
-      const invites = isWorkspaceMember || canManage
-        ? await ctx.db.knowledgePageMember.findMany({
-            where: { pageId: page.id },
-            orderBy: { createdAt: "asc" },
-            select: {
-              role: true,
-              invitedById: true,
-              user: { select: { id: true, name: true, image: true, email: true } },
-            },
-          })
-        : [];
-      const stillMembers = await filterWorkspaceMembers(
-        ctx.db,
-        page.workspaceId,
-        invites.map((i) => i.user.id),
-      );
+      const invitees = await listGrantees(grantContext(ctx.db, userId, page, access), {
+        namesVisible: isWorkspaceMember || canManage,
+      });
 
       return {
         isInviteOnly: page.isInviteOnly,
@@ -2053,18 +2011,7 @@ export const pageRouter = createTRPCRouter({
         inviteOnlyBlockedReason: blocker,
         subpagesToApply,
         audience,
-        invitees: invites.map((i) => ({
-          id: i.user.id,
-          name: i.user.name,
-          image: i.user.image,
-          // Email only to people who can share; everyone else sees names.
-          email: canShare ? i.user.email : null,
-          role: isKnowledgePageInviteRole(i.role) ? i.role : ("viewer" as const),
-          // Has since left the workspace: the grant gives no access.
-          isWorkspaceMember: stillMembers.has(i.user.id),
-          // The owner may change anyone's grant; other sharers only their own.
-          canChange: canChangeKnowledgePageGrant(access, userId, i),
-        })),
+        invitees,
       };
     }),
 
@@ -2114,63 +2061,10 @@ export const pageRouter = createTRPCRouter({
       assertNotRow(page, "sharing");
       const access = await ensureCanShare(ctx.db, userId, page);
 
-      // The owner always has access; and nobody grants themselves — a
-      // self-grant would outlive the route that let them share (a project
-      // editor removed from the project would keep the page).
-      const userIds = [...new Set(input.userIds)].filter(
-        (id) => id !== page.createdById && id !== userId,
+      const { added, updated, unchanged } = await shareWith(
+        grantContext(ctx.db, userId, page, access),
+        { userIds: input.userIds, role: input.role },
       );
-      if (userIds.length === 0) return { added: 0, updated: 0, unchanged: 0 };
-      const members = await filterWorkspaceMembers(
-        ctx.db,
-        page.workspaceId,
-        userIds,
-      );
-      const outsiders = userIds.filter((id) => !members.has(id));
-      if (outsiders.length > 0) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "You can only invite members of this workspace",
-        });
-      }
-
-      await assertMayGrantRole(ctx.db, access, page.workspaceId, userIds, input.role);
-
-      const existing = await ctx.db.knowledgePageMember.findMany({
-        where: { pageId: page.id, userId: { in: userIds } },
-        select: { userId: true, invitedById: true },
-      });
-      const already = new Set(existing.map((e) => e.userId));
-      const added = userIds.filter((id) => !already.has(id));
-      // Re-sharing changes the role only on grants the caller may change: the
-      // owner any, anyone else only their own. The rest stay as they are.
-      const changeable = existing
-        .filter((e) => canChangeKnowledgePageGrant(access, userId, e))
-        .map((e) => e.userId);
-
-      await ctx.db.$transaction([
-        ...(added.length
-          ? [
-              ctx.db.knowledgePageMember.createMany({
-                data: added.map((id) => ({
-                  pageId: page.id,
-                  userId: id,
-                  role: input.role,
-                  invitedById: userId,
-                })),
-                skipDuplicates: true,
-              }),
-            ]
-          : []),
-        ...(changeable.length
-          ? [
-              ctx.db.knowledgePageMember.updateMany({
-                where: { pageId: page.id, userId: { in: changeable } },
-                data: { role: input.role },
-              }),
-            ]
-          : []),
-      ]);
 
       if (added.length > 0) {
         // Fire-and-forget: the invite has landed; a notification failure is
@@ -2182,11 +2076,7 @@ export const pageRouter = createTRPCRouter({
           db: ctx.db,
         }).catch(() => undefined);
       }
-      return {
-        added: added.length,
-        updated: changeable.length,
-        unchanged: already.size - changeable.length,
-      };
+      return { added: added.length, updated, unchanged };
     }),
 
   /**
@@ -2200,11 +2090,9 @@ export const pageRouter = createTRPCRouter({
       const page = await loadPageForAccess(ctx.db, input.id);
       assertNotRow(page, "sharing");
       const access = await ensureCanShare(ctx.db, userId, page);
-      await ensureMayChangeGrant(ctx.db, access, userId, page.id, input.userId);
-      await assertMayGrantRole(ctx.db, access, page.workspaceId, [input.userId], input.role);
-      await ctx.db.knowledgePageMember.updateMany({
-        where: { pageId: page.id, userId: input.userId },
-        data: { role: input.role },
+      await changeGrantRole(grantContext(ctx.db, userId, page, access), {
+        userId: input.userId,
+        role: input.role,
       });
       return { success: true };
     }),
@@ -2220,16 +2108,8 @@ export const pageRouter = createTRPCRouter({
       const page = await loadPageForAccess(ctx.db, input.id);
       assertNotRow(page, "sharing");
       const access = await ensureCanShare(ctx.db, userId, page);
-      const grant = await ctx.db.knowledgePageMember.findUnique({
-        where: { pageId_userId: { pageId: page.id, userId: input.userId } },
-        select: { id: true },
-      });
-      // Already gone: removing is idempotent.
-      if (!grant) return { success: true };
-      await ensureMayChangeGrant(ctx.db, access, userId, page.id, input.userId);
-      await ctx.db.knowledgePageMember.deleteMany({
-        where: { pageId: page.id, userId: input.userId },
-      });
+      // Removing someone who holds no grant is a no-op.
+      await removeGrant(grantContext(ctx.db, userId, page, access), { userId: input.userId });
       return { success: true };
     }),
 

@@ -103,11 +103,13 @@ describe("buildDecisionAccessWhere", () => {
       transcriptionSession: { OR: unknown[] };
     };
     expect(meetingClause.transcriptionSessionId).toEqual({ not: null });
-    // The owner path and the attendance path of ADR-0014 are both present.
+    // The owner path and the attendance path of ADR-0014 are both present;
+    // attendance sits behind `isInviteOnly: false` (ADR-0092).
     expect(meetingClause.transcriptionSession.OR).toContainEqual({ userId: "u1" });
-    expect(meetingClause.transcriptionSession.OR).toContainEqual({
-      participants: { some: { userId: "u1" } },
-    });
+    expect(JSON.stringify(meetingClause.transcriptionSession)).toContain(
+      '"participants":{"some":{"userId":"u1"}}',
+    );
+    expect(JSON.stringify(meetingClause.transcriptionSession)).toContain('"isInviteOnly":false');
   });
 
   it("meeting-less project-linked rows delegate to the project access rule (restriction-aware)", () => {

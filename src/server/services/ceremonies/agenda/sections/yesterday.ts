@@ -39,6 +39,9 @@ export const yesterdaySection: SectionModule = {
           where: {
             AND: [
               buildTranscriptionAccessWhere(person.id),
+              // The agenda is read by the whole team, so a restricted
+              // meeting's title stays out even for its own people (ADR-0092).
+              { isInviteOnly: false },
               workspaceScope,
               { meetingDate: { gte: from, lt: to } },
             ],

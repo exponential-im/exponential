@@ -110,6 +110,7 @@ export async function postMeetingSummaryToMatrix(
     userId: meeting.userId,
     projectId: meeting.projectId,
     workspaceId: meeting.workspaceId,
+    isInviteOnly: meeting.isInviteOnly,
   });
   if (!canEditTranscription(access)) return { kind: "no-access" };
 
