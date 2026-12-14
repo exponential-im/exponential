@@ -303,14 +303,7 @@ async function resolveMeetingViewerAccess(
   userId: string,
   session: TranscriptionForAccess,
 ): Promise<{ isWorkspaceMember: boolean; canLinkFeatures: boolean; canEdit: boolean }> {
-  const [access, projectSessionMembership] = await Promise.all([
-    getTranscriptionAccess(db, userId, session),
-    // A project-less session's access check already resolves workspace
-    // membership; only a project-assigned one needs its own lookup.
-    session.projectId && session.workspaceId
-      ? getWorkspaceMembership(db, userId, session.workspaceId)
-      : null,
-  ]);
+  const access = await getTranscriptionAccess(db, userId, session);
 
   if (!canViewTranscription(access)) {
     throw new TRPCError({
@@ -319,9 +312,9 @@ async function resolveMeetingViewerAccess(
     });
   }
 
-  const isWorkspaceMember = session.projectId
-    ? Boolean(projectSessionMembership)
-    : access.workspaceRole !== null;
+  // Membership is read apart from access: the owner or a grant holder of a
+  // restricted meeting still belongs to the workspace (ADR-0092).
+  const { isWorkspaceMember } = access;
   const canEdit = canEditTranscription(access);
   return {
     isWorkspaceMember,
@@ -1100,8 +1093,9 @@ export const transcriptionRouter = createTRPCRouter({
    * Restrict a Meeting to its owner and the people it is shared with, or put
    * it back on project / workspace / attendance visibility (owner only,
    * ADR-0092). Grants are kept either way, so switching back restores the
-   * list. Restricting also clears the meeting's past feed events: the feed is
-   * read by the whole workspace.
+   * list. Restricting also deletes the meeting's past feed events, in every
+   * workspace it has been in: the feed is read by the whole workspace. They
+   * do not come back when the restriction is lifted.
    */
   setInviteOnly: protectedProcedure
     .input(z.object({ id: z.string(), inviteOnly: z.boolean() }))
@@ -1128,9 +1122,12 @@ export const transcriptionRouter = createTRPCRouter({
           where: { transcriptionSessionId: session.id },
           select: { id: true },
         });
+        // Not scoped to the current workspace: a meeting that was moved left
+        // events, with its title, in the workspace it came from. A hard
+        // delete on purpose: the feed, the activity page and the weekly
+        // digest all read these rows, and each carries the title.
         await ctx.db.workspaceActivityEvent.deleteMany({
           where: {
-            workspaceId: session.workspaceId,
             OR: [
               { entityType: "meeting", entityId: session.id },
               ...(decisions.length > 0

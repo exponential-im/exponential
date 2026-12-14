@@ -29,6 +29,7 @@ function access(
     hasProjectAccess: false,
     canEditProject: false,
     workspaceRole: null,
+    isWorkspaceMember: false,
     ...overrides,
   };
 }

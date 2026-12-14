@@ -17,7 +17,7 @@ import { enqueueAgentRunsForAssignees, cancelQueuedRunsForUnassigned } from "~/s
 import { triggerDispatch } from "~/server/services/agentRuns/dispatch";
 import { activeRunInclude, withActiveRun } from "~/server/services/agentRuns/include";
 import { RUN_ELIGIBLE_AGENT_WHERE } from "~/server/services/agentRuns/constants";
-import { getActionAccess, canViewAction, canEditAction, getProjectAccess, hasProjectAccess, isProjectInsider, canEditProject, buildActionAccessWhere, buildActionEditWhere, buildActionDeleteWhere, buildTranscriptionAccessWhere, canViewTranscription, getTranscriptionAccess, TRANSCRIPTION_ACCESS_SELECT, requireProjectAccess } from "~/server/services/access";
+import { getActionAccess, canViewAction, canEditAction, getProjectAccess, hasProjectAccess, isProjectInsider, canEditProject, buildActionAccessWhere, buildActionEditWhere, buildActionDeleteWhere, buildTranscriptionAccessWhere, canEditTranscription, getTranscriptionAccess, TRANSCRIPTION_ACCESS_SELECT, requireProjectAccess } from "~/server/services/access";
 import { apiKeyMiddleware, resolveApiKeyCallerPrincipal } from "~/server/api/middleware/apiKeyAuth";
 import { resolvePrincipal, type Principal } from "~/server/services/access/principal";
 import { actionSourceForPrincipal } from "~/server/utils/actionSource";
@@ -2861,17 +2861,18 @@ export const actionRouter = createTRPCRouter({
         });
       }
       // A workspace write role is not enough by itself: the caller must be
-      // able to see the meeting (the transcription resolver). A restricted
-      // meeting, or one in a restricted project, is not theirs to mine.
+      // able to edit the meeting (the transcription resolver), the same bar
+      // as draft extraction (ADR-0092). A view-only grant or attendance does
+      // not let someone mine a meeting for Actions.
       const meetingAccess = await getTranscriptionAccess(
         ctx.db,
         ctx.session.user.id,
         transcript,
       );
-      if (!canViewTranscription(meetingAccess)) {
+      if (!canEditTranscription(meetingAccess)) {
         throw new TRPCError({
           code: "FORBIDDEN",
-          message: "You don't have access to this meeting",
+          message: "You need edit access to this meeting",
         });
       }
 
