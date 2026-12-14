@@ -42,6 +42,10 @@ tauri-plugin-clipboard-manager = "2"
 # `apple-native` feature is a thin layer over Security.framework, so the secret
 # never touches a file the app writes.
 keyring = { version = "3", features = ["apple-native"] }
+# The local agent tells the owner when it picks up a run and when its CLI
+# stops working. Sent from Rust only: no notification permission is granted
+# to the web page (`capabilities/remote.json`).
+tauri-plugin-notification = "2"
 
 # Native window tabs (ADR-0053). Sharing a tabbing identifier only makes windows
 # *tabbable*; AppKit merges them automatically only when the user's global

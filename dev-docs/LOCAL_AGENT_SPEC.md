@@ -1,7 +1,9 @@
 # Local agent ("Run with my Claude Code") — spec
 
 Decisions: [ADR-0091](../docs/adr/0091-local-agents-run-the-users-own-cli.md). Terms: CONTEXT.md
-**Local agent**, **Local agent driver**, **Runner device**. Status: agreed 2026-12-02, not built.
+**Local agent**, **Local agent driver**, **Runner device**. Status: agreed 2026-12-02. Slice 1 is
+built in the Tauri shell (`src-tauri/src/local_agent/`, see `src-tauri/README.md`, "The local
+agent"); slice 2 and "Later" are not built.
 Internal beta only until the terms gate (ADR-0091 §7) passes.
 
 ## Slice 1 — local runner for assigned runs (Tauri, Claude Code driver)

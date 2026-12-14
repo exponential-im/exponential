@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 use super::driver::{AgentEvent, Driver, McpServer, Next, Session, TurnRequest, Usage};
 use super::events::{EventLog, RunTool};
+use super::notify::{self, Notifier};
 use super::run_api::{
     clip, ApiError, ClaimedRun, FinishInput, FinishStatus, RunApi, MAX_ERROR_CHARS, MAX_SUMMARY_CHARS,
 };
@@ -81,6 +82,9 @@ pub struct RunContext<'a> {
     /// Where per-run directories are made.
     pub work_root: &'a Path,
     pub clock: &'a dyn Clock,
+    pub notifier: &'a dyn Notifier,
+    /// True once the app is quitting. The run in progress is given up.
+    pub quitting: &'a dyn Fn() -> bool,
 }
 
 /// How a claimed run ended on this device.
@@ -96,6 +100,10 @@ pub enum RunEnd {
     /// The app said the run is no longer this runner's to work (the owner
     /// cancelled it). The CLI was stopped and nothing was reported.
     Stopped,
+    /// The desktop app quit during the run. The CLI was stopped and nothing
+    /// was reported: the app's sweep returns the run to the queue, or times
+    /// it out.
+    Abandoned,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +124,7 @@ pub fn work_next_run(
     let Some(run) = api.claim(context.runner_id)? else {
         return Ok(None);
     };
+    context.notifier.notify(&notify::run_picked_up(&run.action.name));
     let end = work_run(api, driver, context, &run)?;
     Ok(Some(RunOutcome { run_id: run.id, action_name: run.action.name, end }))
 }
@@ -198,6 +207,7 @@ fn work_run(
         Watched::EndedBySession(RunTool::AskOwner) => return Ok(RunEnd::AskedOwner),
         Watched::EndedBySession(_) => return Ok(RunEnd::FinishedBySession),
         Watched::Lost => return Ok(RunEnd::Stopped),
+        Watched::Abandoned => return Ok(RunEnd::Abandoned),
     };
     let status = report.status;
     match with_retries(context.clock, || api.finish(&run.id, context.runner_id, &report)) {
@@ -216,6 +226,8 @@ enum Watched {
     EndedBySession(RunTool),
     /// The run is no longer this runner's. The CLI is stopped.
     Lost,
+    /// The desktop app is quitting. The CLI is stopped.
+    Abandoned,
 }
 
 fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>, run: &ClaimedRun) -> Watched {
@@ -248,6 +260,11 @@ fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>
                 reporter.log.record(&event);
                 send_now = turn.note(event);
             }
+        }
+        if (context.quitting)() {
+            // No finish: this device did not end the run, it left it.
+            session.stop();
+            return Watched::Abandoned;
         }
         let now = clock.now();
         if turn.ended_by.is_some() {
@@ -287,7 +304,7 @@ fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>
         if !reporter.send_events() {
             return Watched::Lost;
         }
-        if reporter.log.is_empty() {
+        if reporter.log.is_empty() || (context.quitting)() {
             break;
         }
         clock.sleep(wait_before_retry(attempt));
@@ -482,7 +499,7 @@ mod tests {
     use super::*;
     use crate::local_agent::claude::fixtures::{events_of, MCP_TOOL_CALL};
     use crate::local_agent::testing::{
-        claimed_run, offline, run_is_cancelled, Call, FakeApi, FakeClock, FakeDriver, Step, TestRoot,
+        claimed_run, offline, run_is_cancelled, Call, FakeApi, FakeClock, FakeDriver, FakeNotifier, Step, TestRoot,
     };
     use std::sync::Arc;
 
@@ -500,6 +517,8 @@ mod tests {
             runner_key: "exp_agent_test",
             work_root: root.path(),
             clock,
+            notifier: Box::leak(Box::new(FakeNotifier::default())),
+            quitting: &|| false,
         }
     }
 
@@ -810,6 +829,49 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    #[test]
+    fn a_quit_during_a_run_stops_the_cli_and_sends_no_finish() {
+        let root = TestRoot::new("quit");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![tool_call("search"), quiet(600), text("Never said.")]],
+        );
+        // The owner quits the app 20 seconds into the run.
+        let quit_clock = Arc::clone(&clock);
+        let quitting = move || quit_clock.passed() >= Duration::from_secs(20);
+        let context = RunContext { quitting: &quitting, ..context_at(&root, &clock) };
+
+        let outcome = work_next_run(&api, &driver, &context).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::Abandoned);
+        assert_eq!(driver.stopped_sessions(), 1, "the CLI must not outlive the app");
+        assert!(api.finishes().is_empty(), "the run was left, not ended");
+        // It stopped at once, not at the end of the tool's ten minutes.
+        assert_eq!(clock.passed(), Duration::from_secs(20));
+        // The run's directory, and the key in it, is gone.
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn picking_up_a_run_sends_one_notification_with_the_action_name() {
+        let root = TestRoot::new("pickup");
+        let notifier = FakeNotifier::default();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::replaying(vec![events_of(MCP_TOOL_CALL)]);
+        let context = RunContext { notifier: &notifier, ..context(&root) };
+
+        work_next_run(&api, &driver, &context).unwrap();
+        // An empty queue is not a pickup.
+        work_next_run(&api, &driver, &context).unwrap();
+
+        let sent = notifier.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].title, "Your Assistant started work on this Mac");
+        assert_eq!(sent[0].body, "Say hello");
     }
 
     #[test]

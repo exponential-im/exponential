@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::driver::{AgentEvent, Driver, DriverInfo, DriverState, Next, Session, TurnRequest};
+use super::notify::{Notice, Notifier};
 use super::run_api::{ApiError, ClaimedAction, ClaimedRun, FinishInput, Message, RunApi, RunEvent};
 use super::runner::Clock;
 
@@ -22,6 +23,30 @@ pub fn claimed_run(id: &str) -> ClaimedRun {
         ],
         // The app's own claim event took seq 1.
         next_seq: Some(2),
+    }
+}
+
+/// Keeps every notification instead of showing it.
+#[derive(Default)]
+pub struct FakeNotifier {
+    sent: Mutex<Vec<Notice>>,
+}
+
+impl FakeNotifier {
+    pub fn sent(&self) -> Vec<Notice> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl Notifier for FakeNotifier {
+    fn notify(&self, notice: &Notice) {
+        self.sent.lock().unwrap().push(notice.clone());
+    }
+}
+
+impl Notifier for Arc<FakeNotifier> {
+    fn notify(&self, notice: &Notice) {
+        self.as_ref().notify(notice);
     }
 }
 
@@ -128,6 +153,10 @@ impl FakeApi {
         self.calls.lock().unwrap().clone()
     }
 
+    pub fn claims(&self) -> usize {
+        self.calls().iter().filter(|call| matches!(call, Call::Claim { .. })).count()
+    }
+
     pub fn heartbeats(&self) -> usize {
         self.calls().iter().filter(|call| matches!(call, Call::Heartbeat { .. })).count()
     }
@@ -184,6 +213,27 @@ impl RunApi for FakeApi {
             outcome: outcome.clone(),
         });
         self.finish_answers.lock().unwrap().pop_front().unwrap_or(Ok(()))
+    }
+}
+
+/// A `FakeApi` a test keeps a hand on while the runner owns a copy.
+pub struct SharedApi(pub Arc<FakeApi>);
+
+impl RunApi for SharedApi {
+    fn claim(&self, runner_id: &str) -> Result<Option<ClaimedRun>, ApiError> {
+        self.0.claim(runner_id)
+    }
+
+    fn heartbeat(&self, run_id: &str, runner_id: &str) -> Result<bool, ApiError> {
+        self.0.heartbeat(run_id, runner_id)
+    }
+
+    fn append_events(&self, run_id: &str, runner_id: &str, events: &[RunEvent]) -> Result<(), ApiError> {
+        self.0.append_events(run_id, runner_id, events)
+    }
+
+    fn finish(&self, run_id: &str, runner_id: &str, outcome: &FinishInput) -> Result<(), ApiError> {
+        self.0.finish(run_id, runner_id, outcome)
     }
 }
 

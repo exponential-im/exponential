@@ -9,6 +9,7 @@
 //!   * `keychain` holds the runner key, bound to this shell's own origin. The
 //!     page hands the secret in once and never gets it back.
 //!   * `runner` works one claimed run; `events` is the transcript it sends.
+//!   * `notify` is the two things the owner is told with a notification.
 //!
 //! This file is the wiring: the IPC commands Settings calls, and the thread
 //! that polls for runs while the app is open.
@@ -20,12 +21,14 @@ mod claude;
 mod driver;
 mod events;
 mod keychain;
+mod notify;
 mod run_api;
 mod runner;
 #[cfg(test)]
 mod testing;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,7 +37,8 @@ use tauri::{Manager, Url};
 
 use driver::{Driver, DriverState};
 use keychain::{KeyStore, OsKeychain, StoredKey};
-use run_api::{ApiError, HttpRunApi};
+use notify::{NativeNotifier, Notifier};
+use run_api::{ApiError, HttpRunApi, RunApi};
 use runner::{RunContext, SystemClock};
 
 /// How often the runner asks the app for a queued run.
@@ -43,6 +47,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(15);
 /// How long the polling thread trusts what the driver last said about itself.
 /// Asking costs two short runs of the CLI. Settings always asks afresh.
 const DRIVER_STATE_MAX_AGE: Duration = Duration::from_secs(60);
+
+/// How long quitting the app waits for a run in progress to stop its CLI.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// The app refuses a runner id or a key name longer than this.
 const MAX_NAME_CHARS: usize = 100;
@@ -84,8 +91,21 @@ pub struct ForgottenKey {
     pub key_id: Option<String>,
 }
 
+/// Makes the client for one instance URL and runner key.
+type ApiFactory = Box<dyn Fn(&str, &str) -> Result<Box<dyn RunApi>, String> + Send + Sync>;
+
 struct Shared {
     driver: Arc<dyn Driver>,
+    api_for: ApiFactory,
+    notifier: Box<dyn Notifier>,
+    /// The owner was told that the driver is not ready. Cleared when it is
+    /// ready again, so each breakage is told once.
+    told_not_ready: AtomicBool,
+    /// The app is quitting: claim nothing more and give up the run in progress.
+    quitting: AtomicBool,
+    /// A run is being worked right now.
+    working: Mutex<bool>,
+    work_done: Condvar,
     /// What the driver last said about itself, and when.
     driver_state: Mutex<Option<(Instant, DriverState)>>,
     keys: Box<dyn KeyStore>,
@@ -149,6 +169,37 @@ impl Shared {
             Some((at, state)) if at.elapsed() < DRIVER_STATE_MAX_AGE => state,
             _ => self.fresh_driver_state(),
         }
+    }
+
+    /// The driver cannot work. Tell the owner why, once.
+    fn tell_once_not_ready(&self, state: &DriverState) {
+        if self.told_not_ready.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(notice) = notify::driver_not_ready(&self.driver.info(), state) {
+            self.notifier.notify(&notice);
+        }
+    }
+
+    fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    fn set_working(&self, working: bool) {
+        *self.working.lock().expect("working mutex poisoned") = working;
+        self.work_done.notify_all();
+    }
+
+    /// The app is quitting. Stop claiming, and wait a moment for the run in
+    /// progress to stop its CLI process, so the process does not outlive the
+    /// app. Answers whether the runner was idle when this returned.
+    fn quit(&self, wait: Duration) -> bool {
+        self.quitting.store(true, Ordering::SeqCst);
+        self.wake_now();
+        let guard = self.working.lock().expect("working mutex poisoned");
+        let (working, _) =
+            self.work_done.wait_timeout_while(guard, wait, |working| *working).expect("working mutex poisoned");
+        !*working
     }
 
     fn wake_now(&self) {
@@ -230,6 +281,14 @@ pub fn start(app: &tauri::AppHandle) {
     runner::clear_leftover_runs(&work_root);
     let shared = Arc::new(Shared {
         driver: Arc::new(claude::ClaudeCode::default()),
+        api_for: Box::new(|url, secret| {
+            HttpRunApi::new(url, secret).map(|api| Box::new(api) as Box<dyn RunApi>)
+        }),
+        notifier: Box::new(NativeNotifier(app.clone())),
+        told_not_ready: AtomicBool::new(false),
+        quitting: AtomicBool::new(false),
+        working: Mutex::new(false),
+        work_done: Condvar::new(),
         driver_state: Mutex::new(None),
         keys: Box::new(OsKeychain::for_origin(&origin_of(&configured_url))),
         key: Mutex::new(KeyState::NotLoaded),
@@ -246,24 +305,46 @@ pub fn start(app: &tauri::AppHandle) {
         .expect("the runner thread must start");
 }
 
+/// The app is quitting. Called once, from the app's exit event.
+pub fn shutdown(app: &tauri::AppHandle) {
+    if let Some(agent) = app.try_state::<LocalAgent>() {
+        if !agent.0.quit(QUIT_WAIT) {
+            eprintln!("[local-agent] a run was still stopping when the app quit");
+        }
+    }
+}
+
 /// While the app is open: claim and work runs, one at a time.
 fn poll_forever(shared: &Shared) {
     // The origin that answers. It starts as the configured URL and follows
     // one same-site redirect (the apex domain redirects to `www`).
     let mut instance_url = shared.configured_url.clone();
-    loop {
-        if let Some(key) = shared.current_key() {
-            if shared.recent_driver_state().is_ready() {
-                work_queued_runs(shared, &key, &mut instance_url);
-            }
-        }
+    while !shared.is_quitting() {
+        poll_once(shared, &mut instance_url);
         shared.wait_for_next_poll();
     }
 }
 
+/// One poll: work what is queued, if this device can.
+fn poll_once(shared: &Shared, instance_url: &mut String) {
+    // A device that was never set up says and does nothing.
+    let Some(key) = shared.current_key() else { return };
+    let state = shared.recent_driver_state();
+    if !state.is_ready() {
+        // Claim nothing: a run this device cannot work should wait in the
+        // queue, where the owner can send it elsewhere.
+        shared.tell_once_not_ready(&state);
+        return;
+    }
+    shared.told_not_ready.store(false, Ordering::SeqCst);
+    shared.set_working(true);
+    work_queued_runs(shared, &key, instance_url);
+    shared.set_working(false);
+}
+
 fn work_queued_runs(shared: &Shared, key: &StoredKey, instance_url: &mut String) {
-    loop {
-        let api = match HttpRunApi::new(instance_url, &key.secret) {
+    while !shared.is_quitting() {
+        let api = match (shared.api_for)(instance_url, &key.secret) {
             Ok(api) => api,
             Err(e) => {
                 eprintln!("[local-agent] could not make an HTTP client: {e}");
@@ -276,8 +357,10 @@ fn work_queued_runs(shared: &Shared, key: &StoredKey, instance_url: &mut String)
             runner_key: &key.secret,
             work_root: &shared.work_root,
             clock: &SystemClock,
+            notifier: shared.notifier.as_ref(),
+            quitting: &|| shared.is_quitting(),
         };
-        match runner::work_next_run(&api, shared.driver.as_ref(), &context) {
+        match runner::work_next_run(api.as_ref(), shared.driver.as_ref(), &context) {
             Ok(Some(outcome)) => {
                 eprintln!("[local-agent] run {} ended {:?}", outcome.run_id, outcome.end);
             }
@@ -337,15 +420,25 @@ fn device_name() -> String {
 mod tests {
     use super::*;
     use keychain::MemoryKeyStore;
-    use testing::FakeDriver;
+    use testing::{claimed_run, FakeApi, FakeDriver, FakeNotifier, SharedApi, TestRoot};
 
     fn shared(keys: MemoryKeyStore) -> Shared {
         shared_with(Arc::new(FakeDriver::replaying(Vec::new())), keys)
     }
 
     fn shared_with(driver: Arc<FakeDriver>, keys: MemoryKeyStore) -> Shared {
+        wired(driver, keys, Arc::new(FakeApi::default()), Arc::new(FakeNotifier::default()))
+    }
+
+    fn wired(driver: Arc<FakeDriver>, keys: MemoryKeyStore, api: Arc<FakeApi>, notifier: Arc<FakeNotifier>) -> Shared {
         Shared {
             driver,
+            api_for: Box::new(move |_url, _secret| Ok(Box::new(SharedApi(Arc::clone(&api))) as Box<dyn RunApi>)),
+            notifier: Box::new(notifier),
+            told_not_ready: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            working: Mutex::new(false),
+            work_done: Condvar::new(),
             driver_state: Mutex::new(None),
             keys: Box::new(keys),
             key: Mutex::new(KeyState::NotLoaded),
@@ -408,6 +501,125 @@ mod tests {
         shared.status();
         assert!(!shared.recent_driver_state().is_ready());
         assert_eq!(driver.detections(), 2);
+    }
+
+    /// A device that holds a runner key, with a hand on everything it talks to.
+    struct Rig {
+        shared: Shared,
+        driver: Arc<FakeDriver>,
+        api: Arc<FakeApi>,
+        notifier: Arc<FakeNotifier>,
+        _root: TestRoot,
+    }
+
+    impl Rig {
+        fn new(name: &str, runs: usize, sessions: Vec<Vec<driver::AgentEvent>>) -> Self {
+            let root = TestRoot::new(name);
+            let driver = Arc::new(FakeDriver::replaying(sessions));
+            let api = Arc::new(FakeApi::with_runs((0..runs).map(|n| claimed_run(&format!("run_{n}"))).collect()));
+            let notifier = Arc::new(FakeNotifier::default());
+            let mut shared =
+                wired(Arc::clone(&driver), MemoryKeyStore::default(), Arc::clone(&api), Arc::clone(&notifier));
+            shared.work_root = root.path().to_owned();
+            shared
+                .store_key(StoredKey { key_id: "key_1".to_owned(), secret: "exp_agent_test".to_owned() })
+                .unwrap();
+            Self { shared, driver, api, notifier, _root: root }
+        }
+
+        /// One poll, with the driver asked afresh as after a minute.
+        fn poll(&self) {
+            *self.shared.driver_state.lock().unwrap() = None;
+            poll_once(&self.shared, &mut self.shared.configured_url.clone());
+        }
+    }
+
+    fn said(line: &str) -> Vec<driver::AgentEvent> {
+        vec![driver::AgentEvent::Text(line.to_owned())]
+    }
+
+    #[test]
+    fn a_poll_works_every_queued_run_and_tells_the_owner_of_each() {
+        let rig = Rig::new("poll", 2, vec![said("One."), said("Two.")]);
+
+        rig.poll();
+
+        assert_eq!(rig.api.finishes().len(), 2);
+        // Two runs, then one more claim that finds the queue empty.
+        assert_eq!(rig.api.claims(), 3);
+        assert_eq!(rig.notifier.sent().len(), 2);
+        assert!(!*rig.shared.working.lock().unwrap());
+    }
+
+    #[test]
+    fn a_driver_that_is_not_ready_stops_the_claim_calls_and_says_why_once() {
+        let rig = Rig::new("not-ready", 1, vec![said("Done.")]);
+        rig.driver.set_state(DriverState::SignedOut);
+
+        rig.poll();
+        rig.poll();
+        rig.poll();
+
+        assert_eq!(rig.api.claims(), 0, "a run this device cannot work stays in the queue");
+        let sent = rig.notifier.sent();
+        assert_eq!(sent.len(), 1, "told once, not on every poll");
+        assert_eq!(sent[0].title, "Your Assistant cannot work on this Mac");
+        assert_eq!(sent[0].body, "Fake CLI is signed out. Run fake in Terminal.");
+
+        // The owner signs in again: the queued run is worked.
+        rig.driver.set_state(DriverState::Ready { version: None });
+        rig.poll();
+        assert_eq!(rig.api.finishes().len(), 1);
+
+        // A later breakage is a new thing to tell.
+        rig.driver.set_state(DriverState::NotInstalled);
+        rig.poll();
+        rig.poll();
+        let sent = rig.notifier.sent();
+        assert_eq!(sent.len(), 3, "the pickup, and one notice for each breakage");
+        assert_eq!(sent[2].body, "Fake CLI is not installed. Assigned work waits until it is.");
+    }
+
+    #[test]
+    fn a_device_without_a_runner_key_claims_nothing_and_says_nothing() {
+        let rig = Rig::new("no-key", 1, vec![said("Done.")]);
+        rig.shared.forget_key().unwrap();
+        rig.driver.set_state(DriverState::NotInstalled);
+
+        rig.poll();
+
+        assert_eq!(rig.api.claims(), 0);
+        assert!(rig.notifier.sent().is_empty(), "this device was never asked to work runs");
+        assert_eq!(rig.driver.detections(), 0);
+    }
+
+    #[test]
+    fn once_the_app_is_quitting_nothing_more_is_claimed() {
+        let rig = Rig::new("quitting", 1, vec![said("Done.")]);
+
+        assert!(rig.shared.quit(Duration::from_millis(10)), "no run was in progress");
+        rig.poll();
+
+        assert_eq!(rig.api.claims(), 0);
+    }
+
+    #[test]
+    fn quitting_waits_for_the_run_in_progress_to_stop() {
+        let rig = Rig::new("quit-wait", 0, Vec::new());
+        let shared = Arc::new(rig.shared);
+        shared.set_working(true);
+
+        // Still working after the wait: the app quits anyway.
+        assert!(!shared.quit(Duration::from_millis(10)));
+
+        // The runner thread reports that the run stopped: the wait ends.
+        let runner = Arc::clone(&shared);
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            runner.set_working(false);
+        });
+        assert!(shared.quit(Duration::from_secs(5)));
+        stopper.join().unwrap();
     }
 
     #[test]
@@ -474,6 +686,8 @@ mod tests {
             runner_key: secret.trim(),
             work_root: root.path(),
             clock: &SystemClock,
+            notifier: &testing::FakeNotifier::default(),
+            quitting: &|| false,
         };
         let mut worked = 0;
         while let Some(outcome) = runner::work_next_run(&api, &driver, &context).expect("the app must answer") {

@@ -192,6 +192,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Used from Rust only (the local agent); the page is granted nothing.
+        .plugin(tauri_plugin_notification::init())
         .menu(build_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "copy-url" => copy_current_url(app),
@@ -248,8 +250,15 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Exponential Beta");
+        .build(tauri::generate_context!())
+        .expect("error while running Exponential Beta")
+        .run(|app, event| {
+            // A run in progress has a CLI process of its own. It must not
+            // outlive the app.
+            if let tauri::RunEvent::Exit = event {
+                local_agent::shutdown(app);
+            }
+        });
 }
 
 /// Settle where the wiki lives, once, at startup.
