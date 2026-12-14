@@ -49,6 +49,7 @@ import {
   SummarizationNotConfiguredError,
 } from "~/server/services/TranscriptSummarizerService";
 import {
+  assertTranscriptionAccess,
   assertWorkspaceWriteRole,
   buildTranscriptionAccessWhere,
   buildTranscriptionEditWhere,
@@ -1972,8 +1973,7 @@ export const transcriptionRouter = createTRPCRouter({
       // An API key says who is calling, not which meetings are theirs: the
       // caller must be able to edit this one. Checked outside the try so a
       // refusal is not reported as a failed upload.
-      const session = await loadTranscriptionForAccess(ctx.db, input.sessionId);
-      await ensureTranscriptionAccess(ctx.db, ctx.userId, session, "edit");
+      await assertTranscriptionAccess(ctx.db, ctx.userId, input.sessionId, "edit");
 
       try {
         // Generate unique filename
