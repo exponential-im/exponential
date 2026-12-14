@@ -188,7 +188,7 @@ export function ProjectTimeline({ projectId }: ProjectTimelineProps) {
                   },
                 }}
               >
-                <Text c={isPast ? 'dimmed' : 'white'} size="sm">
+                <Text c={isPast ? 'dimmed' : undefined} size="sm">
                   {item.dueDate ? `Due: ${format(item.dueDate, 'PPP')}` : 'No due date'}
                 </Text>
                 <Text size="xs" mt={4} c="dimmed">

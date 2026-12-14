@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { latestDoneGroup, orderNextActions, projectProgressPct } from "../projectStatus";
+import {
+  buildMilestoneTrack,
+  latestDoneGroup,
+  orderNextActions,
+  projectProgressPct,
+  relativeDayLabel,
+} from "../projectStatus";
 
 const NOW = new Date(2026, 11, 10, 15, 0);
 
@@ -128,5 +134,80 @@ describe("projectProgressPct", () => {
     expect(projectProgressPct([], 40.4)).toBe(40);
     expect(projectProgressPct([{ status: "CANCELLED" }], 120)).toBe(100);
     expect(projectProgressPct([], null)).toBe(0);
+  });
+});
+
+describe("buildMilestoneTrack", () => {
+  const start = new Date(2026, 10, 30); // Nov 30
+
+  it("returns null when nothing is dated", () => {
+    expect(
+      buildMilestoneTrack({ projectStart: start, projectDue: null, goals: [{ id: 1, title: "G" }], now: NOW }),
+    ).toBeNull();
+  });
+
+  it("runs from the start to the last milestone, with today and each milestone placed on it", () => {
+    const track = buildMilestoneTrack({
+      projectStart: start,
+      projectDue: new Date(2026, 11, 18),
+      goals: [
+        { id: 2, title: "Q4 goal", dueDate: new Date(2026, 11, 20, 9), health: "at-risk" },
+        { id: 3, title: "No date" },
+      ],
+      now: NOW, // Dec 10
+    })!;
+    expect(track.start).toEqual(new Date(2026, 10, 30));
+    expect(track.end).toEqual(new Date(2026, 11, 20));
+    expect(track.todayPct).toBeCloseTo(50); // 10 of 20 days
+    expect(track.milestones.map((m) => [m.id, m.kind, Math.round(m.pct), m.isPast, m.health])).toEqual([
+      ["project-due", "project-due", 90, false, null],
+      ["goal-2", "goal", 100, false, "at-risk"],
+    ]);
+  });
+
+  it("stretches the track to today when every milestone is past", () => {
+    const track = buildMilestoneTrack({
+      projectStart: start,
+      projectDue: new Date(2026, 11, 5),
+      goals: [],
+      now: NOW,
+    })!;
+    expect(track.end).toEqual(new Date(2026, 11, 10));
+    expect(track.todayPct).toBe(100);
+    expect(track.milestones[0]!.isPast).toBe(true);
+  });
+
+  it("starts the track at a milestone dated before the project start", () => {
+    const track = buildMilestoneTrack({
+      projectStart: NOW,
+      projectDue: null,
+      goals: [{ id: 1, title: "Earlier", dueDate: new Date(2026, 11, 1) }],
+      now: NOW,
+    })!;
+    expect(track.start).toEqual(new Date(2026, 11, 1));
+    expect(track.milestones[0]!.pct).toBe(0);
+  });
+
+  it("puts the project due date before a goal due the same day", () => {
+    const day = new Date(2026, 11, 18);
+    const track = buildMilestoneTrack({
+      projectStart: start,
+      projectDue: day,
+      goals: [{ id: 1, title: "G", dueDate: day }],
+      now: NOW,
+    })!;
+    expect(track.milestones.map((m) => m.kind)).toEqual(["project-due", "goal"]);
+  });
+});
+
+describe("relativeDayLabel", () => {
+  it.each([
+    [new Date(2026, 11, 10, 1), "Today"],
+    [new Date(2026, 11, 11), "Tomorrow"],
+    [new Date(2026, 11, 17), "in 7 days"],
+    [new Date(2026, 11, 9), "Yesterday"],
+    [new Date(2026, 11, 7), "3 days ago"],
+  ])("labels %s as %s", (date, label) => {
+    expect(relativeDayLabel(date, NOW)).toBe(label);
   });
 });
