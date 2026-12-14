@@ -1,29 +1,42 @@
 'use client';
 
-import { Alert, Button, Group, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Code, Group, Text } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '~/trpc/react';
-import { getLocalAgentBridge, setUpThisDevice, type LocalAgentStatus } from '~/lib/localAgent';
+import { Pill } from '~/app/_components/ui';
+import {
+  getLocalAgentBridge,
+  setUpThisDevice,
+  stopOnThisDevice,
+  type LocalAgentDriverState,
+  type LocalAgentStatus,
+} from '~/lib/localAgent';
 
 interface RunOnThisDeviceProps {
   assistantId: string;
   assistantName: string;
 }
 
+const STATE_LABEL: Record<LocalAgentDriverState, string> = {
+  not_installed: 'Not installed',
+  signed_out: 'Signed out',
+  ready: 'Ready',
+};
+
 /**
  * "Run on this Mac" (ADR-0091): lets the desktop app work this Assistant's
  * queued runs on the owner's own CLI. Renders nothing outside the desktop
  * shell, and nothing in a shell build that has no local agent.
  *
- * It names no CLI: the name comes from the shell's driver. The runner key goes
- * from `assistant.createRunnerKey` straight to the shell's keychain and is
- * never put in React state.
+ * It names no CLI: the name, the install link and the sign-in hint come from
+ * the shell's driver. The runner key goes from `assistant.createRunnerKey`
+ * straight to the shell's keychain and is never put in React state.
  */
 export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceProps) {
   const utils = api.useUtils();
   const [status, setStatus] = useState<LocalAgentStatus | null>(null);
-  const [isSettingUp, setIsSettingUp] = useState(false);
+  const [isWorking, setIsWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const { mutateAsync: createRunnerKey } = api.assistant.createRunnerKey.useMutation();
@@ -33,22 +46,29 @@ export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceP
     const bridge = getLocalAgentBridge();
     if (!bridge) return;
     let cancelled = false;
-    bridge
-      .status()
-      .then((next) => {
-        if (!cancelled) setStatus(next);
-      })
-      // A shell build from before the local agent: show nothing.
-      .catch(() => undefined);
+    const read = () => {
+      bridge
+        .status()
+        .then((next) => {
+          if (!cancelled) setStatus(next);
+        })
+        // A shell build from before the local agent: show nothing.
+        .catch(() => undefined);
+    };
+    read();
+    // The owner installs the CLI or signs in to it in Terminal, then comes
+    // back to this window. Read the state again so the row is true.
+    window.addEventListener('focus', read);
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', read);
     };
   }, []);
 
   const handleSetUp = useCallback(async () => {
     const bridge = getLocalAgentBridge();
     if (!bridge) return;
-    setIsSettingUp(true);
+    setIsWorking(true);
     setError(null);
     try {
       const next = await setUpThisDevice({
@@ -60,31 +80,69 @@ export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceP
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsSettingUp(false);
+      setIsWorking(false);
       void utils.assistant.getMine.invalidate();
     }
   }, [assistantId, createRunnerKey, revokeRunnerKey, utils]);
 
+  const handleStop = useCallback(async () => {
+    const bridge = getLocalAgentBridge();
+    if (!bridge) return;
+    setIsWorking(true);
+    setError(null);
+    try {
+      const { status: next, revokeError } = await stopOnThisDevice({
+        bridge,
+        revokeKey: (keyId) => revokeRunnerKey({ id: assistantId, keyId }),
+      });
+      setStatus(next);
+      if (revokeError) {
+        setError(
+          `This Mac no longer holds the key, but the key could not be revoked: ${revokeError}. Revoke it in the list of runner keys.`,
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsWorking(false);
+      void utils.assistant.getMine.invalidate();
+    }
+  }, [assistantId, revokeRunnerKey, utils]);
+
   if (!status) return null;
+
+  const { driver, deviceName, hasKey } = status;
+  const isReady = driver.state === 'ready';
 
   return (
     <div data-testid="assistant-run-on-this-device">
       <Group justify="space-between" align="center" wrap="nowrap">
-        <div>
+        <div className="min-w-0">
           <Text size="sm" fw={500} className="text-text-primary">
             This Mac
           </Text>
           <Text size="xs" c="dimmed">
-            {status.hasKey
-              ? `${status.deviceName} works ${assistantName}'s runs with your own ${status.driver.displayName} while this app is open.`
-              : `Let this app work ${assistantName}'s runs with your own ${status.driver.displayName}, on ${status.deviceName}.`}
+            {describe({ hasKey, isReady, deviceName, assistantName, cliName: driver.displayName })}
           </Text>
         </div>
-        {!status.hasKey && (
+        {hasKey ? (
+          <Button
+            size="xs"
+            variant="default"
+            className="shrink-0"
+            loading={isWorking}
+            onClick={() => void handleStop()}
+            data-testid="assistant-stop-on-this-device-button"
+          >
+            Stop running on this Mac
+          </Button>
+        ) : (
           <Button
             size="xs"
             variant="light"
-            loading={isSettingUp}
+            className="shrink-0"
+            loading={isWorking}
+            disabled={!isReady}
             onClick={() => void handleSetUp()}
             data-testid="assistant-run-on-this-device-button"
           >
@@ -92,11 +150,64 @@ export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceP
           </Button>
         )}
       </Group>
+
+      <Group gap="xs" mt="xs" align="center" data-testid="assistant-local-agent-driver-state">
+        <Text size="xs" className="text-text-secondary">
+          {driver.displayName}
+        </Text>
+        <Pill tone={isReady ? 'brand' : 'warning'} size="xs">
+          {STATE_LABEL[driver.state]}
+        </Pill>
+        {driver.state === 'ready' && driver.version && (
+          <Text size="xs" c="dimmed">
+            Version {driver.version}
+          </Text>
+        )}
+        {driver.state === 'signed_out' && (
+          <Text size="xs" c="dimmed">
+            <Hint text={driver.signInHint} />
+          </Text>
+        )}
+        {driver.state === 'not_installed' && driver.installUrl.startsWith('https://') && (
+          <Anchor size="xs" href={driver.installUrl} target="_blank" rel="noreferrer">
+            Get {driver.displayName}
+          </Anchor>
+        )}
+      </Group>
+
       {error && (
         <Alert icon={<IconAlertCircle size={16} />} color="red" variant="light" mt="xs">
           {error}
         </Alert>
       )}
     </div>
+  );
+}
+
+function describe(input: {
+  hasKey: boolean;
+  isReady: boolean;
+  deviceName: string;
+  assistantName: string;
+  cliName: string;
+}): string {
+  const { hasKey, isReady, deviceName, assistantName, cliName } = input;
+  if (!hasKey) {
+    return `Let this app work ${assistantName}'s runs with your own ${cliName}, on ${deviceName}.`;
+  }
+  if (!isReady) {
+    return `${deviceName} is set up for ${assistantName}'s runs, but it cannot work them until ${cliName} is ready.`;
+  }
+  return `${deviceName} works ${assistantName}'s runs with your own ${cliName} while this app is open.`;
+}
+
+/** A driver's hint, with the parts it put in backticks shown as code. */
+function Hint({ text }: { text: string }) {
+  return (
+    <>
+      {text.split('`').map((part, index) =>
+        index % 2 === 1 ? <Code key={index}>{part}</Code> : <span key={index}>{part}</span>,
+      )}
+    </>
   );
 }

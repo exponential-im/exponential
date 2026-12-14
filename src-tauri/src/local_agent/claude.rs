@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -34,6 +34,9 @@ const BINARY: &str = "claude";
 
 /// The CLI's own name for its web search tool.
 const WEB_SEARCH_TOOL: &str = "WebSearch";
+
+/// How long the CLI gets to answer a question about itself.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How much of the CLI's stderr an error message carries.
 const STDERR_TAIL: usize = 2000;
@@ -121,11 +124,21 @@ impl Driver for ClaudeCode {
         }
     }
 
+    /// Not installed, signed out, or ready. "Signed out" is the CLI's own
+    /// word: this asks `claude auth status` and reads its answer. It never
+    /// opens the CLI's credential files or the CLI's keychain entry.
     fn detect(&self) -> DriverState {
-        match self.locate() {
-            Some(_) => DriverState::Ready { version: None },
-            None => DriverState::NotInstalled,
+        let Some(located) = self.locate() else {
+            return DriverState::NotInstalled;
+        };
+        let status = ask(&located, &["auth", "status", "--json"]);
+        if !is_signed_in(status.as_ref()) {
+            return DriverState::SignedOut;
         }
+        let version = ask(&located, &["--version"])
+            .filter(|answer| answer.success)
+            .and_then(|answer| parse_version(&answer.stdout));
+        DriverState::Ready { version }
     }
 
     fn run_turn(&self, request: TurnRequest) -> Result<Box<dyn Session>, String> {
@@ -136,6 +149,70 @@ impl Driver for ClaudeCode {
         let session = ProcessSession::spawn(&located, &request, config)?;
         Ok(Box::new(session))
     }
+}
+
+/// What the CLI printed and whether it exited with success.
+struct Answer {
+    success: bool,
+    stdout: String,
+}
+
+/// Run the CLI with `args` and wait a bounded time for its answer. `None` when
+/// it could not start or did not finish in time.
+fn ask(located: &Located, args: &[&str]) -> Option<Answer> {
+    let mut child = Command::new(&located.binary)
+        .args(args)
+        .current_dir(std::env::temp_dir())
+        .env("PATH", &located.path_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        let _ = sender.send(text);
+    });
+
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = receiver.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+                return Some(Answer { success: status.success(), stdout });
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// `claude auth status --json` prints `{"loggedIn": true, …}` and exits 0, or
+/// `{"loggedIn": false, …}` and exits 1. Only `loggedIn` is read; the account
+/// details beside it are dropped here. An answer without that field falls
+/// back to the exit code, and no answer at all counts as signed out: the
+/// runner must not claim a run it cannot work.
+fn is_signed_in(answer: Option<&Answer>) -> bool {
+    let Some(answer) = answer else { return false };
+    serde_json::from_str::<Value>(answer.stdout.trim())
+        .ok()
+        .and_then(|status| status.get("loggedIn").and_then(Value::as_bool))
+        .unwrap_or(answer.success)
+}
+
+/// `2.1.218 (Claude Code)` → `2.1.218`.
+fn parse_version(stdout: &str) -> Option<String> {
+    stdout
+        .split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .map(str::to_owned)
 }
 
 /// The MCP config file: only the servers the request lists.
@@ -804,6 +881,41 @@ mod tests {
         let args = build_args(&request(), Path::new("/tmp/run/mcp.json"));
         assert!(!args.iter().any(|arg| arg.contains("Do the work.")));
         assert!(!args.iter().any(|arg| arg.contains("exp_agent_test")));
+    }
+
+    /// What the driver finds on this machine, for the manual check:
+    ///
+    /// ```bash
+    /// cargo test live_detect -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "runs the CLI that is installed on this machine"]
+    fn live_detect_reports_this_machine() {
+        println!("driver state: {:?}", ClaudeCode::default().detect());
+    }
+
+    #[test]
+    fn signed_in_is_the_clis_own_word() {
+        let answer = |success: bool, stdout: &str| Answer { success, stdout: stdout.to_owned() };
+        let signed_in = answer(true, r#"{"loggedIn": true, "authMethod": "claude.ai", "email": "me@example.test"}"#);
+        let signed_out = answer(false, r#"{"loggedIn": false, "authMethod": "none"}"#);
+
+        assert!(is_signed_in(Some(&signed_in)));
+        assert!(!is_signed_in(Some(&signed_out)));
+        // The field wins over the exit code.
+        assert!(!is_signed_in(Some(&answer(true, r#"{"loggedIn": false}"#))));
+        // A release that prints something else: the exit code decides.
+        assert!(is_signed_in(Some(&answer(true, "Logged in"))));
+        assert!(!is_signed_in(Some(&answer(false, "Not logged in"))));
+        // No answer in time: the runner must not claim a run.
+        assert!(!is_signed_in(None));
+    }
+
+    #[test]
+    fn the_version_is_the_first_word_that_starts_with_a_digit() {
+        assert_eq!(parse_version("2.1.218 (Claude Code)\n").as_deref(), Some("2.1.218"));
+        assert_eq!(parse_version("claude 3.0.0-beta.1").as_deref(), Some("3.0.0-beta.1"));
+        assert_eq!(parse_version("").as_deref(), None);
     }
 
     #[test]

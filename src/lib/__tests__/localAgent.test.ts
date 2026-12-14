@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getLocalAgentBridge, setUpThisDevice, type LocalAgentBridge, type LocalAgentStatus } from "../localAgent";
+import {
+  getLocalAgentBridge,
+  setUpThisDevice,
+  stopOnThisDevice,
+  type LocalAgentBridge,
+  type LocalAgentStatus,
+} from "../localAgent";
 
 type MutableWindow = Window & { __TAURI_INTERNALS__?: unknown };
 
@@ -51,6 +57,17 @@ describe("getLocalAgentBridge", () => {
 
     expect(invoke).toHaveBeenCalledWith("local_agent_store_key", { keyId: "key_1", secret: "exp_agent_secret" });
   });
+
+  it("forgets the key and reads back only its id", async () => {
+    const invoke = vi.fn().mockResolvedValue({ keyId: "key_1" });
+    win().__TAURI_INTERNALS__ = { invoke };
+
+    await expect(getLocalAgentBridge()!.forgetKey()).resolves.toEqual({ keyId: "key_1" });
+    expect(invoke).toHaveBeenCalledWith("local_agent_forget_key");
+
+    invoke.mockResolvedValue({ keyId: null });
+    await expect(getLocalAgentBridge()!.forgetKey()).resolves.toEqual({ keyId: null });
+  });
 });
 
 describe("setUpThisDevice", () => {
@@ -58,6 +75,7 @@ describe("setUpThisDevice", () => {
     return {
       status: vi.fn().mockResolvedValueOnce(READY).mockResolvedValue({ ...READY, hasKey: true }),
       storeKey: vi.fn().mockResolvedValue(undefined),
+      forgetKey: vi.fn().mockResolvedValue({ keyId: null }),
       ...overrides,
     };
   }
@@ -94,5 +112,64 @@ describe("setUpThisDevice", () => {
     await expect(setUpThisDevice({ bridge: shell, createKey, revokeKey: vi.fn() })).rejects.toThrow();
 
     expect(createKey).not.toHaveBeenCalled();
+  });
+});
+
+describe("stopOnThisDevice", () => {
+  function bridge(overrides: Partial<LocalAgentBridge> = {}): LocalAgentBridge {
+    return {
+      status: vi.fn().mockResolvedValue(READY),
+      storeKey: vi.fn(),
+      forgetKey: vi.fn().mockResolvedValue({ keyId: "key_1" }),
+      ...overrides,
+    };
+  }
+
+  it("takes the key off the device first, then revokes it", async () => {
+    const order: string[] = [];
+    const shell = bridge({
+      forgetKey: vi.fn().mockImplementation(async () => {
+        order.push("forget");
+        return { keyId: "key_1" };
+      }),
+    });
+    const revokeKey = vi.fn().mockImplementation(async () => {
+      order.push("revoke");
+    });
+
+    const result = await stopOnThisDevice({ bridge: shell, revokeKey });
+
+    expect(order).toEqual(["forget", "revoke"]);
+    expect(revokeKey).toHaveBeenCalledWith("key_1");
+    expect(result).toEqual({ status: READY, revokeError: null });
+  });
+
+  it("revokes nothing when the device held no key", async () => {
+    const shell = bridge({ forgetKey: vi.fn().mockResolvedValue({ keyId: null }) });
+    const revokeKey = vi.fn();
+
+    const result = await stopOnThisDevice({ bridge: shell, revokeKey });
+
+    expect(revokeKey).not.toHaveBeenCalled();
+    expect(result.revokeError).toBeNull();
+  });
+
+  it("reports a revoke that failed, with the key already off the device", async () => {
+    const shell = bridge();
+    const revokeKey = vi.fn().mockRejectedValue(new Error("offline"));
+
+    const result = await stopOnThisDevice({ bridge: shell, revokeKey });
+
+    expect(shell.forgetKey).toHaveBeenCalled();
+    expect(result).toEqual({ status: READY, revokeError: "offline" });
+  });
+
+  it("revokes nothing when the device could not forget the key", async () => {
+    const shell = bridge({ forgetKey: vi.fn().mockRejectedValue(new Error("keychain locked")) });
+    const revokeKey = vi.fn();
+
+    await expect(stopOnThisDevice({ bridge: shell, revokeKey })).rejects.toThrow("keychain locked");
+
+    expect(revokeKey).not.toHaveBeenCalled();
   });
 });

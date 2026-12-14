@@ -26,7 +26,7 @@ mod testing;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{Manager, Url};
@@ -38,6 +38,10 @@ use runner::RunContext;
 
 /// How often the runner asks the app for a queued run.
 const POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+/// How long the polling thread trusts what the driver last said about itself.
+/// Asking costs two short runs of the CLI. Settings always asks afresh.
+const DRIVER_STATE_MAX_AGE: Duration = Duration::from_secs(60);
 
 /// The app refuses a runner id or a key name longer than this.
 const MAX_NAME_CHARS: usize = 100;
@@ -71,8 +75,18 @@ enum KeyState {
     Loaded(Option<StoredKey>),
 }
 
+/// The id of the key this device held, handed back so the page can revoke it.
+/// The id is not a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgottenKey {
+    pub key_id: Option<String>,
+}
+
 struct Shared {
-    driver: Box<dyn Driver>,
+    driver: Arc<dyn Driver>,
+    /// What the driver last said about itself, and when.
+    driver_state: Mutex<Option<(Instant, DriverState)>>,
     keys: Box<dyn KeyStore>,
     key: Mutex<KeyState>,
     /// Set when something changed that the polling thread should act on now.
@@ -111,6 +125,31 @@ impl Shared {
         Ok(())
     }
 
+    /// Take the key off this device. Returns its id, if there was a key.
+    fn forget_key(&self) -> Result<Option<String>, String> {
+        let key_id = self.current_key().map(|key| key.key_id);
+        self.keys.forget()?;
+        *self.key.lock().expect("runner key mutex poisoned") = KeyState::Loaded(None);
+        Ok(key_id)
+    }
+
+    /// Ask the driver now. Settings does this, so the row is never stale.
+    fn fresh_driver_state(&self) -> DriverState {
+        let state = self.driver.detect();
+        *self.driver_state.lock().expect("driver state mutex poisoned") = Some((Instant::now(), state.clone()));
+        state
+    }
+
+    /// What the driver said last, asked again once that is too old. The
+    /// polling thread uses this, so it does not run the CLI on every poll.
+    fn recent_driver_state(&self) -> DriverState {
+        let known = self.driver_state.lock().expect("driver state mutex poisoned").clone();
+        match known {
+            Some((at, state)) if at.elapsed() < DRIVER_STATE_MAX_AGE => state,
+            _ => self.fresh_driver_state(),
+        }
+    }
+
     fn wake_now(&self) {
         *self.wake.lock().expect("wake mutex poisoned") = true;
         self.wake_signal.notify_all();
@@ -128,8 +167,9 @@ impl Shared {
 
     fn status(&self) -> Status {
         let info = self.driver.info();
-        let (state, version) = match self.driver.detect() {
+        let (state, version) = match self.fresh_driver_state() {
             DriverState::NotInstalled => ("not_installed", None),
+            DriverState::SignedOut => ("signed_out", None),
             DriverState::Ready { version } => ("ready", version),
         };
         Status {
@@ -170,6 +210,13 @@ pub fn local_agent_store_key(
     agent.0.store_key(StoredKey { key_id, secret })
 }
 
+/// "Stop running on this Mac": take the runner key off this device. The page
+/// then revokes the key by the id this returns. The secret is never returned.
+#[tauri::command(async)]
+pub fn local_agent_forget_key(agent: tauri::State<'_, LocalAgent>) -> Result<ForgottenKey, String> {
+    agent.0.forget_key().map(|key_id| ForgottenKey { key_id })
+}
+
 /// Start the local agent: register its state and start polling for runs.
 /// Called once, from the app's setup.
 pub fn start(app: &tauri::AppHandle) {
@@ -181,7 +228,8 @@ pub fn start(app: &tauri::AppHandle) {
         .join("local-agent");
     runner::clear_leftover_runs(&work_root);
     let shared = Arc::new(Shared {
-        driver: Box::new(claude::ClaudeCode::default()),
+        driver: Arc::new(claude::ClaudeCode::default()),
+        driver_state: Mutex::new(None),
         keys: Box::new(OsKeychain::for_origin(&origin_of(&configured_url))),
         key: Mutex::new(KeyState::NotLoaded),
         wake: Mutex::new(false),
@@ -204,7 +252,7 @@ fn poll_forever(shared: &Shared) {
     let mut instance_url = shared.configured_url.clone();
     loop {
         if let Some(key) = shared.current_key() {
-            if shared.driver.detect().is_ready() {
+            if shared.recent_driver_state().is_ready() {
                 work_queued_runs(shared, &key, &mut instance_url);
             }
         }
@@ -290,8 +338,13 @@ mod tests {
     use testing::FakeDriver;
 
     fn shared(keys: MemoryKeyStore) -> Shared {
+        shared_with(Arc::new(FakeDriver::replaying(Vec::new())), keys)
+    }
+
+    fn shared_with(driver: Arc<FakeDriver>, keys: MemoryKeyStore) -> Shared {
         Shared {
-            driver: Box::new(FakeDriver::replaying(Vec::new())),
+            driver,
+            driver_state: Mutex::new(None),
             keys: Box::new(keys),
             key: Mutex::new(KeyState::NotLoaded),
             wake: Mutex::new(false),
@@ -319,6 +372,57 @@ mod tests {
                 "deviceName": "Test Mac",
             })
         );
+    }
+
+    #[test]
+    fn status_says_why_the_driver_is_not_ready() {
+        let driver = Arc::new(FakeDriver::replaying(Vec::new()));
+        let shared = shared_with(Arc::clone(&driver), MemoryKeyStore::default());
+        let state_of = |shared: &Shared| {
+            let status = shared.status();
+            (status.driver.state, status.driver.version)
+        };
+
+        driver.set_state(DriverState::NotInstalled);
+        assert_eq!(state_of(&shared), ("not_installed", None));
+        driver.set_state(DriverState::SignedOut);
+        assert_eq!(state_of(&shared), ("signed_out", None));
+        // Settings always asks afresh: the row changes as soon as the CLI does.
+        driver.set_state(DriverState::Ready { version: Some("2.0.0".to_owned()) });
+        assert_eq!(state_of(&shared), ("ready", Some("2.0.0".to_owned())));
+    }
+
+    #[test]
+    fn the_polling_thread_does_not_ask_the_driver_on_every_poll() {
+        let driver = Arc::new(FakeDriver::replaying(Vec::new()));
+        let shared = shared_with(Arc::clone(&driver), MemoryKeyStore::default());
+
+        assert!(shared.recent_driver_state().is_ready());
+        assert!(shared.recent_driver_state().is_ready());
+        assert_eq!(driver.detections(), 1);
+
+        // What Settings learns, the polling thread uses at once.
+        driver.set_state(DriverState::SignedOut);
+        shared.status();
+        assert!(!shared.recent_driver_state().is_ready());
+        assert_eq!(driver.detections(), 2);
+    }
+
+    #[test]
+    fn forgetting_the_key_removes_it_and_returns_only_its_id() {
+        let shared = shared(MemoryKeyStore::default());
+        shared
+            .store_key(StoredKey { key_id: "key_1".to_owned(), secret: "exp_agent_secret".to_owned() })
+            .unwrap();
+
+        assert_eq!(shared.forget_key(), Ok(Some("key_1".to_owned())));
+
+        assert!(!shared.status().has_key);
+        assert_eq!(shared.keys.load(), Ok(None));
+        let forgotten = serde_json::to_string(&ForgottenKey { key_id: Some("key_1".to_owned()) }).unwrap();
+        assert_eq!(forgotten, r#"{"keyId":"key_1"}"#);
+        // Nothing to forget is not an error.
+        assert_eq!(shared.forget_key(), Ok(None));
     }
 
     #[test]

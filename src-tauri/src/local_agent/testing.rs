@@ -99,11 +99,29 @@ pub struct FakeDriver {
     scripts: Mutex<VecDeque<Vec<AgentEvent>>>,
     start_error: Option<String>,
     requests: Mutex<Vec<SeenTurn>>,
+    state: Mutex<DriverState>,
+    detections: Mutex<usize>,
 }
 
 impl FakeDriver {
     pub fn replaying(scripts: Vec<Vec<AgentEvent>>) -> Self {
-        Self { scripts: Mutex::new(scripts.into()), start_error: None, requests: Mutex::new(Vec::new()) }
+        Self {
+            scripts: Mutex::new(scripts.into()),
+            start_error: None,
+            requests: Mutex::new(Vec::new()),
+            state: Mutex::new(DriverState::Ready { version: Some("1.0.0".to_owned()) }),
+            detections: Mutex::new(0),
+        }
+    }
+
+    /// What `detect` answers from now on.
+    pub fn set_state(&self, state: DriverState) {
+        *self.state.lock().unwrap() = state;
+    }
+
+    /// How many times the runner asked for the driver's state.
+    pub fn detections(&self) -> usize {
+        *self.detections.lock().unwrap()
     }
 
     pub fn failing_to_start(reason: &str) -> Self {
@@ -126,7 +144,8 @@ impl Driver for FakeDriver {
     }
 
     fn detect(&self) -> DriverState {
-        DriverState::Ready { version: Some("1.0.0".to_owned()) }
+        *self.detections.lock().unwrap() += 1;
+        self.state.lock().unwrap().clone()
     }
 
     fn run_turn(&self, request: TurnRequest) -> Result<Box<dyn Session>, String> {

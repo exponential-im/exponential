@@ -25,6 +25,8 @@ pub struct DriverInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DriverState {
     NotInstalled,
+    /// The CLI is there, and by its own account nobody is signed in to it.
+    SignedOut,
     Ready { version: Option<String> },
 }
 

@@ -31,6 +31,8 @@ impl std::fmt::Debug for StoredKey {
 pub trait KeyStore: Send + Sync {
     fn load(&self) -> Result<Option<StoredKey>, String>;
     fn store(&self, key: &StoredKey) -> Result<(), String>;
+    /// Remove the key. Removing a key that is not there is not an error.
+    fn forget(&self) -> Result<(), String>;
 }
 
 /// The OS keychain entry for one origin.
@@ -66,6 +68,13 @@ impl KeyStore for OsKeychain {
             .set_password(&stored)
             .map_err(|e| format!("could not write to the keychain: {e}"))
     }
+
+    fn forget(&self) -> Result<(), String> {
+        match self.entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("could not remove the key from the keychain: {e}")),
+        }
+    }
 }
 
 /// A key store that lives in memory, for tests.
@@ -83,11 +92,41 @@ impl KeyStore for MemoryKeyStore {
         *self.0.lock().unwrap() = Some(key.clone());
         Ok(())
     }
+
+    fn forget(&self) -> Result<(), String> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real OS keychain, under an origin no shell is configured for. It
+    /// writes one entry and removes it again.
+    ///
+    /// ```bash
+    /// cargo test live_keychain -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "writes to and removes from the real OS keychain"]
+    fn live_keychain_stores_loads_and_forgets() {
+        let keys = OsKeychain::for_origin("https://local-agent-test.invalid");
+        let key = StoredKey { key_id: "key_test".to_owned(), secret: "exp_agent_not_a_real_key".to_owned() };
+        keys.forget().unwrap();
+        assert_eq!(keys.load(), Ok(None));
+
+        keys.store(&key).unwrap();
+        assert_eq!(keys.load(), Ok(Some(key)));
+        // Another origin's shell does not see it.
+        assert_eq!(OsKeychain::for_origin("https://other.invalid").load(), Ok(None));
+
+        keys.forget().unwrap();
+        assert_eq!(keys.load(), Ok(None));
+        // Forgetting twice is fine.
+        keys.forget().unwrap();
+    }
 
     #[test]
     fn debug_never_prints_the_secret() {
