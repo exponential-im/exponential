@@ -252,7 +252,9 @@ A Decision from a meeting is readable exactly when the meeting is
 (`decisionResolver`). Its supersede chain is the one place a Decision carries
 another Decision's statement: pass rows through
 `hideUnreadableDecisionChain(db, userId, workspaceId, rows)` before returning
-`supersededBy` or `supersedes`, as the `decision` router does.
+`supersededBy` or `supersedes`, as the `decision` router does. A list read
+that was handed the resolver's clause uses `hideDecisionChainOutside(db,
+accessWhere, rows)` with that same clause.
 
 **Links by id.** `/session/[id]` and `/redirect-recording-to-workspace/[id]`
 resolve through `resolveMeetingRedirectPath`

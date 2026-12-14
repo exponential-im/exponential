@@ -1569,6 +1569,42 @@ describe("decision router", () => {
       expect(db.workspaceActivityEvent.create).not.toHaveBeenCalled();
     });
 
+    // The successor can come from a restricted meeting the caller cannot see
+    // (ADR-0092): its number is not shown either.
+    it("list drops a successor the caller cannot read, and keeps one they can", async () => {
+      withWorkspaceRole(db, "member");
+      const row = (id: string, successor: { id: string; number: number } | null) => ({
+        id,
+        number: 1,
+        evidence: [],
+        tags: [],
+        approvers: [],
+        supersededBy: successor,
+      });
+      db.decision.findMany
+        .mockResolvedValueOnce([
+          row("a", { id: "dec-secret", number: 9 }),
+          row("b", { id: "dec-open", number: 4 }),
+          row("c", null),
+        ] as never)
+        // The readable successors, through the same resolver clause.
+        .mockResolvedValueOnce([{ id: "dec-open" }] as never);
+
+      const rows = await caller(db).decision.list({ workspaceId: WORKSPACE_ID });
+
+      expect(rows.map((r) => r.supersededBy)).toEqual([
+        null,
+        { id: "dec-open", label: "D-0004" },
+        null,
+      ]);
+      expect(db.decision.findMany.mock.calls[1]?.[0]?.where).toEqual({
+        AND: [
+          { id: { in: ["dec-secret", "dec-open"] } },
+          buildDecisionAccessWhere(USER_ID, WORKSPACE_ID),
+        ],
+      });
+    });
+
     it("listForAdr filters through the resolver and by the ADR", async () => {
       withWorkspaceRole(db, "viewer");
       db.decision.findMany.mockResolvedValue([] as never);

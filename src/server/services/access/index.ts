@@ -160,6 +160,7 @@ export {
   buildDecisionAccessWhere,
   buildDecisionAccessWhereAcrossWorkspaces,
   hideUnreadableDecisionChain,
+  hideDecisionChainOutside,
 } from "./resolvers/decisionResolver";
 export type {
   DecisionAccessInfo,

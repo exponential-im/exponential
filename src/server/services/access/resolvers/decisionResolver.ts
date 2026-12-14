@@ -220,15 +220,34 @@ export function buildDecisionAccessWhereAcrossWorkspaces(
  * a chain can sit behind different audiences: one from an open meeting, the
  * other from a restricted one (ADR-0092). Run every row that carries a chain
  * through this before returning it, so a readable decision never shows the
- * statement of one that is not. One query for the whole list, through
- * {@link buildDecisionAccessWhere}.
+ * statement, or even the number, of one that is not. One query for the whole
+ * list, through {@link buildDecisionAccessWhere}.
  */
-export async function hideUnreadableDecisionChain<
-  T extends {
-    supersededBy?: { id: string } | null;
-    supersedes?: { id: string }[];
-  },
->(db: PrismaClient, userId: string, workspaceId: string, rows: T[]): Promise<T[]> {
+export async function hideUnreadableDecisionChain<T extends DecisionChainRow>(
+  db: PrismaClient,
+  userId: string,
+  workspaceId: string,
+  rows: T[],
+): Promise<T[]> {
+  return hideDecisionChainOutside(db, buildDecisionAccessWhere(userId, workspaceId), rows);
+}
+
+/** A row that names its supersede chain: either end, or both. */
+interface DecisionChainRow {
+  supersededBy?: { id: string } | null;
+  supersedes?: { id: string }[];
+}
+
+/**
+ * {@link hideUnreadableDecisionChain} for a caller that already holds the
+ * resolver's clause: the list reads, which are handed `accessWhere` and
+ * never decide visibility themselves. Pass the same clause the list used.
+ */
+export async function hideDecisionChainOutside<T extends DecisionChainRow>(
+  db: PrismaClient,
+  accessWhere: Prisma.DecisionWhereInput,
+  rows: T[],
+): Promise<T[]> {
   const linkedIds = [
     ...new Set(
       rows.flatMap((row) => [
@@ -240,9 +259,7 @@ export async function hideUnreadableDecisionChain<
   if (linkedIds.length === 0) return rows;
 
   const readable = await db.decision.findMany({
-    where: {
-      AND: [{ id: { in: linkedIds } }, buildDecisionAccessWhere(userId, workspaceId)],
-    },
+    where: { AND: [{ id: { in: linkedIds } }, accessWhere] },
     select: { id: true },
   });
   const readableIds = new Set(readable.map((d) => d.id));
