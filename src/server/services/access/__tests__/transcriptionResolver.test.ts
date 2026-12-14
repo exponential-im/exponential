@@ -12,6 +12,8 @@ import {
   canViewTranscription,
   canEditTranscription,
   buildTranscriptionAccessWhere,
+  canManageTranscriptionAccess,
+  canShareTranscription,
   type TranscriptionAccessInfo,
 } from "../resolvers/transcriptionResolver";
 
@@ -20,6 +22,8 @@ function access(
 ): TranscriptionAccessInfo {
   return {
     isOwner: false,
+    isInviteOnly: false,
+    inviteRole: null,
     isParticipant: false,
     hasProject: false,
     hasProjectAccess: false,
@@ -94,12 +98,71 @@ describe("canEditTranscription", () => {
   });
 });
 
+describe("grants and restriction (ADR-0092)", () => {
+  it("a grant admits in every mode, on top of placement", () => {
+    expect(canViewTranscription(access({ inviteRole: "viewer" }))).toBe(true);
+    expect(
+      canViewTranscription(
+        access({ inviteRole: "viewer", hasProject: true, hasProjectAccess: false }),
+      ),
+    ).toBe(true);
+    expect(canViewTranscription(access({ inviteRole: "viewer", isInviteOnly: true }))).toBe(true);
+  });
+
+  it("only an editor grant edits; a viewer grant never takes inherited edit away", () => {
+    expect(canEditTranscription(access({ inviteRole: "viewer" }))).toBe(false);
+    expect(canEditTranscription(access({ inviteRole: "editor" }))).toBe(true);
+    expect(
+      canEditTranscription(access({ inviteRole: "viewer", workspaceRole: "member" })),
+    ).toBe(true);
+  });
+
+  it("a restricted meeting is closed to everyone but the owner and grant holders", () => {
+    const restricted = access({ isInviteOnly: true });
+    expect(canViewTranscription(restricted)).toBe(false);
+    expect(canEditTranscription(restricted)).toBe(false);
+    expect(canViewTranscription({ ...restricted, isOwner: true })).toBe(true);
+    // Whatever a caller hands in, placement counts for nothing while restricted:
+    // not attendance, not the project, not a workspace owner.
+    expect(
+      canViewTranscription(
+        access({
+          isInviteOnly: true,
+          isParticipant: true,
+          hasProject: true,
+          hasProjectAccess: true,
+          canEditProject: true,
+          workspaceRole: "owner",
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("anyone who can edit may share; only the owner restricts", () => {
+    expect(canShareTranscription(access({ workspaceRole: "member" }))).toBe(true);
+    expect(canShareTranscription(access({ workspaceRole: "viewer" }))).toBe(false);
+    expect(canManageTranscriptionAccess(access({ workspaceRole: "owner" }))).toBe(false);
+    expect(canManageTranscriptionAccess(access({ isOwner: true }))).toBe(true);
+  });
+});
+
 describe("buildTranscriptionAccessWhere", () => {
   const where = buildTranscriptionAccessWhere("u1");
-  const or = where.OR!;
+  const topLevel = where.OR!;
+  // Placement paths sit behind `isInviteOnly: false` (ADR-0092).
+  const placement = topLevel.find((c) =>
+    JSON.stringify(c).includes('"isInviteOnly":false'),
+  ) as { AND: [unknown, { OR: Array<Record<string, unknown>> }] };
+  const or = placement.AND[1].OR;
 
   it("grants the owner path", () => {
-    expect(or).toContainEqual({ userId: "u1" });
+    expect(topLevel).toContainEqual({ userId: "u1" });
+  });
+
+  it("admits grant holders who still belong to the workspace, in every mode", () => {
+    const grant = topLevel.find((c) => JSON.stringify(c).includes('"members":{"some":{"userId":"u1"}}'));
+    expect(JSON.stringify(grant)).toContain('"workspace"');
+    expect(JSON.stringify(grant)).not.toContain("isInviteOnly");
   });
 
   it("grants the participant (attendance) path unconditionally", () => {

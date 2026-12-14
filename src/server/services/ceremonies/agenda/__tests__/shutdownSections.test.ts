@@ -251,7 +251,7 @@ describe("yesterday section in today mode", () => {
       key: "mtg", type: "yesterday", title: "Today's meetings", config: { day: "today" },
     });
     expect(db.transcriptionSession.findMany.mock.calls[0]![0]!.where).toMatchObject({
-      AND: [expect.anything(), { workspaceId: { in: ["ws-personal", "ws-acme"] } }, { meetingDate: { gte: todayStart, lt: tomorrowStart } }],
+      AND: [expect.anything(), { isInviteOnly: false }, { workspaceId: { in: ["ws-personal", "ws-acme"] } }, { meetingDate: { gte: todayStart, lt: tomorrowStart } }],
     });
     expect(items.map((i) => i.title)).toEqual(["10:00 Pipeline sync"]);
   });

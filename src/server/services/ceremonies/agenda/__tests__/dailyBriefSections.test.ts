@@ -138,7 +138,7 @@ describe("todays_meetings and yesterday sections", () => {
     ] as never);
     const items = await yesterdaySection.run(ctx(db, { readCalendar }), { key: "yday", type: "yesterday", title: "Yesterday" });
     expect(db.transcriptionSession.findMany.mock.calls[0]![0]!.where).toMatchObject({
-      AND: [expect.anything(), { workspaceId: "ws-1" }, { meetingDate: { gte: new Date("2026-09-07T22:00:00.000Z"), lt: new Date("2026-09-08T22:00:00.000Z") } }],
+      AND: [expect.anything(), { isInviteOnly: false }, { workspaceId: "ws-1" }, { meetingDate: { gte: new Date("2026-09-07T22:00:00.000Z"), lt: new Date("2026-09-08T22:00:00.000Z") } }],
     });
     expect(items).toMatchObject([
       { id: "yday:meeting:rec-standup", title: "09:00 CLEAR daily standup", refType: "meeting", href: "/recording/rec-standup", detail: "recorded" },

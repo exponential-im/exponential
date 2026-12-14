@@ -127,7 +127,7 @@ describe("buildWorkspaceAudienceDecisionWhere", () => {
         { transcriptionSessionId: null, project: { OR: [{ isRestricted: false }, { isPublic: true }] } },
         {
           transcriptionSessionId: { not: null },
-          transcriptionSession: { OR: [{ projectId: null, workspaceId: "ws-1" }, { project: { OR: [{ isRestricted: false }, { isPublic: true }] } }] },
+          transcriptionSession: { isInviteOnly: false, OR: [{ projectId: null, workspaceId: "ws-1" }, { project: { OR: [{ isRestricted: false }, { isPublic: true }] } }] },
         },
       ],
     });

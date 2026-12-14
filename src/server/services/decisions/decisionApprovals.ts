@@ -789,7 +789,7 @@ const approverEditSelect = {
   ownerId: true,
   // The resolver's subject columns, to check a named member can see it.
   projectId: true,
-  transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true } },
+  transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true, isInviteOnly: true } },
   approvers: { select: approverRowSelect },
 } satisfies Prisma.DecisionSelect;
 

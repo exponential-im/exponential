@@ -229,6 +229,8 @@ model User {
   knowledgePageComments          KnowledgePageComment[]          @relation("KnowledgePageCommentAuthor")
   knowledgePageMemberships       KnowledgePageMember[]           @relation("KnowledgePageMemberUser")
   knowledgePageInvitesSent       KnowledgePageMember[]           @relation("KnowledgePageMemberInviter")
+  meetingGrants                  TranscriptionSessionMember[]    @relation("TranscriptionSessionMemberUser")
+  meetingGrantsSent              TranscriptionSessionMember[]    @relation("TranscriptionSessionMemberInviter")
   knowledgePageRevisions         KnowledgePageRevision[]         @relation("KnowledgePageRevisionAuthor")
   // Blog Discussion relations
   blogComments                   BlogComment[]                   @relation("BlogCommentAuthor")
@@ -1971,6 +1973,11 @@ model TranscriptionSession {
   sourceIntegrationId String?
   workspaceId         String?
 
+  /// Restricted (ADR-0092): visible to the owner and `members` only. Project
+  /// placement, workspace membership and attendance grant nothing, and there
+  /// is no workspace-admin escape hatch. Only the owner changes this.
+  isInviteOnly        Boolean   @default(false)
+
   /// The ceremony occurrence this recording captured (ADR-0059); set by
   /// calendar recurrence id, title alias, or by hand.
   occurrenceId        String?
@@ -2003,6 +2010,8 @@ model TranscriptionSession {
   user              User?                             @relation(fields: [userId], references: [id])
   workspace         Workspace?                        @relation(fields: [workspaceId], references: [id])
   participants      TranscriptionSessionParticipant[]
+  /// People this meeting is shared with by name (ADR-0092). Counts in every mode.
+  members           TranscriptionSessionMember[]
   matrixPosts       MatrixPostLog[]
   occurrence        CeremonyOccurrence?               @relation(fields: [occurrenceId], references: [id], onDelete: SetNull)
   decisions         Decision[]
@@ -6363,6 +6372,25 @@ model Document {
   @@index([knowledgePageId])
   @@index([sourceType])
   @@index([ingestionStatus])
+}
+
+/// A Meeting grant (ADR-0092): one workspace member and a role on one Meeting.
+/// The same shape and rules as `KnowledgePageMember` (a Page grant), read by
+/// the shared grant rules in `services/access/sharing`.
+model TranscriptionSessionMember {
+  id                     String   @id @default(cuid())
+  transcriptionSessionId String
+  userId                 String
+  role                   String   @default("viewer")
+  invitedById            String?
+  createdAt              DateTime @default(now())
+
+  transcriptionSession TranscriptionSession @relation(fields: [transcriptionSessionId], references: [id], onDelete: Cascade)
+  user                 User                 @relation("TranscriptionSessionMemberUser", fields: [userId], references: [id], onDelete: Cascade)
+  invitedBy            User?                @relation("TranscriptionSessionMemberInviter", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@unique([transcriptionSessionId, userId])
+  @@index([userId])
 }
 
 model TranscriptionSessionParticipant {

@@ -332,8 +332,10 @@ describe("weeklyMeetingStats — caller access control", () => {
       (c) => c.OR?.some((o) => o.userId === "u1"),
     );
     expect(accessClause).toBeDefined();
-    expect(accessClause?.OR).toContainEqual({
-      participants: { some: { userId: "u1" } },
-    });
+    // Attendance sits behind the restriction check (ADR-0092): it opens a
+    // meeting only while the meeting is not restricted.
+    const serialized = JSON.stringify(accessClause);
+    expect(serialized).toContain(JSON.stringify({ participants: { some: { userId: "u1" } } }));
+    expect(serialized).toContain(JSON.stringify({ isInviteOnly: false }));
   });
 });

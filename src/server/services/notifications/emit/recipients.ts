@@ -45,6 +45,9 @@ export async function resolveRecipients(
     case NOTIFICATION_CATEGORIES.PAGE_SHARED:
       // Page shared → the members just invited. De-dup defensively.
       return Promise.resolve(Array.from(new Set(input.subject.invitedUserIds)));
+    case NOTIFICATION_CATEGORIES.MEETING_SHARED:
+      // Meeting shared → the members just granted access. De-dup defensively.
+      return Promise.resolve(Array.from(new Set(input.subject.invitedUserIds)));
     case NOTIFICATION_CATEGORIES.MEETING_PARTICIPANT_ADDED:
       // Meeting participant added → the members just linked. De-dup defensively.
       return Promise.resolve(

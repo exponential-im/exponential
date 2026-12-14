@@ -37,6 +37,7 @@ import {
   canEditTranscription,
   canViewTranscription,
   getTranscriptionAccess,
+  type TranscriptionForAccess,
 } from "./transcriptionResolver";
 import {
   buildWorkspaceAccessWhere,
@@ -63,12 +64,7 @@ export interface DecisionAccessSubject {
   workspaceId: string;
   projectId: string | null;
   reviewState: "DRAFT" | "CONFIRMED" | "REJECTED";
-  transcriptionSession: {
-    id: string;
-    userId: string | null;
-    projectId: string | null;
-    workspaceId: string | null;
-  } | null;
+  transcriptionSession: TranscriptionForAccess | null;
 }
 
 export async function getDecisionAccess(
@@ -157,7 +153,8 @@ export function buildDecisionAccessWhere(
  * - from a meeting that is project-less in this workspace, or in an
  *   unrestricted or public project.
  *
- * Anything behind a restricted project or a private recording is left out,
+ * Anything behind a restricted project, a restricted meeting or a private
+ * recording is left out,
  * even when the person generating the agenda could read it.
  */
 export function buildWorkspaceAudienceDecisionWhere(workspaceId: string): Prisma.DecisionWhereInput {
@@ -170,7 +167,12 @@ export function buildWorkspaceAudienceDecisionWhere(workspaceId: string): Prisma
       { transcriptionSessionId: null, project: openProject },
       {
         transcriptionSessionId: { not: null },
-        transcriptionSession: { OR: [{ projectId: null, workspaceId }, { project: openProject }] },
+        // A restricted meeting (ADR-0092) is for its owner and grant holders
+        // only, wherever it sits.
+        transcriptionSession: {
+          isInviteOnly: false,
+          OR: [{ projectId: null, workspaceId }, { project: openProject }],
+        },
       },
     ],
   };

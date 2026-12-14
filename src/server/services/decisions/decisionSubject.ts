@@ -21,7 +21,7 @@ export const decisionAccessSubjectSelect = {
   projectId: true,
   reviewState: true,
   transcriptionSession: {
-    select: { id: true, userId: true, projectId: true, workspaceId: true },
+    select: { id: true, userId: true, projectId: true, workspaceId: true, isInviteOnly: true },
   },
 } as const;
 

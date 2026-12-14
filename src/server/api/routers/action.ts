@@ -17,7 +17,7 @@ import { enqueueAgentRunsForAssignees, cancelQueuedRunsForUnassigned } from "~/s
 import { triggerDispatch } from "~/server/services/agentRuns/dispatch";
 import { activeRunInclude, withActiveRun } from "~/server/services/agentRuns/include";
 import { RUN_ELIGIBLE_AGENT_WHERE } from "~/server/services/agentRuns/constants";
-import { getActionAccess, canViewAction, canEditAction, getProjectAccess, hasProjectAccess, isProjectInsider, canEditProject, buildActionAccessWhere, buildActionEditWhere, buildActionDeleteWhere, requireProjectAccess } from "~/server/services/access";
+import { getActionAccess, canViewAction, canEditAction, getProjectAccess, hasProjectAccess, isProjectInsider, canEditProject, buildActionAccessWhere, buildActionEditWhere, buildActionDeleteWhere, buildTranscriptionAccessWhere, canViewTranscription, getTranscriptionAccess, TRANSCRIPTION_ACCESS_SELECT, requireProjectAccess } from "~/server/services/access";
 import { apiKeyMiddleware, resolveApiKeyCallerPrincipal } from "~/server/api/middleware/apiKeyAuth";
 import { resolvePrincipal, type Principal } from "~/server/services/access/principal";
 import { actionSourceForPrincipal } from "~/server/utils/actionSource";
@@ -1220,8 +1220,14 @@ export const actionRouter = createTRPCRouter({
         }
       });
 
-      const transcriptionSession = await ctx.db.transcriptionSession.findUnique({
-        where: { id: input.transcriptionSessionId },
+      // Only a meeting the caller can see (the transcription resolver).
+      const transcriptionSession = await ctx.db.transcriptionSession.findFirst({
+        where: {
+          AND: [
+            { id: input.transcriptionSessionId },
+            buildTranscriptionAccessWhere(ctx.session.user.id),
+          ],
+        },
         select: {
           id: true,
           sessionId: true,
@@ -2840,7 +2846,7 @@ export const actionRouter = createTRPCRouter({
       // 2. Verify the transcript exists and belongs to this workspace.
       const transcript = await ctx.db.transcriptionSession.findUnique({
         where: { id: input.transcriptionSessionId },
-        select: { id: true, workspaceId: true },
+        select: TRANSCRIPTION_ACCESS_SELECT,
       });
       if (!transcript) {
         throw new TRPCError({
@@ -2852,6 +2858,20 @@ export const actionRouter = createTRPCRouter({
         throw new TRPCError({
           code: "FORBIDDEN",
           message: "Transcription session does not belong to this workspace",
+        });
+      }
+      // A workspace write role is not enough by itself: the caller must be
+      // able to see the meeting (the transcription resolver). A restricted
+      // meeting, or one in a restricted project, is not theirs to mine.
+      const meetingAccess = await getTranscriptionAccess(
+        ctx.db,
+        ctx.session.user.id,
+        transcript,
+      );
+      if (!canViewTranscription(meetingAccess)) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "You don't have access to this meeting",
         });
       }
 

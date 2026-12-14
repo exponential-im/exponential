@@ -66,6 +66,13 @@ export async function recordOccurrenceCaptured(
     via: string;
   },
 ): Promise<void> {
+  // A restricted meeting (ADR-0092) is named only to the people it is shared
+  // with; the workspace feed is not that audience.
+  const meeting = await db.transcriptionSession.findUnique({
+    where: { id: input.meetingId },
+    select: { isInviteOnly: true },
+  });
+  if (meeting?.isInviteOnly) return;
   await recordActivity(db, {
     workspaceId: input.workspaceId,
     userId: input.actorUserId,

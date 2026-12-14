@@ -25,6 +25,7 @@ import { uploadToBlob } from "~/lib/blob";
 import {
   assertWorkspaceWriteRole,
   buildKnowledgePageAccessWhere,
+  buildTranscriptionAccessWhere,
 } from "~/server/services/access";
 import {
   planFeatureMove,
@@ -565,6 +566,20 @@ export const featureRouter = createTRPCRouter({
         feature.product.workspaceId,
         "view",
       );
+      // The "From meeting" back-link names the meeting, so it goes only to
+      // people who can see that meeting (the transcription resolver).
+      if (feature.sourceTranscription) {
+        const visible = await ctx.db.transcriptionSession.findFirst({
+          where: {
+            AND: [
+              { id: feature.sourceTranscription.id },
+              buildTranscriptionAccessWhere(ctx.session.user.id),
+            ],
+          },
+          select: { id: true },
+        });
+        if (!visible) feature.sourceTranscription = null;
+      }
       return feature;
     }),
 
