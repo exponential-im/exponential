@@ -101,21 +101,31 @@ const DIRECT_ACTION_WRITERS =
   /\b(runNotionPullSync|runNewSyncEngine|createActionTools)\(|\b(notionSyncService|mondaySyncService)\.|\.action\.(delete|deleteMany)\(/;
 
 describe("every route to a direct Action writer is refused", () => {
-  const ROUTERS = path.resolve(process.cwd(), "src/server/api/routers");
-  const PROCEDURE_START = /\n {2}([a-zA-Z]+): *(?:\w*[pP]rocedure\w*|apiKeyMiddleware)\b/g;
+  const SRC = path.resolve(process.cwd(), "src");
+  const PROCEDURE_START = /\n[ \t]+([a-zA-Z]+): *(?:\w*[pP]rocedure\w*|apiKeyMiddleware)\b/g;
   /** Router files mounted under another name in `root.ts`. */
   const MOUNTED_AS: Record<string, string> = { tool: "tools" };
 
-  const routes = readdirSync(ROUTERS)
-    .filter((file) => file.endsWith(".ts"))
-    .flatMap((file) => {
-      const source = readFileSync(path.join(ROUTERS, file)).toString("utf8");
-      const name = file.replace(/\.ts$/, "");
-      const starts = [...source.matchAll(PROCEDURE_START)];
-      return starts
-        .filter((start, i) => DIRECT_ACTION_WRITERS.test(source.slice(start.index, starts[i + 1]?.index)))
-        .map((start) => `${MOUNTED_AS[name] ?? name}.${start[1]}`);
-    });
+  // Every file that defines a router, plugins and subfolders included. A route
+  // is named `<file>.<procedure>`, so one on a nested router gets a name that is
+  // not on the list: the test then fails instead of missing it.
+  const routerFiles = readdirSync(SRC, { recursive: true })
+    .map(String)
+    .filter((file) => file.endsWith(".ts") && !file.includes("__tests__"))
+    .map((file) => ({ file, source: readFileSync(path.join(SRC, file)).toString("utf8") }))
+    .filter(({ source }) => source.includes("createTRPCRouter("));
+
+  const routes = routerFiles.flatMap(({ file, source }) => {
+    const name = path.basename(file, ".ts");
+    const starts = [...source.matchAll(PROCEDURE_START)];
+    return starts
+      .filter((start, i) => DIRECT_ACTION_WRITERS.test(source.slice(start.index, starts[i + 1]?.index)))
+      .map((start) => `${MOUNTED_AS[name] ?? name}.${start[1]}`);
+  });
+
+  it("reads the plugin routers too", () => {
+    expect(routerFiles.map(({ file }) => file)).toContain(path.join("plugins", "product", "server", "routers", "ticket.ts"));
+  });
 
   it("finds the known ones", () => {
     expect(routes).toEqual(
