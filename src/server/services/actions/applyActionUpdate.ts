@@ -8,6 +8,7 @@ import {
   getProjectAccess,
   canEditProject,
 } from "~/server/services/access/resolvers/projectResolver";
+import { assertMayCloseAction } from "~/server/services/access/assistantLimits";
 import { assertWorkspaceScopedRefs } from "~/server/services/access/workspaceRefs";
 import { assertCanWriteToWorkspace } from "./workspaceGate";
 import { nextKanbanOrder } from "./kanban";
@@ -63,6 +64,21 @@ export interface ApplyActionUpdateResult<TAction> {
   columnMoveLogged: boolean;
 }
 
+/** The states an Action is closed in: by its status, or by its column on the board. */
+const CLOSED_STATUSES: ReadonlySet<string> = new Set(["COMPLETED", "CANCELLED", "DELETED"]);
+const CLOSED_COLUMNS: ReadonlySet<string> = new Set(["DONE", "CANCELLED"]);
+
+/**
+ * Whether a write closes the Action: it moves the status to a closed one, or
+ * it moves the card of an Action that stays open (a DRAFT, whose status never
+ * follows the board) into a closed column. Re-seeding a finished Action on a
+ * project move closes nothing.
+ */
+function closesAction({ statusChanged, nextStatus, kanbanChanged, nextKanbanStatus }: ActionPatchTransitions): boolean {
+  if (CLOSED_STATUSES.has(nextStatus)) return statusChanged;
+  return kanbanChanged && nextKanbanStatus != null && CLOSED_COLUMNS.has(nextKanbanStatus);
+}
+
 /** Keys the `updated` activity event never lists: identifiers and write attribution. */
 const FIELDS_CHANGED_SKIP: ReadonlySet<string> = new Set([
   "lastUpdatedBy",
@@ -105,6 +121,8 @@ function fieldsChangedBetween(
  *
  * `kanbanOrder` passes through untouched; a `priority` change without an
  * explicit order clears it so the board falls back to automatic sorting.
+ *
+ * An Assistant may not close an Action (`services/access/assistantLimits.ts`).
  *
  * Throws `TRPCError` (`NOT_FOUND`, `FORBIDDEN`, `BAD_REQUEST`) as the router
  * procedures did.
@@ -266,6 +284,11 @@ export async function applyActionUpdate<
     status: columns.status,
     kanbanStatus,
   });
+
+  // An Assistant proposes that an Action is done; a person closes it.
+  if (closesAction(derived.transitions)) {
+    await assertMayCloseAction(db, actor.userId);
+  }
 
   const data: Prisma.ActionUncheckedUpdateInput = {
     ...columns,

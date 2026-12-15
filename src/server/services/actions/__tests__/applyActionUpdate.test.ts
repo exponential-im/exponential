@@ -389,3 +389,51 @@ describe("applyActionUpdate", () => {
     });
   });
 });
+
+describe("applyActionUpdate: an Assistant proposes, a person closes (ADR-0067, ADR-0091)", () => {
+  const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
+
+  beforeEach(() => {
+    mockReset(db);
+  });
+
+  const asAssistant = () => db.externalAgent.findFirst.mockResolvedValue({ id: "agent-1" } as never);
+
+  it.each([
+    ["status COMPLETED", {}, { status: "COMPLETED" }],
+    ["status CANCELLED", {}, { status: "CANCELLED" }],
+    ["status DELETED", {}, { status: "DELETED" }],
+    ["the DONE column", {}, { kanbanStatus: "DONE" }],
+    ["the CANCELLED column", {}, { kanbanStatus: "CANCELLED" }],
+    ["the DONE column of a draft, whose status never follows", { status: "DRAFT" }, { kanbanStatus: "DONE" }],
+  ] as const)("refuses an Assistant %s and writes nothing", async (_label, row, patch) => {
+    stubRow(db, row);
+    asAssistant();
+    await expect(applyActionUpdate(deps(db), "a1", patch)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: expect.stringContaining("ready to close"),
+    });
+    expect(db.action.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["edit a field", {}, { name: "Ship it today" }],
+    ["move the card to review", {}, { kanbanStatus: "IN_REVIEW" }],
+    ["edit an action that is already done", { status: "COMPLETED", kanbanStatus: "DONE" }, { name: "Shipped" }],
+  ] as const)("lets an Assistant %s", async (_label, row, patch) => {
+    stubRow(db, row);
+    asAssistant();
+    await applyActionUpdate(deps(db), "a1", patch);
+    expect(db.action.update).toHaveBeenCalledOnce();
+  });
+
+  it("asks about the actor's own identity, and lets everyone else close", async () => {
+    stubRow(db);
+    db.externalAgent.findFirst.mockResolvedValue(null);
+    await applyActionUpdate(deps(db), "a1", { status: "COMPLETED" });
+    expect(db.externalAgent.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { shadowUserId: ACTOR, assistant: { isNot: null } } }),
+    );
+    expect(written(db)).toMatchObject({ status: "COMPLETED", kanbanStatus: "DONE" });
+  });
+});
