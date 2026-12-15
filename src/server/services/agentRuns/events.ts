@@ -9,11 +9,16 @@ export type AgentRunEventKind = "status" | "tool_call" | "tool_result" | "text" 
  * `@@unique([runId, seq])`. Every append is the run's heartbeat
  * (`lastEventAt`), and a `tool_call` bumps `toolCallCount`, which is what the
  * pill shows live.
+ *
+ * `isHeartbeat: false` writes the event and leaves `lastEventAt` alone. The
+ * sweep uses it when it returns a run to the queue: that event records that
+ * nobody is working the run, so it must not read as a sign of life.
  */
 export async function appendRunEvent(
   db: PrismaClient,
-  input: { runId: string; kind: AgentRunEventKind; payload: Prisma.InputJsonValue },
+  input: { runId: string; kind: AgentRunEventKind; payload: Prisma.InputJsonValue; isHeartbeat?: boolean },
 ): Promise<{ id: string; seq: number }> {
+  const isHeartbeat = input.isHeartbeat ?? true;
   return db.$transaction(async (tx) => {
     const last = await tx.agentRunEvent.aggregate({
       where: { runId: input.runId },
@@ -24,13 +29,15 @@ export async function appendRunEvent(
       data: { runId: input.runId, seq, kind: input.kind, payload: input.payload },
       select: { id: true, seq: true },
     });
-    await tx.agentRun.update({
-      where: { id: input.runId },
-      data: {
-        lastEventAt: new Date(),
-        ...(input.kind === "tool_call" ? { toolCallCount: { increment: 1 } } : {}),
-      },
-    });
+    if (isHeartbeat || input.kind === "tool_call") {
+      await tx.agentRun.update({
+        where: { id: input.runId },
+        data: {
+          ...(isHeartbeat ? { lastEventAt: new Date() } : {}),
+          ...(input.kind === "tool_call" ? { toolCallCount: { increment: 1 } } : {}),
+        },
+      });
+    }
     return event;
   });
 }
