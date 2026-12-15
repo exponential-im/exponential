@@ -4,6 +4,7 @@ import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { getActionAccess, canViewAction, buildActionEditWhere } from "~/server/services/access";
 import { appendRunEvent, appendRunEvents } from "~/server/services/agentRuns/events";
 import { onRunFinished } from "~/server/services/agentRuns/finish";
+import { recordLocalRunUsage } from "~/server/services/agentRuns/localUsage";
 import { requireAgentKeyPrincipal, requireClaimedRunForRunner } from "~/server/services/agentRuns/callbacks";
 import { buildRunMessages, loadRunBrief, LOCAL_RUNNER_CLOSING } from "~/server/services/agentRuns/dispatch";
 import { postRunQuestion } from "~/server/services/agentRuns/question";
@@ -282,6 +283,10 @@ export const agentRunRouter = createTRPCRouter({
    * the `question`, posts the mention comment exactly as ask-owner does and
    * moves the row to WAITING_ON_OWNER — terminal for this row; the owner's
    * reply on the action starts a resume run the runner claims next (D6).
+   *
+   * Each of the three, when its guarded write wins on a `LOCAL_CLI` run,
+   * records one own-key, zero-cost `UsageEvent` (`recordLocalRunUsage`,
+   * ADR-0091). A finish that lost to a cancel records nothing.
    */
   finish: protectedProcedure
     .input(
@@ -333,6 +338,7 @@ export const agentRunRouter = createTRPCRouter({
         if (!asked) {
           return { finished: false, status: "WAITING_ON_OWNER" as const, commentId: null };
         }
+        await recordLocalRunUsage(ctx.db, { runId: run.id, usage: input.usage });
         return { finished: true, status: "WAITING_ON_OWNER" as const, commentId: asked.commentId };
       }
 
@@ -350,6 +356,7 @@ export const agentRunRouter = createTRPCRouter({
       });
       if (updated.count === 1) {
         await appendRunEvent(ctx.db, { runId: run.id, kind: "status", payload: { status: input.status } });
+        await recordLocalRunUsage(ctx.db, { runId: run.id, usage: input.usage });
         await onRunFinished(ctx.db, run.id);
       }
       return { finished: updated.count === 1, status: input.status };
