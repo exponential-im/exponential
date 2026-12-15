@@ -19,11 +19,12 @@
 //! the app already has the end, and the runner reports nothing.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::driver::{AgentEvent, Driver, McpServer, Next, Session, TurnRequest, Usage};
+use super::driver::{AgentEvent, Driver, McpServer, Next, Session, Stopper, TurnRequest, Usage};
 use super::events::{EventLog, RunTool};
 use super::notify::{self, Notifier};
 use super::run_api::{
@@ -71,6 +72,40 @@ impl Clock for SystemClock {
     }
 }
 
+/// The CLI process of the run in progress, within reach of another thread.
+///
+/// The runner thread can wait half a minute for the app to answer a call. When
+/// the desktop app quits in that time, nobody reads the session any more, and
+/// the process must still end: quitting stops it through this.
+#[derive(Default)]
+pub struct ActiveSession(Mutex<Option<Stopper>>);
+
+impl ActiveSession {
+    /// Stop the CLI process of the run in progress, if a run is in progress.
+    pub fn stop(&self) {
+        let stopper = self.0.lock().expect("active session mutex poisoned").clone();
+        if let Some(stop) = stopper {
+            stop();
+        }
+    }
+
+    /// Keep this session's stopper for as long as the guard lives.
+    pub fn hold(&self, stopper: Stopper) -> ActiveGuard<'_> {
+        *self.0.lock().expect("active session mutex poisoned") = Some(stopper);
+        ActiveGuard(self)
+    }
+}
+
+pub struct ActiveGuard<'a>(&'a ActiveSession);
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut stopper) = self.0 .0.lock() {
+            *stopper = None;
+        }
+    }
+}
+
 /// What the runner needs to work runs for one instance.
 pub struct RunContext<'a> {
     /// The name this device claims under.
@@ -85,6 +120,8 @@ pub struct RunContext<'a> {
     pub notifier: &'a dyn Notifier,
     /// True once the app is quitting. The run in progress is given up.
     pub quitting: &'a dyn Fn() -> bool,
+    /// Where the run in progress leaves the way to stop its CLI process.
+    pub active: &'a ActiveSession,
 }
 
 /// How a claimed run ended on this device.
@@ -145,8 +182,9 @@ struct Turn {
     result: Option<String>,
     error: Option<String>,
     usage: Option<Value>,
-    /// The session called `ask_owner` or `finish_run` and the answer is not in yet.
-    run_tool_in_flight: Option<RunTool>,
+    /// The session called `ask_owner` or `finish_run` and the answer is not in
+    /// yet. With the CLI's id of the call, when it gave one.
+    run_tool_in_flight: Option<(RunTool, Option<String>)>,
     /// The session ended the run itself, with this tool.
     ended_by: Option<RunTool>,
 }
@@ -158,17 +196,25 @@ impl Turn {
     fn note(&mut self, event: AgentEvent) -> bool {
         match RunTool::called_by(&event) {
             Some(tool @ (RunTool::AskOwner | RunTool::FinishRun)) => {
-                self.run_tool_in_flight = Some(tool);
+                let AgentEvent::ToolCall { id, .. } = event else { return true };
+                self.run_tool_in_flight = Some((tool, id));
                 return true;
             }
             Some(RunTool::ReportProgress) => return false,
             None => {}
         }
-        if let AgentEvent::ToolResult { is_error, .. } = &event {
-            // A call the app refused or that never arrived ended nothing:
-            // the run is still this runner's to report.
-            if let Some(tool) = self.run_tool_in_flight.take() {
-                if !is_error {
+        if let AgentEvent::ToolResult { call_id, is_error, .. } = &event {
+            // One message can hold more than one call, so this result can
+            // answer another tool. Only when the call or the result has no id
+            // is the next result taken as the answer.
+            let is_its_answer = self.run_tool_in_flight.as_ref().is_some_and(|(_, id)| match (id, call_id) {
+                (Some(id), Some(call_id)) => id == call_id,
+                _ => true,
+            });
+            if is_its_answer {
+                // A call the app refused or that never arrived ended nothing:
+                // the run is still this runner's to report.
+                if let Some((tool, _)) = self.run_tool_in_flight.take().filter(|_| !is_error) {
                     self.ended_by = Some(tool);
                 }
             }
@@ -239,6 +285,7 @@ fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>
         Ok(session) => session,
         Err(e) => return Watched::Ended(failed(e)),
     };
+    let active = context.active.hold(session.stopper());
 
     let clock = context.clock;
     let mut reporter = Reporter {
@@ -292,6 +339,7 @@ fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>
             return stop(session);
         }
     }
+    drop(active);
     drop(session);
     drop(dirs);
     if let Some(tool) = turn.ended_by {
@@ -519,6 +567,7 @@ mod tests {
             clock,
             notifier: Box::leak(Box::new(FakeNotifier::default())),
             quitting: &|| false,
+            active: Box::leak(Box::new(ActiveSession::default())),
         }
     }
 
@@ -528,6 +577,7 @@ mod tests {
 
     fn tool_call(tool: &str) -> Step {
         Step::Event(AgentEvent::ToolCall {
+            id: None,
             server: Some("exponential".to_owned()),
             tool: tool.to_owned(),
             input: json!({}),
@@ -857,6 +907,34 @@ mod tests {
     }
 
     #[test]
+    fn the_cli_can_be_stopped_from_another_thread_only_while_its_run_is_worked() {
+        let root = TestRoot::new("stopper");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::stepping(Arc::clone(&clock), vec![vec![quiet(60), text("Done.")]]);
+        let active: &'static ActiveSession = Box::leak(Box::new(ActiveSession::default()));
+        // Nothing to stop before the run.
+        active.stop();
+        assert_eq!(driver.stopped_from_outside(), 0);
+        // Asked 20 seconds into the run, as quitting the app does.
+        let asked_at = Arc::clone(&clock);
+        let quitting = move || {
+            if asked_at.passed() == Duration::from_secs(20) {
+                active.stop();
+            }
+            false
+        };
+        let context = RunContext { quitting: &quitting, active, ..context_at(&root, &clock) };
+
+        work_next_run(&api, &driver, &context).unwrap();
+
+        assert_eq!(driver.stopped_from_outside(), 1);
+        // Nothing to stop after it either: the next run has its own process.
+        active.stop();
+        assert_eq!(driver.stopped_from_outside(), 1);
+    }
+
+    #[test]
     fn picking_up_a_run_sends_one_notification_with_the_action_name() {
         let root = TestRoot::new("pickup");
         let notifier = FakeNotifier::default();
@@ -884,11 +962,11 @@ mod tests {
     }
 
     fn run_tool(tool: &str, input: Value) -> Step {
-        Step::Event(AgentEvent::ToolCall { server: Some("exponential".to_owned()), tool: tool.to_owned(), input })
+        Step::Event(AgentEvent::ToolCall { id: None, server: Some("exponential".to_owned()), tool: tool.to_owned(), input })
     }
 
     fn tool_result(output: &str, is_error: bool) -> Step {
-        Step::Event(AgentEvent::ToolResult { output: output.to_owned(), is_error })
+        Step::Event(AgentEvent::ToolResult { call_id: None, output: output.to_owned(), is_error })
     }
 
     #[test]
@@ -946,6 +1024,46 @@ mod tests {
         assert_eq!(outcome.end, RunEnd::FinishedBySession);
         assert!(api.finishes().is_empty());
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn another_tools_result_is_not_the_answer_to_finish_run() {
+        let root = TestRoot::new("parallel-calls");
+        let clock = FakeClock::new();
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let call = |id: &str, tool: &str| {
+            Step::Event(AgentEvent::ToolCall {
+                id: Some(id.to_owned()),
+                server: Some("exponential".to_owned()),
+                tool: tool.to_owned(),
+                input: json!({}),
+            })
+        };
+        let answer = |call_id: &str, output: &str, is_error: bool| {
+            Step::Event(AgentEvent::ToolResult { call_id: Some(call_id.to_owned()), output: output.to_owned(), is_error })
+        };
+        let driver = FakeDriver::stepping(
+            Arc::clone(&clock),
+            vec![vec![
+                // Two calls in one message. The search answers first, and the
+                // app refuses the finish.
+                call("call_1", "search"),
+                call("call_2", "finish_run"),
+                answer("call_1", "Three hits.", false),
+                answer("call_2", "The run is not yours.", true),
+                text("I could not finish the run."),
+            ]],
+        );
+
+        let outcome = work_next_run(&api, &driver, &context_at(&root, &clock)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Succeeded), "the run was never finished by the session");
+        assert_eq!(api.finishes().len(), 1);
+        // The search keeps its row in the transcript; only the run tool's
+        // answer is left out.
+        let payloads: Vec<Value> = api.batches().into_iter().flatten().map(|event| event.payload).collect();
+        assert!(payloads.iter().any(|payload| payload["output"] == "Three hits."));
+        assert!(!payloads.iter().any(|payload| payload["message"] == "The run is not yours."));
     }
 
     #[test]

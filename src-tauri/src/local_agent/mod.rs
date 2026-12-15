@@ -39,7 +39,7 @@ use driver::{Driver, DriverState};
 use keychain::{KeyStore, OsKeychain, StoredKey};
 use notify::{NativeNotifier, Notifier};
 use run_api::{ApiError, HttpRunApi, RunApi};
-use runner::{RunContext, SystemClock};
+use runner::{ActiveSession, RunContext, SystemClock};
 
 /// How often the runner asks the app for a queued run.
 const POLL_INTERVAL: Duration = Duration::from_secs(15);
@@ -103,6 +103,8 @@ struct Shared {
     told_not_ready: AtomicBool,
     /// The app is quitting: claim nothing more and give up the run in progress.
     quitting: AtomicBool,
+    /// The CLI process of the run in progress.
+    active: ActiveSession,
     /// A run is being worked right now.
     working: Mutex<bool>,
     work_done: Condvar,
@@ -190,11 +192,16 @@ impl Shared {
         self.work_done.notify_all();
     }
 
-    /// The app is quitting. Stop claiming, and wait a moment for the run in
-    /// progress to stop its CLI process, so the process does not outlive the
-    /// app. Answers whether the runner was idle when this returned.
+    /// The app is quitting. Stop claiming, stop the CLI process of the run in
+    /// progress, and wait a moment for the runner thread to clean up after it.
+    /// Answers whether the runner was idle when this returned.
+    ///
+    /// The process is stopped from here and not only by the runner thread:
+    /// that thread can be waiting on the app's answer for longer than quitting
+    /// waits, and the process must not outlive the app.
     fn quit(&self, wait: Duration) -> bool {
         self.quitting.store(true, Ordering::SeqCst);
+        self.active.stop();
         self.wake_now();
         let guard = self.working.lock().expect("working mutex poisoned");
         let (working, _) =
@@ -287,6 +294,7 @@ pub fn start(app: &tauri::AppHandle) {
         notifier: Box::new(NativeNotifier(app.clone())),
         told_not_ready: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
+        active: ActiveSession::default(),
         working: Mutex::new(false),
         work_done: Condvar::new(),
         driver_state: Mutex::new(None),
@@ -325,59 +333,82 @@ fn poll_forever(shared: &Shared) {
     }
 }
 
-/// One poll: work what is queued, if this device can.
+/// One poll: work every queued run, one after another, while this device can.
+///
+/// A run can take an hour. In that time the owner can take the key off this
+/// device or sign out of the CLI, so both are asked again before every claim:
+/// a run this device cannot work should wait in the queue, where the owner can
+/// send it elsewhere, and not be claimed and failed.
 fn poll_once(shared: &Shared, instance_url: &mut String) {
-    // A device that was never set up says and does nothing.
-    let Some(key) = shared.current_key() else { return };
-    let state = shared.recent_driver_state();
-    if !state.is_ready() {
-        // Claim nothing: a run this device cannot work should wait in the
-        // queue, where the owner can send it elsewhere.
-        shared.tell_once_not_ready(&state);
-        return;
+    let mut worked_a_run = false;
+    while !shared.is_quitting() {
+        // A device that was never set up says and does nothing.
+        let Some(key) = shared.current_key() else { return };
+        let state = if worked_a_run { shared.fresh_driver_state() } else { shared.recent_driver_state() };
+        if !state.is_ready() {
+            shared.tell_once_not_ready(&state);
+            return;
+        }
+        shared.told_not_ready.store(false, Ordering::SeqCst);
+
+        shared.set_working(true);
+        let claimed = claim_and_work(shared, &key, instance_url);
+        shared.set_working(false);
+        match claimed {
+            Claimed::ARun => worked_a_run = true,
+            Claimed::AnotherOrigin => {}
+            Claimed::Nothing => return,
+        }
     }
-    shared.told_not_ready.store(false, Ordering::SeqCst);
-    shared.set_working(true);
-    work_queued_runs(shared, &key, instance_url);
-    shared.set_working(false);
 }
 
-fn work_queued_runs(shared: &Shared, key: &StoredKey, instance_url: &mut String) {
-    while !shared.is_quitting() {
-        let api = match (shared.api_for)(instance_url, &key.secret) {
-            Ok(api) => api,
-            Err(e) => {
-                eprintln!("[local-agent] could not make an HTTP client: {e}");
-                return;
+/// What one claim led to.
+enum Claimed {
+    /// One run, and it is over. There can be more in the queue.
+    ARun,
+    /// The app answers on another origin of the same site. Claim again there.
+    AnotherOrigin,
+    /// Nothing is queued, or the app did not answer. Wait for the next poll.
+    Nothing,
+}
+
+fn claim_and_work(shared: &Shared, key: &StoredKey, instance_url: &mut String) -> Claimed {
+    let api = match (shared.api_for)(instance_url, &key.secret) {
+        Ok(api) => api,
+        Err(e) => {
+            eprintln!("[local-agent] could not make an HTTP client: {e}");
+            return Claimed::Nothing;
+        }
+    };
+    let context = RunContext {
+        runner_id: &shared.device_name,
+        instance_url,
+        runner_key: &key.secret,
+        work_root: &shared.work_root,
+        clock: &SystemClock,
+        notifier: shared.notifier.as_ref(),
+        quitting: &|| shared.is_quitting(),
+        active: &shared.active,
+    };
+    match runner::work_next_run(api.as_ref(), shared.driver.as_ref(), &context) {
+        Ok(Some(outcome)) => {
+            eprintln!("[local-agent] run {} ended {:?}", outcome.run_id, outcome.end);
+            Claimed::ARun
+        }
+        Ok(None) => Claimed::Nothing,
+        Err(ApiError::Moved { location }) => match same_site_origin(&shared.configured_url, &location) {
+            Some(origin) if origin != *instance_url => {
+                *instance_url = origin;
+                Claimed::AnotherOrigin
             }
-        };
-        let context = RunContext {
-            runner_id: &shared.device_name,
-            instance_url,
-            runner_key: &key.secret,
-            work_root: &shared.work_root,
-            clock: &SystemClock,
-            notifier: shared.notifier.as_ref(),
-            quitting: &|| shared.is_quitting(),
-        };
-        match runner::work_next_run(api.as_ref(), shared.driver.as_ref(), &context) {
-            Ok(Some(outcome)) => {
-                eprintln!("[local-agent] run {} ended {:?}", outcome.run_id, outcome.end);
+            _ => {
+                eprintln!("[local-agent] the app redirected to another site; not following");
+                Claimed::Nothing
             }
-            Ok(None) => return,
-            Err(ApiError::Moved { location }) => {
-                match same_site_origin(&shared.configured_url, &location) {
-                    Some(origin) if origin != *instance_url => *instance_url = origin,
-                    _ => {
-                        eprintln!("[local-agent] the app redirected to another site; not following");
-                        return;
-                    }
-                }
-            }
-            Err(e) => {
-                eprintln!("[local-agent] {e}");
-                return;
-            }
+        },
+        Err(e) => {
+            eprintln!("[local-agent] {e}");
+            Claimed::Nothing
         }
     }
 }
@@ -437,6 +468,7 @@ mod tests {
             notifier: Box::new(notifier),
             told_not_ready: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            active: ActiveSession::default(),
             working: Mutex::new(false),
             work_done: Condvar::new(),
             driver_state: Mutex::new(None),
@@ -581,6 +613,59 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_that_breaks_during_a_run_leaves_the_next_run_in_the_queue() {
+        let rig = Rig::new("breaks", 2, vec![said("One."), said("Two.")]);
+        // The owner signs out of the CLI while the first run is worked.
+        let driver = Arc::clone(&rig.driver);
+        rig.driver.on_next_turn(move || driver.set_state(DriverState::SignedOut));
+
+        rig.poll();
+
+        assert_eq!(rig.api.claims(), 1, "the second run was never claimed");
+        assert_eq!(rig.api.finishes().len(), 1);
+        let titles: Vec<String> = rig.notifier.sent().into_iter().map(|notice| notice.title).collect();
+        assert_eq!(titles.len(), 2, "the pickup, then why the rest waits: {titles:?}");
+        assert_eq!(titles[1], "Your Assistant cannot work on this Mac");
+
+        // Signed in again: the second run is worked.
+        rig.driver.set_state(DriverState::Ready { version: None });
+        rig.poll();
+        assert_eq!(rig.api.finishes().len(), 2);
+    }
+
+    #[test]
+    fn a_key_taken_off_the_device_during_a_run_stops_the_claims() {
+        let Rig { shared, driver, api, _root, .. } = Rig::new("key-gone", 2, vec![said("One."), said("Two.")]);
+        let shared = Arc::new(shared);
+        // "Stop running on this Mac", pressed while the first run is worked.
+        // The app could not be reached to revoke the key, so it still works.
+        let device = Arc::clone(&shared);
+        driver.on_next_turn(move || {
+            device.forget_key().unwrap();
+        });
+
+        poll_once(&shared, &mut shared.configured_url.clone());
+
+        assert_eq!(api.claims(), 1, "this device said it stopped, so it claims nothing more");
+        assert_eq!(api.finishes().len(), 1, "the run in progress is still reported");
+    }
+
+    #[test]
+    fn quitting_stops_the_cli_itself_and_does_not_leave_it_to_the_runner_thread() {
+        let rig = Rig::new("quit-kill", 0, Vec::new());
+        let stops = Arc::new(Mutex::new(0));
+        let counter = Arc::clone(&stops);
+        // A run is in progress, and its thread is waiting on the app's answer.
+        rig.shared.set_working(true);
+        let held = rig.shared.active.hold(Arc::new(move || *counter.lock().unwrap() += 1));
+
+        assert!(!rig.shared.quit(Duration::from_millis(10)));
+
+        assert_eq!(*stops.lock().unwrap(), 1);
+        drop(held);
+    }
+
+    #[test]
     fn a_device_without_a_runner_key_claims_nothing_and_says_nothing() {
         let rig = Rig::new("no-key", 1, vec![said("Done.")]);
         rig.shared.forget_key().unwrap();
@@ -688,6 +773,7 @@ mod tests {
             clock: &SystemClock,
             notifier: &testing::FakeNotifier::default(),
             quitting: &|| false,
+            active: &ActiveSession::default(),
         };
         let mut worked = 0;
         while let Some(outcome) = runner::work_next_run(&api, &driver, &context).expect("the app must answer") {

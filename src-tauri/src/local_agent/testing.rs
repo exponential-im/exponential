@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::driver::{AgentEvent, Driver, DriverInfo, DriverState, Next, Session, TurnRequest};
+use super::driver::{AgentEvent, Driver, DriverInfo, DriverState, Next, Session, Stopper, TurnRequest};
 use super::notify::{Notice, Notifier};
 use super::run_api::{ApiError, ClaimedAction, ClaimedRun, FinishInput, Message, RunApi, RunEvent};
 use super::runner::Clock;
@@ -262,6 +262,10 @@ pub struct FakeDriver {
     clock: Arc<FakeClock>,
     /// How many sessions the runner stopped before they ended.
     stopped: Arc<Mutex<usize>>,
+    /// How many times a session was stopped through its `Stopper`.
+    stopped_from_outside: Arc<Mutex<usize>>,
+    /// What happens while the next turn starts, once.
+    on_next_turn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     start_error: Option<String>,
     requests: Mutex<Vec<SeenTurn>>,
     state: Mutex<DriverState>,
@@ -281,6 +285,8 @@ impl FakeDriver {
             scripts: Mutex::new(scripts.into()),
             clock,
             stopped: Arc::new(Mutex::new(0)),
+            stopped_from_outside: Arc::new(Mutex::new(0)),
+            on_next_turn: Mutex::new(None),
             start_error: None,
             requests: Mutex::new(Vec::new()),
             state: Mutex::new(DriverState::Ready { version: Some("1.0.0".to_owned()) }),
@@ -291,6 +297,16 @@ impl FakeDriver {
     /// What `detect` answers from now on.
     pub fn set_state(&self, state: DriverState) {
         *self.state.lock().unwrap() = state;
+    }
+
+    /// Do this while the next run is worked: the world changes during a run.
+    pub fn on_next_turn(&self, act: impl FnOnce() + Send + 'static) {
+        *self.on_next_turn.lock().unwrap() = Some(Box::new(act));
+    }
+
+    /// How many times a session was stopped through its `Stopper`.
+    pub fn stopped_from_outside(&self) -> usize {
+        *self.stopped_from_outside.lock().unwrap()
     }
 
     /// How many times the runner asked for the driver's state.
@@ -337,6 +353,10 @@ impl Driver for FakeDriver {
         #[cfg(not(unix))]
         let private_dir_mode = None;
         self.requests.lock().unwrap().push(SeenTurn { request, cwd_entries, private_dir_mode });
+        let act = self.on_next_turn.lock().unwrap().take();
+        if let Some(act) = act {
+            act();
+        }
         if let Some(reason) = &self.start_error {
             return Err(reason.clone());
         }
@@ -345,6 +365,7 @@ impl Driver for FakeDriver {
             steps: script.into(),
             clock: Arc::clone(&self.clock),
             stopped: Arc::clone(&self.stopped),
+            stopped_from_outside: Arc::clone(&self.stopped_from_outside),
         }))
     }
 }
@@ -353,6 +374,7 @@ struct FakeSession {
     steps: VecDeque<Step>,
     clock: Arc<FakeClock>,
     stopped: Arc<Mutex<usize>>,
+    stopped_from_outside: Arc<Mutex<usize>>,
 }
 
 impl Session for FakeSession {
@@ -374,5 +396,10 @@ impl Session for FakeSession {
     fn stop(&mut self) {
         *self.stopped.lock().unwrap() += 1;
         self.steps.clear();
+    }
+
+    fn stopper(&self) -> Stopper {
+        let stopped = Arc::clone(&self.stopped_from_outside);
+        Arc::new(move || *stopped.lock().unwrap() += 1)
     }
 }

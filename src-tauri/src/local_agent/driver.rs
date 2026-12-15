@@ -7,6 +7,7 @@
 //! `AgentEvent`s. Adding a second CLI is one more `Driver`, nothing else.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -89,12 +90,17 @@ pub struct Usage {
 pub enum AgentEvent {
     Text(String),
     ToolCall {
+        /// The CLI's own id for this call, when it gives one. The call's
+        /// result carries the same id.
+        id: Option<String>,
         /// The MCP server the tool belongs to, or `None` for a CLI built-in.
         server: Option<String>,
         tool: String,
         input: Value,
     },
     ToolResult {
+        /// The id of the call this result answers, when the CLI gives one.
+        call_id: Option<String>,
         output: String,
         is_error: bool,
     },
@@ -118,12 +124,19 @@ pub enum Next {
     Closed,
 }
 
+/// Stops one session's CLI process, from any thread. Safe to call more than
+/// once, and after the session ended.
+pub type Stopper = Arc<dyn Fn() + Send + Sync>;
+
 /// One running turn.
 pub trait Session: Send {
     /// Wait up to `wait` for the next event.
     fn next(&mut self, wait: Duration) -> Next;
     /// Stop the CLI process. Safe to call more than once.
     fn stop(&mut self);
+    /// A way to stop the CLI process from another thread, for the moment the
+    /// thread that owns the session is busy and the process must still end.
+    fn stopper(&self) -> Stopper;
 }
 
 /// One CLI.

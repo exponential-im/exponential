@@ -44,22 +44,34 @@ impl RunTool {
 pub struct EventLog {
     next_seq: u64,
     pending: Vec<RunEvent>,
-    /// The last tool call was a run tool, so its result is not an entry.
+    /// Run tools the session called and that have not answered. Their results
+    /// are not entries. A message can hold more than one call, so a result is
+    /// matched to its call by the CLI's id.
+    unanswered_run_tools: Vec<String>,
+    /// The same, for a call that came without an id: the next result is its.
     skip_next_result: bool,
 }
 
 impl EventLog {
     /// `first_seq` is the first number the app left free for this runner.
     pub fn starting_at(first_seq: u64) -> Self {
-        Self { next_seq: first_seq.max(1), pending: Vec::new(), skip_next_result: false }
+        Self {
+            next_seq: first_seq.max(1),
+            pending: Vec::new(),
+            unanswered_run_tools: Vec::new(),
+            skip_next_result: false,
+        }
     }
 
     /// Note what the session just did. An event that is not part of the
     /// transcript (the end of the turn) adds nothing.
     pub fn record(&mut self, event: &AgentEvent) {
         let entry = match (RunTool::called_by(event), event) {
-            (Some(tool), AgentEvent::ToolCall { input, .. }) => {
-                self.skip_next_result = true;
+            (Some(tool), AgentEvent::ToolCall { id, input, .. }) => {
+                match id {
+                    Some(id) => self.unanswered_run_tools.push(id.clone()),
+                    None => self.skip_next_result = true,
+                }
                 match tool {
                     // The session's own progress line: a note, not a tool row.
                     RunTool::ReportProgress => input
@@ -72,15 +84,24 @@ impl EventLog {
                     RunTool::AskOwner | RunTool::FinishRun => None,
                 }
             }
-            (_, AgentEvent::ToolResult { .. }) if self.skip_next_result => {
-                self.skip_next_result = false;
-                None
-            }
+            (_, AgentEvent::ToolResult { call_id, .. }) if self.answers_a_run_tool(call_id.as_deref()) => None,
             _ => translate(event),
         };
         let Some((kind, payload)) = entry else { return };
         self.pending.push(RunEvent { seq: self.next_seq, kind, payload });
         self.next_seq += 1;
+    }
+
+    /// Is this the result of a run tool? Each call is answered once.
+    fn answers_a_run_tool(&mut self, call_id: Option<&str>) -> bool {
+        let known = call_id.and_then(|call_id| self.unanswered_run_tools.iter().position(|id| id == call_id));
+        match known {
+            Some(at) => {
+                self.unanswered_run_tools.swap_remove(at);
+                true
+            }
+            None => std::mem::take(&mut self.skip_next_result),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -101,17 +122,17 @@ impl EventLog {
 fn translate(event: &AgentEvent) -> Option<(&'static str, Value)> {
     match event {
         AgentEvent::Text(text) => Some(("text", json!({ "text": clip(text, MAX_TEXT_CHARS) }))),
-        AgentEvent::ToolCall { server, tool, input } => {
+        AgentEvent::ToolCall { server, tool, input, .. } => {
             let mut payload = json!({ "tool": tool, "input": clip(&input.to_string(), MAX_TOOL_CHARS) });
             if let Some(server) = server {
                 payload["server"] = json!(server);
             }
             Some(("tool_call", payload))
         }
-        AgentEvent::ToolResult { output, is_error: false } => {
+        AgentEvent::ToolResult { output, is_error: false, .. } => {
             Some(("tool_result", json!({ "output": clip(output, MAX_TOOL_CHARS) })))
         }
-        AgentEvent::ToolResult { output, is_error: true } => {
+        AgentEvent::ToolResult { output, is_error: true, .. } => {
             Some(("error", json!({ "message": clip(output, MAX_TOOL_CHARS) })))
         }
         AgentEvent::Error(message) => Some(("error", json!({ "message": clip(message, MAX_TEXT_CHARS) }))),
@@ -153,8 +174,8 @@ mod tests {
         let log = log_of(
             &[
                 AgentEvent::Text("Looking.".to_owned()),
-                AgentEvent::ToolCall { server: None, tool: "WebSearch".to_owned(), input: json!({ "query": "x" }) },
-                AgentEvent::ToolResult { output: "no such page".to_owned(), is_error: true },
+                AgentEvent::ToolCall { id: None, server: None, tool: "WebSearch".to_owned(), input: json!({ "query": "x" }) },
+                AgentEvent::ToolResult { call_id: None, output: "no such page".to_owned(), is_error: true },
                 AgentEvent::Error("Not signed in".to_owned()),
                 AgentEvent::Done { session_id: None, model: None, result: None, usage: Usage::default() },
             ],
@@ -175,7 +196,7 @@ mod tests {
         let log = log_of(
             &[
                 AgentEvent::Text("a".repeat(5000)),
-                AgentEvent::ToolResult { output: "b".repeat(5000), is_error: false },
+                AgentEvent::ToolResult { call_id: None, output: "b".repeat(5000), is_error: false },
             ],
             1,
         );
@@ -201,11 +222,11 @@ mod tests {
     }
 
     fn run_tool(tool: &str, input: Value) -> AgentEvent {
-        AgentEvent::ToolCall { server: Some("exponential".to_owned()), tool: tool.to_owned(), input }
+        AgentEvent::ToolCall { id: None, server: Some("exponential".to_owned()), tool: tool.to_owned(), input }
     }
 
     fn result(output: &str) -> AgentEvent {
-        AgentEvent::ToolResult { output: output.to_owned(), is_error: false }
+        AgentEvent::ToolResult { call_id: None, output: output.to_owned(), is_error: false }
     }
 
     #[test]
@@ -250,7 +271,7 @@ mod tests {
     fn only_the_apps_own_tools_are_run_tools() {
         // A built-in tool of the CLI that happens to share a name is an ordinary tool.
         let built_in =
-            AgentEvent::ToolCall { server: None, tool: "ask_owner".to_owned(), input: json!({}) };
+            AgentEvent::ToolCall { id: None, server: None, tool: "ask_owner".to_owned(), input: json!({}) };
         assert_eq!(RunTool::called_by(&built_in), None);
         assert_eq!(RunTool::called_by(&run_tool("comments", json!({}))), None);
         assert_eq!(RunTool::called_by(&run_tool("ask_owner", json!({}))), Some(RunTool::AskOwner));

@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::driver::{
-    AgentEvent, Driver, DriverInfo, DriverState, McpServer, Next, Session, TurnRequest, Usage,
+    AgentEvent, Driver, DriverInfo, DriverState, McpServer, Next, Session, Stopper, TurnRequest, Usage,
 };
 
 const BINARY: &str = "claude";
@@ -145,8 +145,8 @@ impl Driver for ClaudeCode {
         let located = self
             .locate()
             .ok_or_else(|| "Claude Code is not installed".to_owned())?;
-        let config = McpConfigFile::write(&request)?;
-        let session = ProcessSession::spawn(&located, &request, config)?;
+        let files = SessionFiles::write(&request)?;
+        let session = ProcessSession::spawn(&located, &request, files)?;
         Ok(Box::new(session))
     }
 }
@@ -235,14 +235,12 @@ pub(super) fn mcp_config(request: &TurnRequest) -> Value {
     json!({ "mcpServers": servers })
 }
 
-/// The MCP config on disk. It holds the runner key, so only this user can read
-/// it, and it is deleted when the session that owns it ends.
-struct McpConfigFile(PathBuf);
+/// A file that only this user can read. It is deleted when the session that
+/// owns it ends.
+struct PrivateFile(PathBuf);
 
-impl McpConfigFile {
-    fn write(request: &TurnRequest) -> Result<Self, String> {
-        let path = request.private_dir.join("mcp.json");
-        let body = serde_json::to_vec(&mcp_config(request)).map_err(|e| e.to_string())?;
+impl PrivateFile {
+    fn write(path: PathBuf, body: &[u8], what: &str) -> Result<Self, String> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -250,14 +248,11 @@ impl McpConfigFile {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options
-            .open(&path)
-            .map_err(|e| format!("could not write the MCP config: {e}"))?;
+        let mut file = options.open(&path).map_err(|e| format!("could not write {what}: {e}"))?;
         // From here the file exists: the guard deletes it on every way out.
-        let config = Self(path);
-        file.write_all(&body)
-            .map_err(|e| format!("could not write the MCP config: {e}"))?;
-        Ok(config)
+        let written = Self(path);
+        file.write_all(body).map_err(|e| format!("could not write {what}: {e}"))?;
+        Ok(written)
     }
 
     fn path(&self) -> &Path {
@@ -265,9 +260,35 @@ impl McpConfigFile {
     }
 }
 
-impl Drop for McpConfigFile {
+impl Drop for PrivateFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// What one session reads from disk and not from its command line. Every
+/// account on the machine can read a process's arguments (`ps`), so neither
+/// of these goes there:
+///
+///   * the MCP config, which holds the runner key;
+///   * the system prompt, which holds the Assistant's persona and the
+///     workspace's instructions.
+struct SessionFiles {
+    mcp_config: PrivateFile,
+    system_prompt: PrivateFile,
+}
+
+impl SessionFiles {
+    fn write(request: &TurnRequest) -> Result<Self, String> {
+        let config = serde_json::to_vec(&mcp_config(request)).map_err(|e| e.to_string())?;
+        Ok(Self {
+            mcp_config: PrivateFile::write(request.private_dir.join("mcp.json"), &config, "the MCP config")?,
+            system_prompt: PrivateFile::write(
+                request.private_dir.join("system-prompt.md"),
+                request.system_prompt.as_bytes(),
+                "the system prompt",
+            )?,
+        })
     }
 }
 
@@ -300,14 +321,14 @@ fn allowed_tools(request: &TurnRequest) -> String {
 ///   * `--disable-slash-commands`: no skills.
 ///   * `--no-session-persistence`: the session leaves no transcript in the
 ///     user's own session list.
-pub(super) fn build_args(request: &TurnRequest, mcp_config_path: &Path) -> Vec<String> {
+pub(super) fn build_args(request: &TurnRequest, mcp_config_path: &Path, system_prompt_path: &Path) -> Vec<String> {
     [
         "-p",
         "--output-format",
         "stream-json",
         "--verbose",
-        "--append-system-prompt",
-        request.system_prompt.as_str(),
+        "--append-system-prompt-file",
+        system_prompt_path.to_string_lossy().as_ref(),
         "--mcp-config",
         mcp_config_path.to_string_lossy().as_ref(),
         "--strict-mcp-config",
@@ -441,6 +462,7 @@ fn assistant_events(parsed: &Value) -> Vec<AgentEvent> {
                 let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let (server, tool) = split_tool_name(name);
                 Some(AgentEvent::ToolCall {
+                    id: string_at(block, "id"),
                     server,
                     tool,
                     input: block.get("input").cloned().unwrap_or(Value::Null),
@@ -468,6 +490,7 @@ fn tool_result_events(parsed: &Value) -> Vec<AgentEvent> {
         .iter()
         .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
         .map(|block| AgentEvent::ToolResult {
+            call_id: string_at(block, "tool_use_id"),
             output: tool_result_text(block.get("content")),
             is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
         })
@@ -520,10 +543,10 @@ fn first_model_used(parsed: &Value) -> Option<String> {
 
 /// The command for one turn: the binary, its arguments, where it runs and the
 /// three things about its environment that are not the user's own.
-fn command_for(located: &Located, request: &TurnRequest, mcp_config_path: &Path) -> Command {
+fn command_for(located: &Located, request: &TurnRequest, files: &SessionFiles) -> Command {
     let mut command = Command::new(&located.binary);
     command
-        .args(build_args(request, mcp_config_path))
+        .args(build_args(request, files.mcp_config.path(), files.system_prompt.path()))
         .current_dir(&request.cwd)
         .env("PATH", &located.path_env)
         .env(TOOL_SEARCH_ENV.0, TOOL_SEARCH_ENV.1)
@@ -535,13 +558,21 @@ fn command_for(located: &Located, request: &TurnRequest, mcp_config_path: &Path)
 struct ProcessSession {
     events: Receiver<AgentEvent>,
     child: Arc<Mutex<Child>>,
-    /// Kept so the file lives as long as the process and no longer.
-    _mcp_config: McpConfigFile,
+    /// Kept so the files live as long as the process and no longer.
+    _files: SessionFiles,
+}
+
+/// End the process. Safe when it has ended already.
+fn kill(child: &Mutex<Child>) {
+    if let Ok(mut child) = child.lock() {
+        let _ = child.kill();
+        let _ = child.try_wait();
+    }
 }
 
 impl ProcessSession {
-    fn spawn(located: &Located, request: &TurnRequest, mcp_config: McpConfigFile) -> Result<Self, String> {
-        let mut child = command_for(located, request, mcp_config.path())
+    fn spawn(located: &Located, request: &TurnRequest, files: SessionFiles) -> Result<Self, String> {
+        let mut child = command_for(located, request, &files)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -576,10 +607,7 @@ impl ProcessSession {
                 }
                 if parser.must_stop {
                     // The error is already sent; do not let the turn go on.
-                    if let Ok(mut child) = reader_child.lock() {
-                        let _ = child.kill();
-                        let _ = child.try_wait();
-                    }
+                    kill(&reader_child);
                     return;
                 }
             }
@@ -592,7 +620,7 @@ impl ProcessSession {
             }
         });
 
-        Ok(Self { events, child, _mcp_config: mcp_config })
+        Ok(Self { events, child, _files: files })
     }
 }
 
@@ -648,10 +676,12 @@ impl Session for ProcessSession {
     }
 
     fn stop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.try_wait();
-        }
+        kill(&self.child);
+    }
+
+    fn stopper(&self) -> Stopper {
+        let child = Arc::clone(&self.child);
+        Arc::new(move || kill(&child))
     }
 }
 
@@ -722,23 +752,26 @@ mod tests {
         let call = events
             .iter()
             .find_map(|event| match event {
-                AgentEvent::ToolCall { server, tool, input } => Some((server, tool, input)),
+                AgentEvent::ToolCall { id, server, tool, input } => Some((id, server, tool, input)),
                 _ => None,
             })
             .expect("the session called one tool");
-        assert_eq!(call.0.as_deref(), Some("exponential"));
-        assert_eq!(call.1, "comments");
-        assert_eq!(call.2["params"]["body"], "Hello from the local agent.");
+        assert_eq!(call.1.as_deref(), Some("exponential"));
+        assert_eq!(call.2, "comments");
+        assert_eq!(call.3["params"]["body"], "Hello from the local agent.");
 
         let result = events
             .iter()
             .find_map(|event| match event {
-                AgentEvent::ToolResult { output, is_error } => Some((output, is_error)),
+                AgentEvent::ToolResult { call_id, output, is_error } => Some((call_id, output, is_error)),
                 _ => None,
             })
             .expect("the tool answered");
-        assert!(result.0.contains("Hello from the local agent."));
-        assert!(!result.1);
+        assert!(result.1.contains("Hello from the local agent."));
+        assert!(!result.2);
+        // The result names the call it answers.
+        assert!(call.0.is_some());
+        assert_eq!(result.0, call.0);
         assert!(matches!(events.last(), Some(AgentEvent::Done { result: Some(_), .. })));
     }
 
@@ -828,7 +861,7 @@ mod tests {
 
     #[test]
     fn the_argument_list_locks_the_session_down() {
-        let args = build_args(&request(), Path::new("/tmp/run/mcp.json"));
+        let args = build_args(&request(), Path::new("/tmp/run/mcp.json"), Path::new("/tmp/run/system-prompt.md"));
         assert_eq!(
             args,
             [
@@ -836,8 +869,9 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
-                "--append-system-prompt",
-                "You are Aria.",
+                // The persona and the workspace's instructions, from a file.
+                "--append-system-prompt-file",
+                "/tmp/run/system-prompt.md",
                 "--mcp-config",
                 "/tmp/run/mcp.json",
                 // Only the servers in that file.
@@ -863,8 +897,16 @@ mod tests {
             binary: PathBuf::from("/Users/me/.local/bin/claude"),
             path_env: "/Users/me/.local/bin:/usr/bin".to_owned(),
         };
-        let command = command_for(&located, &request(), Path::new("/tmp/run/mcp.json"));
+        let dir = std::env::temp_dir().join(format!("exp-local-agent-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let request = TurnRequest { private_dir: dir.clone(), ..request() };
+        let files = SessionFiles::write(&request).unwrap();
+        let command = command_for(&located, &request, &files);
 
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert!(args.contains(&dir.join("mcp.json").as_os_str()));
+        assert!(args.contains(&dir.join("system-prompt.md").as_os_str()));
         assert_eq!(command.get_program(), "/Users/me/.local/bin/claude");
         assert_eq!(command.get_current_dir(), Some(Path::new("/tmp/run/scratch")));
         let env: Vec<(&OsStr, Option<&OsStr>)> = command.get_envs().collect();
@@ -874,12 +916,16 @@ mod tests {
         assert!(env.contains(&(OsStr::new("MCP_CONNECTION_NONBLOCKING"), None)));
         // Nothing else is set or taken away: the rest is the user's own.
         assert_eq!(env.len(), 3);
+        drop(files);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn the_brief_and_the_key_never_reach_the_argument_list() {
-        let args = build_args(&request(), Path::new("/tmp/run/mcp.json"));
+    fn the_brief_the_system_prompt_and_the_key_never_reach_the_argument_list() {
+        // Every account on the machine can read a process's arguments.
+        let args = build_args(&request(), Path::new("/tmp/run/mcp.json"), Path::new("/tmp/run/system-prompt.md"));
         assert!(!args.iter().any(|arg| arg.contains("Do the work.")));
+        assert!(!args.iter().any(|arg| arg.contains("You are Aria.")));
         assert!(!args.iter().any(|arg| arg.contains("exp_agent_test")));
     }
 
@@ -930,27 +976,31 @@ mod tests {
     }
 
     #[test]
-    fn the_config_file_is_owner_only_and_goes_with_the_session() {
+    fn the_session_files_are_owner_only_and_go_with_the_session() {
         let dir = std::env::temp_dir().join(format!("exp-local-agent-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let request = TurnRequest { private_dir: dir.clone(), ..request() };
 
-        let config = McpConfigFile::write(&request).unwrap();
-        let path = config.path().to_owned();
-        assert_eq!(path, dir.join("mcp.json"));
-        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let files = SessionFiles::write(&request).unwrap();
+        let config = files.mcp_config.path().to_owned();
+        let prompt = files.system_prompt.path().to_owned();
+        assert_eq!(config, dir.join("mcp.json"));
+        assert_eq!(prompt, dir.join("system-prompt.md"));
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
         assert_eq!(on_disk, mcp_config(&request));
+        assert_eq!(std::fs::read_to_string(&prompt).unwrap(), "You are Aria.");
         #[cfg(unix)]
-        {
+        for path in [&config, &prompt] {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
 
-        // A session owns the file; when the session goes, so does the file.
-        drop(config);
-        assert!(!path.exists());
+        // A session owns the files; when the session goes, so do they.
+        drop(files);
+        assert!(!config.exists());
+        assert!(!prompt.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
