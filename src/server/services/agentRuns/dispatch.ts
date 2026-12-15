@@ -224,7 +224,9 @@ export function buildRunMessages(input: {
 /** The closing line a local runner's brief ends with: the runner reports through `agentRun.finish`. */
 export const LOCAL_RUNNER_CLOSING =
   "Do the work, then finish with a short public summary and whether the action is ready to close " +
-  "(or a question, if you are stuck).";
+  "(or a question, if you are stuck). " +
+  "Never complete, cancel or delete the action, and never delete anything else: the app refuses it. " +
+  "If something should be deleted, say so in your summary and a person decides.";
 
 /**
  * Everything an executor needs to start a run: the run row with its action,

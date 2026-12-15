@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import crypto from "crypto";
 import type { PrismaClient } from "@prisma/client";
 import { publicProcedure } from "~/server/api/trpc";
+import { assertMayCallProcedure } from "~/server/services/access/assistantLimits";
 import { resolvePrincipal, type Principal } from "~/server/services/access/principal";
 
 /**
@@ -11,10 +12,14 @@ import { resolvePrincipal, type Principal } from "~/server/services/access/princ
  *
  * This allows extension users with a valid JWT in the Authorization header
  * to access endpoints without needing a separate API key.
+ *
+ * Either way, an Assistant is refused the procedures that delete a record, as
+ * on `protectedProcedure` (`services/access/assistantLimits.ts`).
  */
-export const apiKeyMiddleware = publicProcedure.use(async ({ ctx, next }) => {
+export const apiKeyMiddleware = publicProcedure.use(async ({ ctx, path, next }) => {
   // Path 1: Already authenticated via Bearer token or session cookie
   if (ctx.session?.user?.id) {
+    await assertMayCallProcedure(ctx.db, { path, userId: ctx.session.user.id });
     return next({
       ctx: {
         ...ctx,
@@ -67,6 +72,7 @@ export const apiKeyMiddleware = publicProcedure.use(async ({ ctx, next }) => {
       message: "No user associated with this API key",
     });
   }
+  await assertMayCallProcedure(ctx.db, { path, userId });
 
   return next({
     ctx: {

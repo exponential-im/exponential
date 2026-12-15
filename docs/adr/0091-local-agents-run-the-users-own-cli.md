@@ -29,6 +29,11 @@ can operate the same wiki").
    read-only wiki tools, in an empty scratch directory: no shell, no file edits, no other MCP
    servers. The wiki is served by the shell's jailed wiki commands as a local stdio MCP server;
    writes are allowed only in conversations the owner drives (drawer, wiki chat).
+   **Amended 2026-12-15:** the Exponential MCP tools include deletes and `complete_action`, so
+   "narrow" needs a server rule as well as a tool list. The app refuses an Assistant, local or
+   hosted, any write that closes an Action or deletes a record. It proposes; a person does it. The
+   rule follows the Assistant's credential, so a client cannot switch it off (ADR-0071). It lives
+   in `src/server/services/access/assistantLimits.ts`. Other External agents are not affected.
 4. **Runner devices** hold per-device runner keys in the OS keychain, bound to one origin.
    Queued runs wait for a device; nothing falls back to Mastra unless the owner asks.
 5. **Own-key usage.** Local turns and runs write `UsageEvent`s with `onOwnKey: true`, zero cost

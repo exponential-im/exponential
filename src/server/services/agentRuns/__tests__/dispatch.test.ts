@@ -465,6 +465,11 @@ describe("buildActionBrief — who a question goes to (decided 2026-10-11)", () 
     expect(local.slice(0, -1)).toEqual(hosted.slice(0, -1));
     expect(LOCAL_RUNNER_CLOSING).not.toContain("owner");
   });
+
+  it("tells a local run what the app will refuse, so it proposes instead of trying", () => {
+    expect(LOCAL_RUNNER_CLOSING).toContain("Never complete, cancel or delete the action");
+    expect(LOCAL_RUNNER_CLOSING).toContain("never delete anything else");
+  });
 });
 
 describe("finish after a cancel", () => {

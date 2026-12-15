@@ -25,6 +25,7 @@ import {
   type Principal,
   type PrincipalContext,
 } from "~/server/services/access/principal";
+import { assertMayCallProcedure } from "~/server/services/access/assistantLimits";
 import { toIntegrationTRPCError } from "~/server/utils/integrationErrors";
 
 /**
@@ -189,6 +190,9 @@ const analyticsMiddleware = t.middleware(async ({ ctx, path, type, next }) => {
  * If you want a query or mutation to ONLY be accessible to logged in users, use this. It verifies
  * the session is valid and guarantees `ctx.session.user` is not null.
  *
+ * An Assistant is refused the procedures that delete a record
+ * (`services/access/assistantLimits.ts`); every other caller is unaffected.
+ *
  * @see https://trpc.io/docs/procedures
  */
 export const protectedProcedure = t.procedure
@@ -204,7 +208,11 @@ export const protectedProcedure = t.procedure
       },
     });
   })
-  .use(analyticsMiddleware);
+  .use(analyticsMiddleware)
+  .use(async ({ ctx, path, next }) => {
+    await assertMayCallProcedure(ctx.db, { path, userId: ctx.session.user.id });
+    return next();
+  });
 
 /**
  * Human-only procedure (ADR-0049, ADR-0070, ADR-0071)

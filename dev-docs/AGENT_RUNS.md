@@ -11,7 +11,8 @@ How an **Assistant** becomes an assignee, what happens when an Action is assigne
 | What starts work | You type | **Assigning an Action to it** (on create or later) creates an `AgentRun`; the app runs it | The software itself polls `actions list` and picks up what is assigned to it |
 | Who executes | Mastra `assistantAgent`, streamed to the drawer | Mastra `assistantRunAgent` via the app's dispatcher (`executor = MASTRA`); V2 adds `LOCAL_CLI` | Whatever the owner runs (Hermes, a Grok Bot, a script) |
 | Writes | Attributed to you, confirmed in chat | Attributed to the shadow user, `source = "agent"`, only inside Exponential | Attributed to the shadow user, whatever the key allows |
-| Completes the Action? | You do | **Never** — it proposes (`readyToClose`), the owner confirms | Yes, if it wants to (today's convention: In Progress → In Review → Done via kanban) |
+| Completes the Action? | You do | **Never** — it proposes (`readyToClose`), the owner confirms. The server refuses it, hosted or local | Yes, if it wants to (today's convention: In Progress → In Review → Done via kanban) |
+| Deletes records? | You do | **Never** — the server refuses it (`services/access/assistantLimits.ts`); it says in its summary what should go | What its membership allows |
 | Asks for help | In the chat | `ask-owner` comment mentioning whoever assigned the Action (the owner when nobody did); the run pauses, and that person's or the owner's reply resumes it | Comments and @mentions by convention |
 | Visible progress | Chat stream | Title spinner, "Working 1m · called N tools" pill, owner-only transcript, Delegated inbox tab | Comments and status changes |
 
