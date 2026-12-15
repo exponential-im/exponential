@@ -1,0 +1,149 @@
+//! The vendor-neutral face of one coding-agent CLI (CONTEXT.md: **Local agent
+//! driver**).
+//!
+//! Everything outside a driver speaks only these types. The runner loop, the
+//! IPC commands and Settings never name a CLI: the driver supplies each text
+//! that does (`DriverInfo`), and it turns the CLI's own output into
+//! `AgentEvent`s. Adding a second CLI is one more `Driver`, nothing else.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+/// Every text that names the CLI. Settings shows these as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverInfo {
+    pub display_name: &'static str,
+    /// Where the user gets the CLI. The app never installs it for them.
+    pub install_url: &'static str,
+    /// What the user does to sign in. The app never signs them in.
+    pub sign_in_hint: &'static str,
+}
+
+/// What the driver found on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriverState {
+    NotInstalled,
+    /// The CLI is there, and by its own account nobody is signed in to it.
+    SignedOut,
+    Ready { version: Option<String> },
+}
+
+impl DriverState {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, DriverState::Ready { .. })
+    }
+}
+
+/// One MCP server the session may reach, over HTTP.
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub url: String,
+    /// Request headers. They carry the runner key, so they never reach a log.
+    pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for McpServer {
+    /// Redacted on purpose: the headers hold the runner key.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServer")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("headers", &format_args!("<{} redacted>", self.headers.len()))
+            .finish()
+    }
+}
+
+/// One turn for the CLI to work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnRequest {
+    /// The persona and the scope's AI instructions.
+    pub system_prompt: String,
+    /// The brief.
+    pub prompt: String,
+    /// The only MCP servers the session gets.
+    pub mcp_servers: Vec<McpServer>,
+    /// The session's working directory: an empty scratch directory.
+    pub cwd: PathBuf,
+    /// A directory the session does not work in, for files only the driver
+    /// reads (the MCP config, which holds the runner key).
+    pub private_dir: PathBuf,
+}
+
+/// Token counts the CLI reported for the turn. All optional: a CLI may not
+/// report them, and nothing here can check them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Usage {
+    /// Every input token, cached or not.
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    /// What the CLI says the turn would have cost. Informational only: the
+    /// owner's own plan paid.
+    pub cost_usd: Option<f64>,
+}
+
+/// What a session did, in the order it did it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentEvent {
+    Text(String),
+    ToolCall {
+        /// The CLI's own id for this call, when it gives one. The call's
+        /// result carries the same id.
+        id: Option<String>,
+        /// The MCP server the tool belongs to, or `None` for a CLI built-in.
+        server: Option<String>,
+        tool: String,
+        input: Value,
+    },
+    ToolResult {
+        /// The id of the call this result answers, when the CLI gives one.
+        call_id: Option<String>,
+        output: String,
+        is_error: bool,
+    },
+    /// The turn ended. `result` is the final answer, when there was one.
+    Done {
+        session_id: Option<String>,
+        model: Option<String>,
+        result: Option<String>,
+        usage: Usage,
+    },
+    Error(String),
+}
+
+/// What `Session::next` found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Next {
+    Event(AgentEvent),
+    /// Nothing arrived within the wait. The session is still running.
+    Idle,
+    /// The session ended. No more events will come.
+    Closed,
+}
+
+/// Stops one session's CLI process, from any thread. Safe to call more than
+/// once, and after the session ended.
+pub type Stopper = Arc<dyn Fn() + Send + Sync>;
+
+/// One running turn.
+pub trait Session: Send {
+    /// Wait up to `wait` for the next event.
+    fn next(&mut self, wait: Duration) -> Next;
+    /// Stop the CLI process. Safe to call more than once.
+    fn stop(&mut self);
+    /// A way to stop the CLI process from another thread, for the moment the
+    /// thread that owns the session is busy and the process must still end.
+    fn stopper(&self) -> Stopper;
+}
+
+/// One CLI.
+pub trait Driver: Send + Sync {
+    fn info(&self) -> DriverInfo;
+    /// Is the CLI installed and signed in? Reads only what the CLI itself
+    /// reports, never its credential files.
+    fn detect(&self) -> DriverState;
+    fn run_turn(&self, request: TurnRequest) -> Result<Box<dyn Session>, String>;
+}

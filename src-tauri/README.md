@@ -71,6 +71,51 @@ overwritten, because the user owns it — editing it is how they change how thei
 librarian behaves, and other agents (Claude Code, MCP, a local model later) read
 it too.
 
+## The local agent
+
+The shell can work an Assistant's assigned Actions on the owner's own Claude Code
+(ADR-0091, `dev-docs/LOCAL_AGENT_SPEC.md`, `CONTEXT.md` **Local agent**). The
+code is `src/local_agent/`; `mod.rs` says what each file is for. Only
+`claude.rs` names a vendor.
+
+How it works, from the owner's side:
+
+1. Settings → Assistant → "Runs on: My machine" shows a row "This Mac". It says
+   whether Claude Code is installed and signed in.
+2. "Run on this Mac" makes a runner key and hands it to the shell once. The
+   shell keeps it in the macOS Keychain, bound to the shell's own origin. The
+   page never gets the secret back.
+3. While the app is open, a thread asks the app for a queued run every 15
+   seconds and works one run at a time. A notification names the Action it
+   picked up.
+4. The run's `claude -p` process works in a new, empty directory in the app's
+   cache. It has two tools and no others: the app's MCP server and web search.
+   The owner's settings, hooks, skills and other MCP servers are not loaded.
+5. The pill on the Action shows the tool count. Cancel there stops the process.
+
+Three rules the code keeps:
+
+- The shell never reads, copies or stores the Claude Code credential, never
+  installs the CLI and never signs the user in. It runs the user's own binary
+  and reads what it prints.
+- The runner key goes to the configured app origin only. A redirect to another
+  site is not followed.
+- The CLI process does not outlive the app. Quitting stops it and sends no
+  `finish`: the app's sweep ends the run.
+
+To try it against a local app without the window, with a signed-in CLI:
+
+```bash
+LOCAL_AGENT_SMOKE_URL=http://localhost:3000 \
+LOCAL_AGENT_SMOKE_KEY_FILE=/path/to/runner-key.txt \
+  cargo test live_smoke -- --ignored --nocapture
+```
+
+It claims every queued run of that key's Assistant and works each with the real
+CLI, on the plan the CLI is signed in to. Two more ignored tests look at this
+machine: `live_detect` (what the driver says about the CLI) and `live_keychain`
+(a store, load and forget in the real Keychain).
+
 ## Security notes
 
 Answers to the three things reviewers reasonably ask about this shell.

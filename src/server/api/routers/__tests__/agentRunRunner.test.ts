@@ -167,6 +167,18 @@ describe("agentRun.claim", () => {
     });
   });
 
+  it("tells the runner the first seq it may use, after the app's own events", async () => {
+    // The run already holds three events (a requeued run, say); the claim's
+    // status event is the fourth.
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN } as never);
+    db.agentRun.findUniqueOrThrow.mockResolvedValue(briefRow as never);
+    db.agentRunEvent.create.mockResolvedValue({ id: "ev", seq: 4 } as never);
+
+    const run = await runner(db).agentRun.claim({ runnerId: RUNNER });
+
+    expect(run?.nextSeq).toBe(5);
+  });
+
   it("a second runner racing for the same row gets nothing", async () => {
     db.agentRun.findFirst.mockResolvedValueOnce({ id: RUN } as never).mockResolvedValue(null as never);
     db.agentRun.findUniqueOrThrow.mockResolvedValue(briefRow as never);
