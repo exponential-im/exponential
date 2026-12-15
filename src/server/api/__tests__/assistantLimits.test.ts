@@ -6,6 +6,8 @@
  * The first block reads the whole app router, so a delete added tomorrow fails
  * here until someone decides whether an Assistant may call it. Mocked Prisma.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
@@ -90,6 +92,48 @@ describe("every delete in the app router is classified", () => {
   });
 });
 
+/**
+ * Code that closes or deletes Actions without `applyActionUpdate`: the sync
+ * writers, the old chat tools and a direct Prisma delete. A procedure that
+ * reaches one has nothing in its name to say so, so this reads the source.
+ */
+const DIRECT_ACTION_WRITERS =
+  /\b(runNotionPullSync|runNewSyncEngine|createActionTools)\(|\b(notionSyncService|mondaySyncService)\.|\.action\.(delete|deleteMany)\(/;
+
+describe("every route to a direct Action writer is refused", () => {
+  const ROUTERS = path.resolve(process.cwd(), "src/server/api/routers");
+  const PROCEDURE_START = /\n {2}([a-zA-Z]+): *(?:\w*[pP]rocedure\w*|apiKeyMiddleware)\b/g;
+  /** Router files mounted under another name in `root.ts`. */
+  const MOUNTED_AS: Record<string, string> = { tool: "tools" };
+
+  const routes = readdirSync(ROUTERS)
+    .filter((file) => file.endsWith(".ts"))
+    .flatMap((file) => {
+      const source = readFileSync(path.join(ROUTERS, file)).toString("utf8");
+      const name = file.replace(/\.ts$/, "");
+      const starts = [...source.matchAll(PROCEDURE_START)];
+      return starts
+        .filter((start, i) => DIRECT_ACTION_WRITERS.test(source.slice(start.index, starts[i + 1]?.index)))
+        .map((start) => `${MOUNTED_AS[name] ?? name}.${start[1]}`);
+    });
+
+  it("finds the known ones", () => {
+    expect(routes).toEqual(
+      expect.arrayContaining([
+        "action.bulkDelete",
+        "projectWorkflow.execute",
+        "tools.chat",
+        "workflow.run",
+        "workflow.smartSync",
+      ]),
+    );
+  });
+
+  it("each one is on the list", () => {
+    expect(routes.filter((route) => !ASSISTANT_REFUSED_PROCEDURES.has(route))).toEqual([]);
+  });
+});
+
 describe("the refusal", () => {
   const ASSISTANT = "user-assistant";
   const EXTERNAL_AGENT = "user-external-agent";
@@ -131,6 +175,17 @@ describe("the refusal", () => {
     expect(db.action.deleteMany).not.toHaveBeenCalled();
   });
 
+  it.each([...ASSISTANT_REFUSED_PROCEDURES])("%s refuses an Assistant before it reads the input", async (route) => {
+    // Walk the caller by path: "product.ticket.delete" → caller.product.ticket.delete.
+    const call = route
+      .split(".")
+      .reduce<unknown>((node, key) => (node as Record<string, unknown>)[key], callerFor(ASSISTANT, "agent-key"));
+    await expect((call as (input: unknown) => Promise<unknown>)({})).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: expect.stringContaining("A person does it"),
+    });
+  });
+
   it("holds on a nested router and on an apiKeyMiddleware procedure", async () => {
     const assistant = callerFor(ASSISTANT, "agent-key");
     await expect(assistant.product.ticket.delete({ id: "t1" })).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -139,6 +194,8 @@ describe("the refusal", () => {
       message: expect.stringContaining("A person does it"),
     });
     expect(db.ticket.delete).not.toHaveBeenCalled();
+    expect(db.timeEntry.delete).not.toHaveBeenCalled();
+    expect(db.timeEntry.deleteMany).not.toHaveBeenCalled();
   });
 
   it("an Assistant cannot confirm a finished run, so the run stays in the owner's inbox", async () => {

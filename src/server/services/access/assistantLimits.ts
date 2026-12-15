@@ -18,7 +18,8 @@
  * - `assertMayCallProcedure`, called by `protectedProcedure` and
  *   `apiKeyMiddleware`, for the procedures in `ASSISTANT_REFUSED_PROCEDURES`.
  *   Deletes have no shared service to put the rule in, so the list is explicit
- *   and `assistantLimits.test.ts` fails when a new delete is not classified.
+ *   and `assistantLimits.test.ts` fails when a new delete, or a new route to a
+ *   sync that writes Actions, is not classified.
  */
 
 import type { PrismaClient } from "@prisma/client";
@@ -153,7 +154,11 @@ export const ASSISTANT_REFUSED_PROCEDURES: ReadonlySet<string> = new Set([
   // Not deletes by name, but a route to one, or to closing an Action without
   // `applyActionUpdate`.
   "tools.chat", // its tools set an Action's status and delete Actions directly
-  "workflow.run", // a sync run writes COMPLETED and DELETED onto Actions
+  // A sync writes the external status, COMPLETED and DELETED included, onto
+  // Actions directly. These are all the routes that start one.
+  "workflow.run",
+  "workflow.smartSync",
+  "projectWorkflow.execute",
   // Confirming a finished run is the owner's step. It also stamps the run
   // reviewed before it completes the Action, so refusing only the completion
   // would still clear the run from the owner's inbox.
