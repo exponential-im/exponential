@@ -94,7 +94,7 @@ curl -s -X POST "$BASE/api/trpc/agentRun.finish" -H "Authorization: Bearer $KEY"
 
 What follows from that:
 
-- The next `agentRun.claim` takes the run like a new one, from this runner or another one of the same agent. The old runner is refused on its next `heartbeat`, `appendEvents` or `finish` ("Run is QUEUED"): it lost the run, and it stops.
+- The next `agentRun.claim` takes the run like a new one, from this runner or another one of the same agent. The old runner is refused on its next `heartbeat`, `appendEvents` or `finish` ("Run is QUEUED"): it lost the run, and it stops. If the hosted Assistant has the run by then, the old runner is refused with `FORBIDDEN`: the runner procedures accept only a `LOCAL_CLI` run.
 - Known limit: the new attempt starts again from the brief. Comments that the first attempt posted stay on the Action, and the first attempt's events stay in the transcript.
 - A run that returns to the queue is usually older than ten minutes, so the pill shows "Waiting for a runner" at once, and its owner can send it to the hosted Assistant.
 - If the event write fails after the status write, the run has no `requeued` event and can return to the queue one more time. This is accepted: the run is never lost.
