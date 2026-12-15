@@ -1,13 +1,21 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
+import { after } from "next/server";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { getActionAccess, canViewAction, buildActionEditWhere } from "~/server/services/access";
 import { appendRunEvent, appendRunEvents } from "~/server/services/agentRuns/events";
 import { onRunFinished } from "~/server/services/agentRuns/finish";
+import { recordLocalRunUsage } from "~/server/services/agentRuns/localUsage";
 import { requireAgentKeyPrincipal, requireClaimedRunForRunner } from "~/server/services/agentRuns/callbacks";
-import { buildRunMessages, loadRunBrief, LOCAL_RUNNER_CLOSING } from "~/server/services/agentRuns/dispatch";
+import {
+  buildRunMessages,
+  loadRunBrief,
+  LOCAL_RUNNER_CLOSING,
+  triggerDispatch,
+} from "~/server/services/agentRuns/dispatch";
 import { postRunQuestion } from "~/server/services/agentRuns/question";
 import { isWaitingForRunner } from "~/server/services/agentRuns/presentation";
+import { isAiConfigured, requireAi } from "~/server/services/ai/requireAi";
 
 /** How many times `claim` retries when another runner wins the row it picked. */
 const CLAIM_ATTEMPTS = 3;
@@ -73,8 +81,10 @@ export const agentRunRouter = createTRPCRouter({
           })
         : [];
       const now = new Date();
+      const hasHostedAssistant = isAiConfigured("assistant");
       return runs.map((run) => {
         const isOwner = run.agent.ownerId === ctx.session.user.id;
+        const waitingForRunner = isWaitingForRunner(run, now);
         return {
           ...run,
           // The raw error (a truncated Mastra response body) is owner-only like
@@ -83,7 +93,10 @@ export const agentRunRouter = createTRPCRouter({
           isOwner,
           // A LOCAL_CLI run nobody has claimed for ten minutes (V2); derived
           // here so the pill and the Delegated tab read one rule.
-          waitingForRunner: isWaitingForRunner(run, now),
+          waitingForRunner,
+          // The owner may send such a run to the hosted Assistant
+          // (`sendToHosted`), on an install that has one (ADR-0091).
+          canSendToHosted: isOwner && waitingForRunner && hasHostedAssistant,
           events: isOwner ? events.filter((e) => e.runId === run.id) : undefined,
         };
       });
@@ -125,6 +138,53 @@ export const agentRunRouter = createTRPCRouter({
       return { cancelled: updated.count === 1, was: run.status };
     }),
 
+  /**
+   * "Run it in the cloud instead" (ADR-0091): the agent's owner sends one
+   * queued local run to the hosted Assistant. Nothing falls back to the
+   * hosted Assistant on its own; this is the only way a `LOCAL_CLI` run
+   * gets there.
+   *
+   * One guarded write, `QUEUED` + `LOCAL_CLI` → `MASTRA`. `agentRun.claim`
+   * guards on the same two columns, so a run goes to the runner or to the
+   * hosted dispatcher, never to both. If a runner claimed the run first, the
+   * write changes nothing and the procedure refuses. Only this run changes:
+   * the agent stays `LOCAL_CLI`, and so does the run that a later reply starts.
+   */
+  sendToHosted: protectedProcedure
+    .input(z.object({ runId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      requireAi("assistant", "The hosted Assistant");
+      // Resolved through the caller's own agent: a run id alone is never trusted.
+      const run = await ctx.db.agentRun.findFirst({
+        where: { id: input.runId, agent: { ownerId: ctx.session.user.id } },
+        select: { id: true, status: true, executor: true },
+      });
+      if (!run) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Run not found" });
+      }
+      if (run.executor !== "LOCAL_CLI") {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "The hosted Assistant already has this run" });
+      }
+      if (run.status !== "QUEUED") {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: `Run is ${run.status}` });
+      }
+      const updated = await ctx.db.agentRun.updateMany({
+        where: { id: run.id, status: "QUEUED", executor: "LOCAL_CLI" },
+        data: { executor: "MASTRA" },
+      });
+      if (updated.count !== 1) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "A runner picked up this run first" });
+      }
+      await appendRunEvent(ctx.db, {
+        runId: run.id,
+        kind: "log",
+        payload: { text: "Sent to the hosted Assistant", sentToHosted: true, by: ctx.session.user.id },
+      });
+      // Best-effort kick; the minute cron dispatches the run if this misses.
+      after(() => triggerDispatch(run.id));
+      return { sent: true as const };
+    }),
+
   /** One run's events after `afterSeq` — owner only — for an incremental transcript poll. */
   get: protectedProcedure
     .input(z.object({ runId: z.string(), afterSeq: z.number().int().min(0).default(0) }))
@@ -153,7 +213,7 @@ export const agentRunRouter = createTRPCRouter({
 
   /**
    * Claim the oldest QUEUED `LOCAL_CLI` run of the caller's agent: an atomic
-   * `updateMany` guarded on QUEUED, exactly like the hosted dispatcher, so two
+   * `updateMany` guarded on QUEUED (and on `LOCAL_CLI`), like the hosted dispatcher, so two
    * runners polling the same key cannot both run it. Returns the run with the
    * same persona + brief Mastra would receive, or `null` when nothing is queued.
    */
@@ -179,7 +239,9 @@ export const agentRunRouter = createTRPCRouter({
         });
         const now = new Date();
         const claimed = await ctx.db.agentRun.updateMany({
-          where: { id: next.id, status: "QUEUED" },
+          // `executor` is in the guard too: the owner may have sent this run to
+          // the hosted Assistant since the read above (`sendToHosted`).
+          where: { id: next.id, status: "QUEUED", executor: "LOCAL_CLI" },
           data: { status: "RUNNING", startedAt: now, lastEventAt: now, claimedBy: input.runnerId },
         });
         if (claimed.count !== 1) continue;
@@ -282,6 +344,10 @@ export const agentRunRouter = createTRPCRouter({
    * the `question`, posts the mention comment exactly as ask-owner does and
    * moves the row to WAITING_ON_OWNER — terminal for this row; the owner's
    * reply on the action starts a resume run the runner claims next (D6).
+   *
+   * Each of the three, when its guarded write wins on a `LOCAL_CLI` run,
+   * records one own-key, zero-cost `UsageEvent` (`recordLocalRunUsage`,
+   * ADR-0091). A finish that lost to a cancel records nothing.
    */
   finish: protectedProcedure
     .input(
@@ -333,6 +399,7 @@ export const agentRunRouter = createTRPCRouter({
         if (!asked) {
           return { finished: false, status: "WAITING_ON_OWNER" as const, commentId: null };
         }
+        await recordLocalRunUsage(ctx.db, { runId: run.id, usage: input.usage });
         return { finished: true, status: "WAITING_ON_OWNER" as const, commentId: asked.commentId };
       }
 
@@ -350,6 +417,7 @@ export const agentRunRouter = createTRPCRouter({
       });
       if (updated.count === 1) {
         await appendRunEvent(ctx.db, { runId: run.id, kind: "status", payload: { status: input.status } });
+        await recordLocalRunUsage(ctx.db, { runId: run.id, usage: input.usage });
         await onRunFinished(ctx.db, run.id);
       }
       return { finished: updated.count === 1, status: input.status };

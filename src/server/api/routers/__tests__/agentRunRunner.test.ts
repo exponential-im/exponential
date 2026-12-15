@@ -7,7 +7,7 @@
  * claim → appendEvents → finish, after which `listForAction` carries the
  * tool count and summary the pill renders. Mocked Prisma.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
 
@@ -152,8 +152,10 @@ describe("agentRun.claim", () => {
 
     const claimed = await runner(db).agentRun.claim({ runnerId: RUNNER });
 
+    // Guarded on LOCAL_CLI too: a run the owner sent to the hosted Assistant
+    // after the read is never claimed (agentRun.sendToHosted).
     expect(db.agentRun.updateMany.mock.calls[0]?.[0]).toMatchObject({
-      where: { id: RUN, status: "QUEUED" },
+      where: { id: RUN, status: "QUEUED", executor: "LOCAL_CLI" },
       data: { status: "RUNNING", claimedBy: RUNNER, startedAt: expect.any(Date), lastEventAt: expect.any(Date) },
     });
     expect(claimed).toMatchObject({ id: RUN, actionId: ACTION, claimedBy: RUNNER, owner: { id: "owner-1" } });
@@ -331,6 +333,84 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
     await expect(runner(db).agentRun.finish({ runId: RUN, status: "WAITING_ON_OWNER" }))
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(db.agentRun.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("agentRun.finish records the usage of a local run (ADR-0091)", () => {
+  const LOCAL_RUN = { executor: "LOCAL_CLI", action: { workspaceId: "ws-1", project: null } };
+  const OWN_KEY_EVENT = {
+    data: { workspaceId: "ws-1", source: "AGENT_RUN", modelId: "claude-sonnet-5-5", costMicros: 0, onOwnKey: true, refId: RUN },
+  };
+  const USAGE = { model: "claude-sonnet-5-5", inputTokens: 1200, outputTokens: 300 };
+
+  beforeEach(() => {
+    vi.stubEnv("BILLING_MODE", "meter");
+    // The ledger writes with the array form of $transaction.
+    db.$transaction.mockImplementation(((arg: unknown) =>
+      Array.isArray(arg) ? Promise.all(arg) : (arg as (tx: unknown) => unknown)(db)) as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 1 } as never);
+    db.agentRun.findUnique.mockResolvedValue(LOCAL_RUN as never);
+    db.user.findUniqueOrThrow.mockResolvedValue({ id: "owner-1", name: "James" } as never);
+    db.actionComment.create.mockResolvedValue({ id: "c1", author: { id: SHADOW, name: "Aria", image: null } } as never);
+    db.action.findUnique.mockResolvedValue({ workspaceId: "ws-1", project: null } as never);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(["SUCCEEDED", "FAILED"] as const)("finish %s writes exactly one own-key, zero-cost event", async (status) => {
+    await runner(db).agentRun.finish({ runId: RUN, status, summary: "Done.", usage: USAGE });
+
+    expect(db.usageEvent.create).toHaveBeenCalledTimes(1);
+    expect(db.usageEvent.create.mock.calls[0]?.[0]).toEqual(OWN_KEY_EVENT);
+    expect(db.workspaceUsagePeriod.upsert).not.toHaveBeenCalled();
+  });
+
+  it("finish WAITING_ON_OWNER writes exactly one own-key, zero-cost event", async () => {
+    const result = await runner(db).agentRun.finish({ runId: RUN, status: "WAITING_ON_OWNER", question: "12 or 19 Nov?", usage: USAGE });
+
+    expect(result).toMatchObject({ finished: true, status: "WAITING_ON_OWNER" });
+    expect(db.usageEvent.create).toHaveBeenCalledTimes(1);
+    expect(db.usageEvent.create.mock.calls[0]?.[0]).toEqual(OWN_KEY_EVENT);
+    expect(db.workspaceUsagePeriod.upsert).not.toHaveBeenCalled();
+  });
+
+  it("records the run without a model when the runner sent no usage", async () => {
+    await runner(db).agentRun.finish({ runId: RUN, status: "SUCCEEDED" });
+
+    expect(db.usageEvent.create.mock.calls[0]?.[0]).toMatchObject({ data: { modelId: null, costMicros: 0, onOwnKey: true, refId: RUN } });
+  });
+
+  it.each([
+    ["SUCCEEDED", {}],
+    ["FAILED", { error: "model quota" }],
+    ["WAITING_ON_OWNER", { question: "12 or 19 Nov?" }],
+  ] as const)("finish %s that lost to a cancel writes no event", async (status, extra) => {
+    db.agentRun.updateMany.mockResolvedValue({ count: 0 } as never);
+
+    const result = await runner(db).agentRun.finish({ runId: RUN, status, usage: USAGE, ...extra });
+
+    expect(result).toMatchObject({ finished: false });
+    expect(db.usageEvent.create).not.toHaveBeenCalled();
+    expect(db.agentRun.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("writes no event for a hosted run that an agent key finished", async () => {
+    db.agentRun.findUnique.mockResolvedValue({ ...LOCAL_RUN, executor: "MASTRA" } as never);
+
+    await runner(db).agentRun.finish({ runId: RUN, status: "SUCCEEDED", usage: USAGE });
+
+    expect(db.usageEvent.create).not.toHaveBeenCalled();
+  });
+
+  it("writes no event, and still finishes the run, on an install that does not meter", async () => {
+    vi.stubEnv("BILLING_MODE", "off");
+
+    const result = await runner(db).agentRun.finish({ runId: RUN, status: "SUCCEEDED", usage: USAGE });
+
+    expect(result).toEqual({ finished: true, status: "SUCCEEDED" });
+    expect(db.usageEvent.create).not.toHaveBeenCalled();
+    expect(finishMock).toHaveBeenCalledWith(expect.anything(), RUN);
   });
 });
 
