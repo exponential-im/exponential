@@ -4,7 +4,7 @@
  * run QUEUED for ten minutes; a fresh LOCAL_CLI run and any MASTRA run are
  * plain "Queued". Mocked Prisma.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
 
@@ -94,5 +94,51 @@ describe("agentRun.listForAction · waitingForRunner", () => {
     ]);
     // The flag is presentation only: the row is still QUEUED and claimable.
     expect(runs[0]?.status).toBe("QUEUED");
+  });
+});
+
+describe("agentRun.listForAction · canSendToHosted (ADR-0091)", () => {
+  const waiting = { ...base, id: "stale-local", status: "QUEUED", executor: "LOCAL_CLI", createdAt: minutesAgo(11) };
+  let db: DeepMockProxy<PrismaClient>;
+  beforeEach(() => {
+    db = getDbMock();
+    mockReset(db);
+    db.agentRunEvent.findMany.mockResolvedValue([] as never);
+    vi.stubEnv("MASTRA_API_URL", "http://mastra.internal:4111");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("offers the cloud to the owner of a run that waits for a runner, and to nobody else", async () => {
+    db.agentRun.findMany.mockResolvedValue([waiting] as never);
+
+    const asOwner = await createMockCaller({ userId: "owner-1", db }).agentRun.listForAction({ actionId: "action-1" });
+    const asViewer = await createMockCaller({ userId: "viewer", db }).agentRun.listForAction({ actionId: "action-1" });
+
+    expect(asOwner[0]).toMatchObject({ waitingForRunner: true, canSendToHosted: true });
+    expect(asViewer[0]).toMatchObject({ waitingForRunner: true, canSendToHosted: false });
+  });
+
+  it("does not offer it for a run that is not waiting for a runner", async () => {
+    db.agentRun.findMany.mockResolvedValue([
+      { ...base, id: "fresh-local", status: "QUEUED", executor: "LOCAL_CLI", createdAt: minutesAgo(2) },
+      { ...base, id: "stale-hosted", status: "QUEUED", executor: "MASTRA", createdAt: minutesAgo(30) },
+      { ...base, id: "claimed", status: "RUNNING", executor: "LOCAL_CLI", createdAt: minutesAgo(30), startedAt: minutesAgo(1) },
+    ] as never);
+
+    const runs = await createMockCaller({ userId: "owner-1", db }).agentRun.listForAction({ actionId: "action-1" });
+
+    expect(runs.map((r) => r.canSendToHosted)).toEqual([false, false, false]);
+  });
+
+  it("does not offer it on an install with no hosted Assistant", async () => {
+    vi.stubEnv("MASTRA_API_URL", "");
+    vi.stubEnv("NODE_ENV", "production");
+    db.agentRun.findMany.mockResolvedValue([waiting] as never);
+
+    const runs = await createMockCaller({ userId: "owner-1", db }).agentRun.listForAction({ actionId: "action-1" });
+
+    expect(runs[0]).toMatchObject({ waitingForRunner: true, canSendToHosted: false });
   });
 });

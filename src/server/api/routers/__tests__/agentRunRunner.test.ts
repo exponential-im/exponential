@@ -152,8 +152,10 @@ describe("agentRun.claim", () => {
 
     const claimed = await runner(db).agentRun.claim({ runnerId: RUNNER });
 
+    // Guarded on LOCAL_CLI too: a run the owner sent to the hosted Assistant
+    // after the read is never claimed (agentRun.sendToHosted).
     expect(db.agentRun.updateMany.mock.calls[0]?.[0]).toMatchObject({
-      where: { id: RUN, status: "QUEUED" },
+      where: { id: RUN, status: "QUEUED", executor: "LOCAL_CLI" },
       data: { status: "RUNNING", claimedBy: RUNNER, startedAt: expect.any(Date), lastEventAt: expect.any(Date) },
     });
     expect(claimed).toMatchObject({ id: RUN, actionId: ACTION, claimedBy: RUNNER, owner: { id: "owner-1" } });
