@@ -391,6 +391,10 @@ model ExternalAgent {
 
   /// Which engine executes Agent runs assigned to this principal (ADR-0067).
   executor     AgentExecutor @default(MASTRA)
+  /// The model local runs ask the CLI for (`--model`, ADR-0091). NULL means no
+  /// override: the CLI picks. Free text, not validated: the CLI vendor decides
+  /// which models exist. Assigned runs only; the drawer is decided in V2.
+  localModel   String?
 
   owner      User               @relation("ExternalAgentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   shadowUser User               @relation("ExternalAgentShadowUser", fields: [shadowUserId], references: [id], onDelete: Cascade)

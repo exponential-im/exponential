@@ -37,6 +37,8 @@ const USER_CONTEXT_PLACEHOLDER = `Example: I'm a startup founder working on a Sa
 /** The Assistant's fallback Remit when it holds no Position (ADR-0068 §3). */
 const DESCRIPTION_PLACEHOLDER = `Example: Research and shortlist options — venues, travel, suppliers — and post them as a comment with a recommendation. Does not book or pay.`;
 const DESCRIPTION_MAX = 5000;
+/** Matches `assistant.update`'s `localModel` limit. */
+const LOCAL_MODEL_MAX = 200;
 
 /** Which engine runs Agent runs assigned to the Assistant (ADR-0067 §4, Agent PRD V2). */
 const EXECUTOR_OPTIONS = [
@@ -60,6 +62,7 @@ export default function AssistantSettingsPage() {
   const [instructions, setInstructions] = useState('');
   const [userContext, setUserContext] = useState('');
   const [description, setDescription] = useState('');
+  const [localModel, setLocalModel] = useState('');
   const [saved, setSaved] = useState(false);
 
   // Populate the form when the Assistant loads.
@@ -70,6 +73,7 @@ export default function AssistantSettingsPage() {
     setInstructions(assistant?.instructions ?? '');
     setUserContext(assistant?.userContext ?? '');
     setDescription(assistant?.externalAgent.description ?? '');
+    setLocalModel(assistant?.externalAgent.localModel ?? '');
   }, [assistant]);
 
   const createMutation = api.assistant.create.useMutation({
@@ -104,6 +108,19 @@ export default function AssistantSettingsPage() {
       void utils.assistant.getMine.invalidate();
     },
   });
+  // The local model saves on blur, like the executor: it belongs to the
+  // principal, and the next run a runner claims reads it.
+  const localModelMutation = api.assistant.update.useMutation({
+    onSuccess: () => {
+      void utils.assistant.getMine.invalidate();
+    },
+  });
+  const saveLocalModel = () => {
+    if (!assistant) return;
+    const next = localModel.trim();
+    if (next === (assistant.externalAgent.localModel ?? '')) return;
+    localModelMutation.mutate({ id: assistant.id, localModel: next === '' ? null : next });
+  };
   const [runnerSecret, setRunnerSecret] = useState<string | null>(null);
   const createKeyMutation = api.assistant.createRunnerKey.useMutation({
     onSuccess: (result) => {
@@ -144,6 +161,7 @@ export default function AssistantSettingsPage() {
     createMutation.error ??
     updateMutation.error ??
     executorMutation.error ??
+    localModelMutation.error ??
     createKeyMutation.error ??
     revokeKeyMutation.error ??
     addToWorkspaceMutation.error ??
@@ -443,6 +461,21 @@ export default function AssistantSettingsPage() {
             {assistant.externalAgent.executor === 'LOCAL_CLI' && (
               <Stack gap="sm" mt="md">
                 <RunOnThisDevice assistantId={assistant.id} assistantName={assistant.name} />
+                <TextInput
+                  label="Model"
+                  description="Optional. The model your CLI uses for assigned runs, for example sonnet or opus. Leave it empty to use the CLI's default. Exponential does not check the name: if the CLI does not know it, the run fails and tells you."
+                  placeholder="CLI default"
+                  value={localModel}
+                  onChange={(e) => setLocalModel(e.currentTarget.value.slice(0, LOCAL_MODEL_MAX))}
+                  onBlur={saveLocalModel}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                  }}
+                  disabled={localModelMutation.isPending}
+                  spellCheck={false}
+                  autoComplete="off"
+                  data-testid="assistant-local-model"
+                />
                 <Group justify="space-between" align="center">
                   <div>
                     <Text size="sm" fw={500} className="text-text-primary">

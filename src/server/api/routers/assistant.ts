@@ -53,6 +53,8 @@ const ASSISTANT_PRINCIPAL_INCLUDE = {
     select: {
       id: true,
       executor: true,
+      /** The model local runs pass to the CLI (`--model`); null = the CLI's default. */
+      localModel: true,
       shadowUserId: true,
       /** The Assistant's fallback Remit when it holds no Position (ADR-0068 §3). */
       description: true,
@@ -180,6 +182,12 @@ export const assistantRouter = createTRPCRouter({
         /** Which engine runs Agent runs assigned to this Assistant (ADR-0067 §4, Agent PRD V2). */
         executor: z.enum(["MASTRA", "LOCAL_CLI"]).optional(),
         /**
+         * The model local runs ask the CLI for, passed as `--model` without
+         * validation (ADR-0091): the CLI vendor decides which models exist.
+         * Blank or null clears it, and the CLI uses its own default.
+         */
+        localModel: z.string().trim().max(200).nullable().optional(),
+        /**
          * What work should be assigned to this Assistant — its fallback Remit
          * when it holds no Position (ADR-0068 §3). Lives on the principal
          * (`ExternalAgent.description`), like `executor`.
@@ -188,7 +196,7 @@ export const assistantRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const { id, executor, description, ...data } = input;
+      const { id, executor, localModel, description, ...data } = input;
       const userId = ctx.session.user.id;
 
       const existing = await getOwnedAssistantOrThrow(ctx.db, id, userId);
@@ -199,12 +207,13 @@ export const assistantRouter = createTRPCRouter({
         if (renamed) {
           await renameAssistantPrincipal(tx, existing.externalAgentId, data.name!);
         }
-        // The executor and the description live on the principal (the
+        // The executor, the local model and the description live on the principal (the
         // relation is required: `Assistant.externalAgentId` NOT NULL,
         // ADR-0067). A QUEUED run already copied the old executor, so a
         // switch applies to the next assignment.
         const principalData = {
           ...(executor !== undefined && executor !== existing.externalAgent.executor && { executor }),
+          ...(localModel !== undefined && { localModel: blankToNull(localModel) }),
           ...(description !== undefined && { description: blankToNull(description) }),
         };
         if (Object.keys(principalData).length > 0) {
