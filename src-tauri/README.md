@@ -122,6 +122,7 @@ device without a wiki folder gets no wiki tools, and a run never creates one.
   no write tool, and the mode does not start without `--read-only`.
 - A session reads pages only. `.git/config` is inside the folder and can hold a
   credential, so hidden files and files that are not markdown are refused.
+  A link is judged by the file it leads to, in all three tools.
 - The transcript that goes to the app names the page that was read. It never
   carries the text of the tool's answer (`src/local_agent/events.rs`).
 - The session is told never to quote the wiki where other people can read it.

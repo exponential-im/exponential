@@ -25,7 +25,7 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -286,12 +286,8 @@ fn page_path(root: &Path, path: &str) -> Result<String, WikiError> {
     // `people/ada`, as a wikilink names it, is `people/ada.md`. This also means
     // that only markdown files can be read.
     let page = wiki::with_md_extension(path);
-    let real = wiki::resolve(root, &page)?.canonicalize().map_err(|_| WikiError::NotFound)?;
-    let root = root.canonicalize().map_err(|_| WikiError::NotFound)?;
-    let inside = real.strip_prefix(&root).map_err(|_| WikiError::OutsideWiki)?;
-    let hidden =
-        |part: Component| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.'));
-    if inside.components().any(hidden) {
+    wiki::resolve(root, &page)?;
+    if !wiki::leads_to_wiki_content(root, &page) {
         // The page list does not show it, so it is not a page.
         return Err(WikiError::NotFound);
     }
@@ -529,6 +525,31 @@ mod tests {
             );
         }
         assert_eq!(wiki.call("wiki_search", json!({ "query": IN_GIT })).unwrap(), "No page matches.");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_named_like_a_page_does_not_open_a_file_that_is_not_one() {
+        let wiki = TempWiki::new("alias");
+        wiki.write("notes.txt", "plain words");
+        wiki.write(".git/config", "url = https://user:secret-token@example.test");
+        let link = |target: &str, name: &str| {
+            std::os::unix::fs::symlink(wiki.root().join(target), wiki.root().join(name)).unwrap();
+        };
+        link(".git/config", "config-link.md");
+        link("notes.txt", "text-link.md");
+        link(".git", "history");
+        link("people/ada.md", "ada-link.md");
+
+        for path in ["config-link.md", "text-link.md", "history/notes.md"] {
+            assert_eq!(wiki.call("wiki_read_page", json!({ "path": path })).unwrap_err(), "no such page", "{path}");
+        }
+        // Not by content, and not by the name of the link.
+        for query in ["secret-token", "plain words", IN_GIT, "config-link", "history"] {
+            assert_eq!(wiki.call("wiki_search", json!({ "query": query })).unwrap(), "No page matches.", "{query}");
+        }
+        // A link to a page is a page.
+        assert_eq!(wiki.call("wiki_list_pages", json!({})).unwrap(), "ada-link.md\nindex.md\npeople/ada.md");
     }
 
     #[test]

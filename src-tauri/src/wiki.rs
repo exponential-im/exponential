@@ -324,6 +324,20 @@ pub fn list_pages(root: &Path) -> WikiResult<Vec<WikiPage>> {
     Ok(pages)
 }
 
+/// Whether an existing path is a page, or a folder that can hold pages, once
+/// every link in it is followed. A link out of the wiki is not, and neither is
+/// one to a hidden file: `.git/config` can hold a credential, and a link named
+/// `alias.md` would otherwise open it.
+pub fn leads_to_wiki_content(root: &Path, rel: &str) -> bool {
+    let (Ok(path), Ok(root)) = (resolve(root, rel), root.canonicalize()) else { return false };
+    let Ok(real) = path.canonicalize() else { return false };
+    let Ok(inside) = real.strip_prefix(&root) else { return false };
+    let hidden = inside
+        .components()
+        .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.')));
+    !hidden && (real.is_dir() || real.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")))
+}
+
 fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -344,9 +358,8 @@ fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult
             .map_err(|_| WikiError::OutsideWiki)?
             .to_string_lossy()
             .into_owned();
-        // A link that leads out of the wiki is not part of it. Reading it is
-        // refused, and its file names are not the wiki's to show either.
-        if resolve(root, &rel).is_err() {
+        // A link is judged by what it leads to, not by its own name.
+        if !leads_to_wiki_content(root, &rel) {
             continue;
         }
         if path.is_dir() {
