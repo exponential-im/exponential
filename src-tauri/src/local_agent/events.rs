@@ -9,10 +9,16 @@ use serde_json::{json, Value};
 
 use super::driver::AgentEvent;
 use super::run_api::{clip, RunEvent, MAX_EVENTS_PER_BATCH};
+use crate::wiki_mcp;
 
 /// How much of a text, a tool input or a tool output one event carries.
 const MAX_TEXT_CHARS: usize = 2000;
 const MAX_TOOL_CHARS: usize = 500;
+
+/// Stands in the transcript for what a wiki tool answered. The transcript goes
+/// to the app, and the wiki is a folder on this device that nobody chose to
+/// upload. Which page was read is in the call.
+const WIKI_TEXT_WITHHELD: &str = "(wiki text stays on this device)";
 
 /// The app's own tools for a session that works an Agent run. The app offers
 /// them on its MCP endpoint for that run only.
@@ -40,16 +46,30 @@ impl RunTool {
     }
 }
 
+/// What becomes of the result of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResultIs {
+    /// An entry with its text.
+    Shown,
+    /// A run tool's: not an entry.
+    Skipped,
+    /// A wiki tool's: an entry without its text.
+    Withheld,
+}
+
 /// The events the app does not have yet, numbered in the order they happened.
 pub struct EventLog {
     next_seq: u64,
     pending: Vec<RunEvent>,
-    /// Run tools the session called and that have not answered. Their results
-    /// are not entries. A message can hold more than one call, so a result is
-    /// matched to its call by the CLI's id.
-    unanswered_run_tools: Vec<String>,
-    /// The same, for a call that came without an id: the next result is its.
-    skip_next_result: bool,
+    /// The calls that have not answered. A message can hold more than one call,
+    /// so a result is matched to its call by the CLI's id.
+    unanswered: Vec<(String, ResultIs)>,
+    /// A run tool was called without an id: the next result that matches no
+    /// call is taken as its answer.
+    skip_next: bool,
+    /// The session called a wiki tool. From then on a result that matches no
+    /// call can hold wiki text, so its text is withheld.
+    wiki_was_called: bool,
 }
 
 impl EventLog {
@@ -58,8 +78,9 @@ impl EventLog {
         Self {
             next_seq: first_seq.max(1),
             pending: Vec::new(),
-            unanswered_run_tools: Vec::new(),
-            skip_next_result: false,
+            unanswered: Vec::new(),
+            skip_next: false,
+            wiki_was_called: false,
         }
     }
 
@@ -68,10 +89,7 @@ impl EventLog {
     pub fn record(&mut self, event: &AgentEvent) {
         let entry = match (RunTool::called_by(event), event) {
             (Some(tool), AgentEvent::ToolCall { id, input, .. }) => {
-                match id {
-                    Some(id) => self.unanswered_run_tools.push(id.clone()),
-                    None => self.skip_next_result = true,
-                }
+                self.expect(id.as_deref(), ResultIs::Skipped);
                 match tool {
                     // The session's own progress line: a note, not a tool row.
                     RunTool::ReportProgress => input
@@ -84,7 +102,18 @@ impl EventLog {
                     RunTool::AskOwner | RunTool::FinishRun => None,
                 }
             }
-            (_, AgentEvent::ToolResult { call_id, .. }) if self.answers_a_run_tool(call_id.as_deref()) => None,
+            (None, AgentEvent::ToolCall { id, server, .. }) => {
+                let is_wiki = server.as_deref() == Some(wiki_mcp::SERVER_NAME);
+                self.wiki_was_called |= is_wiki;
+                self.expect(id.as_deref(), if is_wiki { ResultIs::Withheld } else { ResultIs::Shown });
+                translate(event)
+            }
+            (_, AgentEvent::ToolResult { call_id, is_error, .. }) => match self.result_of(call_id.as_deref()) {
+                ResultIs::Skipped => None,
+                // Why a wiki tool refused is not wiki text.
+                ResultIs::Withheld if !is_error => Some(("tool_result", json!({ "output": WIKI_TEXT_WITHHELD }))),
+                _ => translate(event),
+            },
             _ => translate(event),
         };
         let Some((kind, payload)) = entry else { return };
@@ -92,15 +121,22 @@ impl EventLog {
         self.next_seq += 1;
     }
 
-    /// Is this the result of a run tool? Each call is answered once.
-    fn answers_a_run_tool(&mut self, call_id: Option<&str>) -> bool {
-        let known = call_id.and_then(|call_id| self.unanswered_run_tools.iter().position(|id| id == call_id));
+    /// Remember what to do with the result of the call `id`.
+    fn expect(&mut self, id: Option<&str>, result: ResultIs) {
+        match id {
+            Some(id) => self.unanswered.push((id.to_owned(), result)),
+            None => self.skip_next |= result == ResultIs::Skipped,
+        }
+    }
+
+    /// What to do with this result. Each call is answered once.
+    fn result_of(&mut self, call_id: Option<&str>) -> ResultIs {
+        let known = call_id.and_then(|call_id| self.unanswered.iter().position(|(id, _)| id == call_id));
         match known {
-            Some(at) => {
-                self.unanswered_run_tools.swap_remove(at);
-                true
-            }
-            None => std::mem::take(&mut self.skip_next_result),
+            Some(at) => self.unanswered.swap_remove(at).1,
+            None if std::mem::take(&mut self.skip_next) => ResultIs::Skipped,
+            None if self.wiki_was_called => ResultIs::Withheld,
+            None => ResultIs::Shown,
         }
     }
 
@@ -249,6 +285,81 @@ mod tests {
         assert_eq!(batch[1].payload["tool"], "search");
         assert_eq!(batch[2].payload["output"], "3 results");
         assert_eq!(batch.iter().map(|event| event.seq).collect::<Vec<_>>(), [2, 3, 4]);
+    }
+
+    #[test]
+    fn the_transcript_names_the_wiki_page_and_never_carries_its_text() {
+        let call = |id: Option<&str>, server: &str, tool: &str, input: Value| AgentEvent::ToolCall {
+            id: id.map(str::to_owned),
+            server: Some(server.to_owned()),
+            tool: tool.to_owned(),
+            input,
+        };
+        let answer = |id: Option<&str>, output: &str, is_error: bool| AgentEvent::ToolResult {
+            call_id: id.map(str::to_owned),
+            output: output.to_owned(),
+            is_error,
+        };
+        let log = log_of(
+            &[
+                // Two calls in one message, answered in the other order.
+                call(Some("a"), "wiki", "wiki_read_page", json!({ "path": "people/ada.md" })),
+                call(Some("b"), "exponential", "search", json!({ "query": "venues" })),
+                answer(Some("b"), "3 results", false),
+                answer(Some("a"), "Ada prefers trains.", false),
+                // A CLI that gives no ids.
+                call(None, "wiki", "wiki_search", json!({ "query": "trains" })),
+                answer(None, "Ada prefers trains.", false),
+                call(Some("c"), "wiki", "wiki_read_page", json!({ "path": "gone.md" })),
+                answer(Some("c"), "no such page", true),
+            ],
+            2,
+        );
+        let batch = log.next_batch();
+
+        assert!(batch[0].payload["input"].as_str().unwrap().contains("people/ada.md"));
+        assert_eq!(batch[2].payload["output"], "3 results");
+        assert_eq!(batch[3].payload["output"], WIKI_TEXT_WITHHELD);
+        assert_eq!(batch[5].payload["output"], WIKI_TEXT_WITHHELD);
+        assert_eq!((batch[7].kind, &batch[7].payload), ("error", &json!({ "message": "no such page" })));
+        assert!(!batch.iter().any(|event| event.payload.to_string().contains("Ada prefers")));
+    }
+
+    #[test]
+    fn a_result_that_matches_no_call_is_withheld_once_the_wiki_was_read() {
+        let call = |id: Option<&str>, server: Option<&str>, tool: &str| AgentEvent::ToolCall {
+            id: id.map(str::to_owned),
+            server: server.map(str::to_owned),
+            tool: tool.to_owned(),
+            input: json!({}),
+        };
+        let answer = |id: Option<&str>, output: &str| AgentEvent::ToolResult {
+            call_id: id.map(str::to_owned),
+            output: output.to_owned(),
+            is_error: false,
+        };
+        let outputs = |events: &[AgentEvent]| -> Vec<String> {
+            let log = log_of(events, 1);
+            let results = log.next_batch().iter().filter(|event| event.kind == "tool_result");
+            results.map(|event| event.payload["output"].as_str().unwrap().to_owned()).collect()
+        };
+
+        // Without ids, nobody can say which of the two results is the wiki's.
+        let wiki = call(None, Some("wiki"), "wiki_read_page");
+        let web = call(None, None, "WebSearch");
+        for results in [["3 links", "Ada prefers trains."], ["Ada prefers trains.", "3 links"]] {
+            let shown = outputs(&[wiki.clone(), web.clone(), answer(None, results[0]), answer(None, results[1])]);
+            assert_eq!(shown, [WIKI_TEXT_WITHHELD; 2]);
+        }
+        // An id on only one side of the wiki call does not help either.
+        assert_eq!(outputs(&[wiki.clone(), answer(Some("a"), "Ada prefers trains.")]), [WIKI_TEXT_WITHHELD]);
+        let wiki_with_id = call(Some("a"), Some("wiki"), "wiki_read_page");
+        assert_eq!(outputs(&[wiki_with_id, answer(None, "Ada prefers trains.")]), [WIKI_TEXT_WITHHELD]);
+        // A result that names an ordinary call is that call's.
+        let web_with_id = call(Some("b"), None, "WebSearch");
+        assert_eq!(outputs(&[wiki, web_with_id, answer(Some("b"), "3 links")]), ["3 links"]);
+        // With no wiki read, there is nothing to withhold.
+        assert_eq!(outputs(&[web, answer(None, "3 links")]), ["3 links"]);
     }
 
     #[test]

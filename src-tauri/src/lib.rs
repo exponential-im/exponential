@@ -25,6 +25,7 @@ mod auth;
 mod local_agent;
 mod source;
 mod wiki;
+mod wiki_mcp;
 
 use std::sync::OnceLock;
 
@@ -177,6 +178,12 @@ fn submenu_named(
     })
 }
 
+/// Serve the local wiki over stdio, if the command line asks for it (see
+/// `wiki_mcp`), and return the exit code. `None` means: start the app.
+pub fn run_wiki_server_if_asked() -> Option<i32> {
+    wiki_mcp::run_if_asked(std::env::args_os())
+}
+
 pub fn run() {
     tauri::Builder::default()
         // Single-instance must be registered first (plugin's own requirement).
@@ -232,8 +239,9 @@ pub fn run() {
             local_agent::local_agent_forget_key,
         ])
         .setup(|app| {
-            local_agent::start(app.handle());
+            // First: the local agent serves this wiki to its runs.
             resolve_wiki_root(app.handle());
+            local_agent::start(app.handle());
             let _main = build_main_window(app.handle())?;
             #[cfg(target_os = "macos")]
             {
