@@ -553,6 +553,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_folder_link_inside_the_wiki_does_not_list_a_page_twice() {
+        let wiki = TempWiki::new("loop");
+        std::os::unix::fs::symlink(wiki.root(), wiki.root().join("here")).unwrap();
+        std::os::unix::fs::symlink(wiki.root(), wiki.root().join("people/back")).unwrap();
+        assert_eq!(wiki.call("wiki_list_pages", json!({})).unwrap(), "index.md\npeople/ada.md");
+    }
+
+    #[test]
+    fn a_file_that_is_not_listed_as_a_page_is_not_read_as_one() {
+        // The Mac's file system finds `NOTES.MD` under the name `notes.md`.
+        let wiki = TempWiki::new("capitals");
+        wiki.write("NOTES.MD", "shouted");
+        assert_eq!(wiki.call("wiki_list_pages", json!({})).unwrap(), "index.md\npeople/ada.md");
+        assert_eq!(wiki.call("wiki_read_page", json!({ "path": "notes.md" })).unwrap_err(), "no such page");
+    }
+
+    #[test]
     fn a_page_can_be_named_as_a_wikilink_names_it() {
         let wiki = TempWiki::new("wikilink");
         assert_eq!(

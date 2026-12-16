@@ -335,7 +335,7 @@ pub fn leads_to_wiki_content(root: &Path, rel: &str) -> bool {
     let hidden = inside
         .components()
         .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.')));
-    !hidden && (real.is_dir() || real.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")))
+    !hidden && (real.is_dir() || real.extension().is_some_and(|e| e == "md"))
 }
 
 fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult<()> {
@@ -362,7 +362,9 @@ fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult
         if !leads_to_wiki_content(root, &rel) {
             continue;
         }
-        if path.is_dir() {
+        // A link to a folder is not walked. Its pages are listed where they
+        // are, and a link back up the tree would list them again and again.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             collect_pages(root, &path, out)?;
         } else if path.extension().is_some_and(|e| e == "md") {
             let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
