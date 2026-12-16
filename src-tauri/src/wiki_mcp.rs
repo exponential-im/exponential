@@ -222,6 +222,11 @@ fn tools() -> Value {
                     "minimum": 1,
                     "description": "Read on from this line. Only for a page that was cut.",
                 },
+                "from_char": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Read on from this character of `from_line`. Only for a line that was cut.",
+                },
             }),
             json!(["path"]),
         ),
@@ -238,8 +243,12 @@ fn call(root: &Path, tool: &str, arguments: &Value) -> Option<Result<String, Str
         "wiki_list_pages" => &|| list(root),
         "wiki_search" => &|| search(root, text("query")?),
         "wiki_read_page" => &|| {
-            let from_line = arguments.get("from_line").and_then(Value::as_u64).unwrap_or(1);
-            read(root, text("path")?, usize::try_from(from_line).unwrap_or(usize::MAX))
+            let place = |name: &str| {
+                let place = arguments.get(name).and_then(Value::as_u64).unwrap_or(1);
+                usize::try_from(place).unwrap_or(usize::MAX)
+            };
+            let page = page_path(root, text("path")?)?;
+            Ok(part_of(&wiki::read_page(root, &page)?, place("from_line"), place("from_char")))
         },
         _ => return None,
     };
@@ -273,11 +282,6 @@ fn search(root: &Path, query: &str) -> Result<String, String> {
     serde_json::to_string(&hits).map_err(|e| e.to_string())
 }
 
-fn read(root: &Path, path: &str, from_line: usize) -> Result<String, String> {
-    let page = page_path(root, path)?;
-    Ok(part_of(&wiki::read_page(root, &page)?, from_line))
-}
-
 /// The path of an existing page, or why it is not one.
 fn page_path(root: &Path, path: &str) -> Result<String, WikiError> {
     if path.trim().is_empty() {
@@ -294,33 +298,37 @@ fn page_path(root: &Path, path: &str) -> Result<String, WikiError> {
     Ok(page)
 }
 
-/// The page from `from_line` on, cut at the end of a line when it is long.
-fn part_of(content: &str, from_line: usize) -> String {
-    let first = from_line.max(1);
+/// The page from character `from_char` of line `from_line` on, both counted
+/// from 1. A long page is cut at the end of a line. A line that is longer than
+/// a whole part is cut inside, and the note says where to go on.
+fn part_of(content: &str, from_line: usize, from_char: usize) -> String {
+    let first_line = from_line.max(1);
+    let first_char = from_char.max(1);
     let mut part = String::new();
     let mut length = 0;
-    for (number, line) in content.split_inclusive('\n').enumerate().skip(first - 1) {
-        let number = number + 1;
-        let line_length = line.chars().count();
-        if length + line_length <= MAX_PAGE_CHARS {
-            part.push_str(line);
-            length += line_length;
+    for (index, line) in content.split_inclusive('\n').enumerate().skip(first_line - 1) {
+        let number = index + 1;
+        let start = if number == first_line { first_char } else { 1 };
+        let rest = line.chars().skip(start - 1);
+        let rest_length = rest.clone().count();
+        if length + rest_length <= MAX_PAGE_CHARS {
+            part.extend(rest);
+            length += rest_length;
             continue;
         }
-        // One line that is longer than a whole part: give what fits and go on
-        // after it, or the session would ask for the same line again.
         let next = if length == 0 {
-            part.extend(line.chars().take(MAX_PAGE_CHARS));
-            part.push('…');
-            number + 1
+            part.extend(rest.take(MAX_PAGE_CHARS));
+            format!("from_line: {number} and from_char: {}", start + MAX_PAGE_CHARS)
         } else {
-            number
+            // `from_char` too, or a session could send the one it sent last.
+            format!("from_line: {number} and from_char: 1")
         };
-        part.push_str(&format!("\n[The page goes on. To read more, use from_line: {next}.]"));
+        part.push_str(&format!("\n[The page goes on. To read more, use {next}.]"));
         return part;
     }
     if part.is_empty() {
-        return if first > 1 { "[The page has no more lines.]".to_owned() } else { "[The page is empty.]".to_owned() };
+        let from_the_start = first_line == 1 && first_char == 1;
+        return if from_the_start { "[The page is empty.]" } else { "[The page has no more text.]" }.to_owned();
     }
     part
 }
@@ -594,35 +602,67 @@ mod tests {
         assert!(found.chars().count() < 600);
     }
 
+    /// Read a page as a session does: call again with what each note says,
+    /// until there is no note. The parts, without the notes.
+    fn read_in_parts(wiki: &TempWiki, page: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut arguments = json!({ "path": page });
+        loop {
+            assert!(parts.len() < 20, "the notes do not lead to the end of the page");
+            let part = wiki.call("wiki_read_page", arguments.clone()).unwrap();
+            assert!(part.chars().count() < MAX_PAGE_CHARS + 100);
+            let Some((text, note)) = part.split_once("\n[The page goes on. To read more, use ") else {
+                parts.push(part);
+                return parts;
+            };
+            parts.push(text.to_owned());
+            for argument in note.trim_end_matches(".]").split(" and ") {
+                let (name, value) = argument.split_once(": ").unwrap();
+                arguments[name] = json!(value.parse::<u64>().unwrap());
+            }
+        }
+    }
+
     #[test]
     fn a_long_page_is_read_in_parts_that_add_up_to_the_page() {
         let wiki = TempWiki::new("long");
         let page: String = (1..=2_000).map(|n| format!("line {n} of the log, with some words in it\n")).collect();
         wiki.write("log.md", &page);
 
-        let mut read = String::new();
-        let mut from_line = 1;
-        loop {
-            let part = wiki.call("wiki_read_page", json!({ "path": "log.md", "from_line": from_line })).unwrap();
-            assert!(part.chars().count() < MAX_PAGE_CHARS + 100);
-            let Some((text, rest)) = part.split_once("\n[The page goes on. To read more, use from_line: ") else {
-                read.push_str(&part);
-                break;
-            };
-            read.push_str(text);
-            from_line = rest.trim_end_matches(".]").parse::<u64>().unwrap();
-        }
-        assert_eq!(read, page);
+        let parts = read_in_parts(&wiki, "log.md");
+        assert!(parts.len() > 1);
+        // A part ends at the end of a line.
+        assert!(parts.iter().all(|part| part.ends_with('\n')));
+        assert_eq!(parts.concat(), page);
         assert_eq!(
             wiki.call("wiki_read_page", json!({ "path": "log.md", "from_line": 9_999 })).unwrap(),
-            "[The page has no more lines.]"
+            "[The page has no more text.]"
         );
     }
 
     #[test]
-    fn a_line_longer_than_a_part_is_cut_and_the_next_part_goes_on_after_it() {
-        let part = part_of(&format!("{}\nnext\n", "é".repeat(MAX_PAGE_CHARS + 5)), 1);
-        assert!(part.ends_with("…\n[The page goes on. To read more, use from_line: 2.]"));
+    fn no_text_of_a_line_longer_than_a_part_is_lost() {
+        let wiki = TempWiki::new("long-line");
+        let full = "é".repeat(MAX_PAGE_CHARS);
+        for page in [
+            format!("{full}the fact after the cut\nnext\n"),
+            // Over several parts, between short lines, and at the end of the page.
+            format!("first\n{full}{full}{full}end\nlast\n{full}tail"),
+            // The cut falls on the end of the line, and on the end of the page.
+            format!("{full}\nnext\n"),
+            format!("{full}{full}"),
+        ] {
+            wiki.write("wide.md", &page);
+            assert!(read_in_parts(&wiki, "wide.md").concat() == page, "{} characters", page.chars().count());
+        }
+    }
+
+    #[test]
+    fn a_place_past_the_end_of_a_line_is_the_start_of_the_next_one() {
+        assert_eq!(part_of("one\ntwo\n", 1, 99), "two\n");
+        assert_eq!(part_of("one\ntwo\n", 2, 99), "[The page has no more text.]");
+        assert_eq!(part_of("one\ntwo\n", 0, 0), "one\ntwo\n");
+        assert_eq!(part_of("", 1, 1), "[The page is empty.]");
     }
 
     #[test]
