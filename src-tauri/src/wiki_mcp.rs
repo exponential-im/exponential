@@ -1,0 +1,639 @@
+//! The local wiki as an MCP server, for a local agent's session (ADR-0091 §3).
+//!
+//! The shell binary has a second mode. Started as
+//!
+//! ```text
+//! exponential-beta --wiki-mcp --read-only --root <wiki folder>
+//! ```
+//!
+//! it opens no window. It answers MCP messages on stdin and stdout until stdin
+//! closes, so it ends with the CLI that started it. It shares nothing with the
+//! running app: the wiki root comes from the command line.
+//!
+//! Three rules:
+//!
+//!   * **Read only.** The tools list, search and read. There is no write tool
+//!     to ask for, and the mode does not start without `--read-only`.
+//!   * **Jailed.** Every path goes through `wiki::resolve`.
+//!   * **Pages only.** `resolve` keeps a path inside the folder, and the folder
+//!     also holds files that are not pages: `.git/config` can carry a
+//!     credential for the wiki's remote. A run works from text that teammates
+//!     wrote, so it reads what the page list shows and nothing else.
+//!
+//! The protocol is JSON-RPC 2.0, one message per line. The server needs four
+//! methods of it, which is less code than an MCP library would add.
+
+use std::ffi::OsString;
+use std::io::{BufRead, Write};
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::wiki::{self, WikiError};
+
+/// The name a session knows this server by.
+pub const SERVER_NAME: &str = "wiki";
+
+const MODE_FLAG: &str = "--wiki-mcp";
+const READ_ONLY_FLAG: &str = "--read-only";
+const ROOT_FLAG: &str = "--root";
+
+/// The protocol versions this server speaks, newest first. What it uses of the
+/// protocol is the same in all of them.
+const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// How much of a page one call returns. A CLI refuses a tool result that is
+/// too long, and the session then reads nothing. A longer page is read in
+/// parts.
+const MAX_PAGE_CHARS: usize = 20_000;
+/// How much of one matching line a search returns. A paragraph of markdown is
+/// often one line.
+const MAX_LINE_CHARS: usize = 400;
+/// How many pages one listing names.
+const MAX_LISTED_PAGES: usize = 1_000;
+
+/// How to start this server for one wiki.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WikiServer {
+    /// The shell's own binary.
+    pub binary: PathBuf,
+    pub root: PathBuf,
+}
+
+impl WikiServer {
+    /// The program and its arguments, or `None` when there is no wiki on this
+    /// device: a run never creates one.
+    ///
+    /// The root goes out as its full real path, because the server is started
+    /// in another directory.
+    pub fn read_only_command(&self) -> Option<(String, Vec<String>)> {
+        let root = self.root.canonicalize().ok().filter(|root| root.is_dir())?;
+        Some((
+            self.binary.to_str()?.to_owned(),
+            vec![
+                MODE_FLAG.to_owned(),
+                READ_ONLY_FLAG.to_owned(),
+                ROOT_FLAG.to_owned(),
+                root.to_str()?.to_owned(),
+            ],
+        ))
+    }
+}
+
+/// Run as the wiki server if the command line asks for it, and return the exit
+/// code. `None` means this is an ordinary start of the app.
+pub fn run_if_asked(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
+    let root = match root_from_args(args)? {
+        Ok(root) => root,
+        Err(message) => {
+            eprintln!("[wiki-mcp] {message}");
+            return Some(2);
+        }
+    };
+    match serve(&root, std::io::stdin().lock(), std::io::stdout().lock()) {
+        Ok(()) => Some(0),
+        Err(e) => {
+            eprintln!("[wiki-mcp] {e}");
+            Some(1)
+        }
+    }
+}
+
+/// The wiki root to serve. `None` when the arguments do not ask for this mode.
+fn root_from_args(args: impl IntoIterator<Item = OsString>) -> Option<Result<PathBuf, String>> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    if !args.iter().any(|arg| arg == MODE_FLAG) {
+        return None;
+    }
+    // A caller that leaves the flag out expects write tools. There are none.
+    if !args.iter().any(|arg| arg == READ_ONLY_FLAG) {
+        return Some(Err(format!("{MODE_FLAG} needs {READ_ONLY_FLAG}")));
+    }
+    let root = args.iter().position(|arg| arg == ROOT_FLAG).and_then(|at| args.get(at + 1)).map(PathBuf::from);
+    Some(match root {
+        Some(root) if root.is_absolute() => Ok(root),
+        _ => Err(format!("{MODE_FLAG} needs {ROOT_FLAG} with a full path")),
+    })
+}
+
+/// Answer messages until `input` ends.
+fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input.read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let answer = match serde_json::from_slice::<Value>(&line) {
+            Ok(message) => answer(root, &message),
+            Err(_) => Some(failure(&Value::Null, -32700, "the message is not valid JSON")),
+        };
+        if let Some(answer) = answer {
+            writeln!(output, "{answer}")?;
+            output.flush()?;
+        }
+    }
+}
+
+fn success(id: &Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn failure(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// The answer to one message, or `None` for a notification.
+fn answer(root: &Path, message: &Value) -> Option<Value> {
+    if !message.is_object() {
+        return Some(failure(&Value::Null, -32600, "the message is not a request"));
+    }
+    let id = message.get("id")?;
+    let params = message.get("params").unwrap_or(&Value::Null);
+    Some(match message.get("method").and_then(Value::as_str)? {
+        "initialize" => success(id, initialize(params)),
+        "ping" => success(id, json!({})),
+        "tools/list" => success(id, json!({ "tools": tools() })),
+        "tools/call" => {
+            let tool = params.get("name").and_then(Value::as_str).unwrap_or_default();
+            let arguments = params.get("arguments").unwrap_or(&Value::Null);
+            match call(root, tool, arguments) {
+                Some(Ok(text)) => success(id, json!({ "content": [{ "type": "text", "text": text }] })),
+                Some(Err(reason)) => {
+                    success(id, json!({ "content": [{ "type": "text", "text": reason }], "isError": true }))
+                }
+                None => failure(id, -32602, &format!("Unknown tool: {tool}")),
+            }
+        }
+        _ => failure(id, -32601, "the server does not have this method"),
+    })
+}
+
+fn initialize(params: &Value) -> Value {
+    let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
+    let version = PROTOCOL_VERSIONS.iter().find(|version| **version == asked).unwrap_or(&PROTOCOL_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": { "tools": {} },
+        "serverInfo": { "name": "exponential-wiki", "version": env!("CARGO_PKG_VERSION") },
+    })
+}
+
+fn tools() -> Value {
+    let tool = |name: &str, description: &str, properties: Value, required: Value| {
+        json!({
+            "name": name,
+            "description": description,
+            "inputSchema": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": false,
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        })
+    };
+    json!([
+        tool(
+            "wiki_list_pages",
+            "List the pages of the owner's local wiki, one path per line. `index.md` is the map: read it first.",
+            json!({}),
+            json!([]),
+        ),
+        tool(
+            "wiki_search",
+            "Find pages of the owner's local wiki by text or by file name. The query is matched as one phrase and \
+             capital letters do not matter, so one or two words find the most. Returns page paths with the lines \
+             that match.",
+            json!({ "query": { "type": "string", "description": "The word or phrase to find." } }),
+            json!(["query"]),
+        ),
+        tool(
+            "wiki_read_page",
+            "Read one page of the owner's local wiki. Pages link to each other as [[people/ada]], which is the page \
+             people/ada.md.",
+            json!({
+                "path": { "type": "string", "description": "The page's path in the wiki, such as people/ada.md." },
+                "from_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Read on from this line. Only for a page that was cut.",
+                },
+            }),
+            json!(["path"]),
+        ),
+    ])
+}
+
+/// Run one tool: its text, or why it could not. `None` for a tool this server
+/// does not have.
+fn call(root: &Path, tool: &str, arguments: &Value) -> Option<Result<String, String>> {
+    let text = |name: &str| {
+        arguments.get(name).and_then(Value::as_str).ok_or_else(|| format!("`{name}` is missing or is not text"))
+    };
+    let run: &dyn Fn() -> Result<String, String> = match tool {
+        "wiki_list_pages" => &|| list(root),
+        "wiki_search" => &|| search(root, text("query")?),
+        "wiki_read_page" => &|| {
+            let from_line = arguments.get("from_line").and_then(Value::as_u64).unwrap_or(1);
+            read(root, text("path")?, usize::try_from(from_line).unwrap_or(usize::MAX))
+        },
+        _ => return None,
+    };
+    // An unreadable folder lists as an empty one. To the session that would
+    // mean "the wiki knows nothing", so say what is wrong instead.
+    Some(std::fs::read_dir(root).map_err(|_| "the wiki folder cannot be read".to_owned()).and_then(|_| run()))
+}
+
+fn list(root: &Path) -> Result<String, String> {
+    let pages = wiki::list_pages(root)?;
+    if pages.is_empty() {
+        return Ok("The wiki has no pages.".to_owned());
+    }
+    let mut lines: Vec<String> = pages.iter().take(MAX_LISTED_PAGES).map(|page| page.path.clone()).collect();
+    if pages.len() > MAX_LISTED_PAGES {
+        lines.push(format!("[{} more pages are not listed. Use wiki_search.]", pages.len() - MAX_LISTED_PAGES));
+    }
+    Ok(lines.join("\n"))
+}
+
+fn search(root: &Path, query: &str) -> Result<String, String> {
+    let mut hits = wiki::search(root, query)?;
+    if hits.is_empty() {
+        return Ok("No page matches.".to_owned());
+    }
+    for line in hits.iter_mut().flat_map(|hit| hit.lines.iter_mut()) {
+        if line.chars().count() > MAX_LINE_CHARS {
+            *line = line.chars().take(MAX_LINE_CHARS).chain(std::iter::once('…')).collect();
+        }
+    }
+    serde_json::to_string(&hits).map_err(|e| e.to_string())
+}
+
+fn read(root: &Path, path: &str, from_line: usize) -> Result<String, String> {
+    let page = page_path(root, path)?;
+    Ok(part_of(&wiki::read_page(root, &page)?, from_line))
+}
+
+/// The path of an existing page, or why it is not one.
+fn page_path(root: &Path, path: &str) -> Result<String, WikiError> {
+    if path.trim().is_empty() {
+        return Err(WikiError::BadPath);
+    }
+    // `people/ada`, as a wikilink names it, is `people/ada.md`. This also means
+    // that only markdown files can be read.
+    let page = wiki::with_md_extension(path);
+    let real = wiki::resolve(root, &page)?.canonicalize().map_err(|_| WikiError::NotFound)?;
+    let root = root.canonicalize().map_err(|_| WikiError::NotFound)?;
+    let inside = real.strip_prefix(&root).map_err(|_| WikiError::OutsideWiki)?;
+    let hidden =
+        |part: Component| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.'));
+    if inside.components().any(hidden) {
+        // The page list does not show it, so it is not a page.
+        return Err(WikiError::NotFound);
+    }
+    Ok(page)
+}
+
+/// The page from `from_line` on, cut at the end of a line when it is long.
+fn part_of(content: &str, from_line: usize) -> String {
+    let first = from_line.max(1);
+    let mut part = String::new();
+    let mut length = 0;
+    for (number, line) in content.split_inclusive('\n').enumerate().skip(first - 1) {
+        let number = number + 1;
+        let line_length = line.chars().count();
+        if length + line_length <= MAX_PAGE_CHARS {
+            part.push_str(line);
+            length += line_length;
+            continue;
+        }
+        // One line that is longer than a whole part: give what fits and go on
+        // after it, or the session would ask for the same line again.
+        let next = if length == 0 {
+            part.extend(line.chars().take(MAX_PAGE_CHARS));
+            part.push('…');
+            number + 1
+        } else {
+            number
+        };
+        part.push_str(&format!("\n[The page goes on. To read more, use from_line: {next}.]"));
+        return part;
+    }
+    if part.is_empty() {
+        return if first > 1 { "[The page has no more lines.]".to_owned() } else { "[The page is empty.]".to_owned() };
+    }
+    part
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder that holds a wiki with two pages and a git config, and one
+    /// file beside the wiki that nothing may reach.
+    struct TempWiki(PathBuf);
+
+    const OUTSIDE: &str = "outside-the-wiki";
+    const IN_GIT: &str = "token-in-git-config";
+
+    impl TempWiki {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("exp-wiki-mcp-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let wiki = Self(dir);
+            wiki.write("index.md", "# Index\n\n- [[people/ada]]\n");
+            wiki.write("people/ada.md", "Ada prefers trains to planes.\n");
+            wiki.write(".git/config", IN_GIT);
+            wiki.write(".git/notes.md", IN_GIT);
+            wiki.write("../secret.md", OUTSIDE);
+            wiki
+        }
+
+        fn root(&self) -> PathBuf {
+            self.0.join("wiki")
+        }
+
+        fn write(&self, page: &str, content: &str) {
+            let path = self.root().join(page);
+            std::fs::create_dir_all(self.root()).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+
+        fn call(&self, tool: &str, arguments: Value) -> Result<String, String> {
+            call(&self.root(), tool, &arguments).expect("the server has this tool")
+        }
+
+        /// Every file under the folder with its content, to prove that nothing changed.
+        fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
+            fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+                for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk(&path, out);
+                    } else {
+                        out.push((path.clone(), std::fs::read(&path).unwrap()));
+                    }
+                }
+            }
+            let mut files = Vec::new();
+            walk(&self.0, &mut files);
+            files.sort();
+            files
+        }
+    }
+
+    impl Drop for TempWiki {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    /// Send lines and get the answers, as a client on the other end of stdio.
+    fn talk(root: &Path, lines: &[String]) -> Vec<Value> {
+        let mut output = Vec::new();
+        serve(root, lines.join("\n").as_bytes(), &mut output).unwrap();
+        String::from_utf8(output).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_client_connects_lists_the_tools_and_reads_a_page() {
+        let wiki = TempWiki::new("session");
+        let answers = talk(
+            &wiki.root(),
+            &[
+                json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize",
+                        "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }).to_string(),
+                json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
+                json!({ "jsonrpc": "2.0", "id": "a", "method": "tools/list" }).to_string(),
+                json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": { "name": "wiki_read_page", "arguments": { "path": "people/ada.md" } } }).to_string(),
+            ],
+        );
+
+        assert_eq!(answers.len(), 3, "a notification gets no answer");
+        assert_eq!(answers[0]["id"], 0);
+        assert_eq!(answers[0]["result"]["protocolVersion"], "2025-06-18");
+        assert!(answers[0]["result"]["capabilities"]["tools"].is_object());
+        assert_eq!(answers[1]["id"], "a");
+        assert_eq!(
+            answers[2]["result"],
+            json!({ "content": [{ "type": "text", "text": "Ada prefers trains to planes.\n" }] })
+        );
+    }
+
+    #[test]
+    fn a_client_with_an_unknown_protocol_version_is_offered_the_newest_one() {
+        assert_eq!(initialize(&json!({ "protocolVersion": "2099-01-01" }))["protocolVersion"], PROTOCOL_VERSIONS[0]);
+        assert_eq!(initialize(&Value::Null)["protocolVersion"], PROTOCOL_VERSIONS[0]);
+    }
+
+    #[test]
+    fn a_bad_message_is_answered_and_the_server_goes_on() {
+        let wiki = TempWiki::new("bad-message");
+        let answers = talk(
+            &wiki.root(),
+            &[
+                "not json".to_owned(),
+                "[]".to_owned(),
+                String::new(),
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" }).to_string(),
+                json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "nope" } }).to_string(),
+                json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }).to_string(),
+            ],
+        );
+        let codes: Vec<Option<i64>> = answers.iter().map(|answer| answer["error"]["code"].as_i64()).collect();
+        assert_eq!(codes, [Some(-32700), Some(-32600), Some(-32601), Some(-32602), None]);
+    }
+
+    #[test]
+    fn the_only_tools_are_the_three_that_read() {
+        let listed: Vec<String> = tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| {
+                assert_eq!(tool["annotations"]["readOnlyHint"], true);
+                tool["name"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(listed, ["wiki_list_pages", "wiki_search", "wiki_read_page"]);
+    }
+
+    #[test]
+    fn a_write_tool_asked_for_by_name_does_not_exist_and_changes_nothing() {
+        let wiki = TempWiki::new("read-only");
+        let before = wiki.snapshot();
+        let arguments = json!({
+            "path": "index.md", "content": "overwritten", "from": "index.md", "to": "moved.md", "message": "m",
+        });
+        for tool in ["wiki_write_page", "wiki_delete_page", "wiki_rename_page", "wiki_commit_turn", "wiki_init"] {
+            assert!(call(&wiki.root(), tool, &arguments).is_none(), "{tool}");
+        }
+        wiki.call("wiki_list_pages", json!({})).unwrap();
+        wiki.call("wiki_search", json!({ "query": "ada" })).unwrap();
+        wiki.call("wiki_read_page", json!({ "path": "index.md" })).unwrap();
+        wiki.call("wiki_read_page", json!({ "path": "not-there.md" })).unwrap_err();
+        assert_eq!(wiki.snapshot(), before);
+    }
+
+    #[test]
+    fn no_path_leads_out_of_the_wiki() {
+        let wiki = TempWiki::new("jail");
+        let absolute = wiki.0.join("secret.md");
+        for path in ["../secret.md", "people/../../secret.md", "../secret", absolute.to_str().unwrap(), "/etc/hosts", ""] {
+            let refused = wiki.call("wiki_read_page", json!({ "path": path })).unwrap_err();
+            assert!(!refused.contains(OUTSIDE), "{path}");
+            // The refusal does not say where the wiki is.
+            assert!(!refused.contains(wiki.0.to_str().unwrap()), "{path}: {refused}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_points_out_of_the_wiki_is_not_read_listed_or_searched() {
+        let wiki = TempWiki::new("symlink");
+        std::os::unix::fs::symlink(wiki.0.join("secret.md"), wiki.root().join("page-link.md")).unwrap();
+        let folder = wiki.0.join("private");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("salary.md"), OUTSIDE).unwrap();
+        std::os::unix::fs::symlink(&folder, wiki.root().join("folder-link")).unwrap();
+
+        for path in ["page-link.md", "folder-link/salary.md"] {
+            wiki.call("wiki_read_page", json!({ "path": path })).unwrap_err();
+        }
+        assert_eq!(wiki.call("wiki_list_pages", json!({})).unwrap(), "index.md\npeople/ada.md");
+        // Not by content, and not by the name of a file outside.
+        for query in [OUTSIDE, "salary"] {
+            assert_eq!(wiki.call("wiki_search", json!({ "query": query })).unwrap(), "No page matches.");
+        }
+    }
+
+    #[test]
+    fn files_that_are_not_pages_cannot_be_read() {
+        let wiki = TempWiki::new("not-pages");
+        wiki.write("notes.txt", "plain");
+        for path in [".git/config", ".git/notes.md", "./.git/notes", ".GIT/notes.md", "notes.txt"] {
+            assert_eq!(
+                wiki.call("wiki_read_page", json!({ "path": path })).unwrap_err(),
+                "no such page",
+                "{path}"
+            );
+        }
+        assert_eq!(wiki.call("wiki_search", json!({ "query": IN_GIT })).unwrap(), "No page matches.");
+    }
+
+    #[test]
+    fn a_page_can_be_named_as_a_wikilink_names_it() {
+        let wiki = TempWiki::new("wikilink");
+        assert_eq!(
+            wiki.call("wiki_read_page", json!({ "path": "people/ada" })).unwrap(),
+            "Ada prefers trains to planes.\n"
+        );
+    }
+
+    #[test]
+    fn a_search_returns_the_pages_and_their_lines() {
+        let wiki = TempWiki::new("search");
+        let found: Value =
+            serde_json::from_str(&wiki.call("wiki_search", json!({ "query": "TRAINS" })).unwrap()).unwrap();
+        assert_eq!(
+            found,
+            json!([{ "path": "people/ada.md", "pathMatched": false, "lines": ["Ada prefers trains to planes."] }])
+        );
+
+        wiki.write("long.md", &format!("trains {}", "é".repeat(5_000)));
+        let found = wiki.call("wiki_search", json!({ "query": "trains é" })).unwrap();
+        assert!(found.chars().count() < 600);
+    }
+
+    #[test]
+    fn a_long_page_is_read_in_parts_that_add_up_to_the_page() {
+        let wiki = TempWiki::new("long");
+        let page: String = (1..=2_000).map(|n| format!("line {n} of the log, with some words in it\n")).collect();
+        wiki.write("log.md", &page);
+
+        let mut read = String::new();
+        let mut from_line = 1;
+        loop {
+            let part = wiki.call("wiki_read_page", json!({ "path": "log.md", "from_line": from_line })).unwrap();
+            assert!(part.chars().count() < MAX_PAGE_CHARS + 100);
+            let Some((text, rest)) = part.split_once("\n[The page goes on. To read more, use from_line: ") else {
+                read.push_str(&part);
+                break;
+            };
+            read.push_str(text);
+            from_line = rest.trim_end_matches(".]").parse::<u64>().unwrap();
+        }
+        assert_eq!(read, page);
+        assert_eq!(
+            wiki.call("wiki_read_page", json!({ "path": "log.md", "from_line": 9_999 })).unwrap(),
+            "[The page has no more lines.]"
+        );
+    }
+
+    #[test]
+    fn a_line_longer_than_a_part_is_cut_and_the_next_part_goes_on_after_it() {
+        let part = part_of(&format!("{}\nnext\n", "é".repeat(MAX_PAGE_CHARS + 5)), 1);
+        assert!(part.ends_with("…\n[The page goes on. To read more, use from_line: 2.]"));
+    }
+
+    #[test]
+    fn a_wiki_that_cannot_be_read_is_an_error_and_not_an_empty_wiki() {
+        let gone = std::env::temp_dir().join("exp-wiki-mcp-does-not-exist");
+        for tool in ["wiki_list_pages", "wiki_search", "wiki_read_page"] {
+            let refused = call(&gone, tool, &json!({ "query": "x", "path": "x" })).unwrap().unwrap_err();
+            assert_eq!(refused, "the wiki folder cannot be read");
+        }
+    }
+
+    #[test]
+    fn an_argument_that_is_missing_says_which_one() {
+        let wiki = TempWiki::new("arguments");
+        assert!(wiki.call("wiki_search", json!({})).unwrap_err().contains("`query`"));
+        assert!(wiki.call("wiki_read_page", json!({ "path": 5 })).unwrap_err().contains("`path`"));
+    }
+
+    #[test]
+    fn the_command_line_decides_the_mode() {
+        // An ordinary start of the app, also with an argument macOS adds.
+        assert!(root_from_args(args(&["exponential-beta"])).is_none());
+        assert!(root_from_args(args(&["exponential-beta", "-psn_0_12345"])).is_none());
+
+        let full = args(&["exponential-beta", "--wiki-mcp", "--read-only", "--root", "/wiki"]);
+        assert_eq!(root_from_args(full), Some(Ok(PathBuf::from("/wiki"))));
+
+        for incomplete in [
+            // Without the flag a caller expects write tools.
+            vec!["exponential-beta", "--wiki-mcp", "--root", "/wiki"],
+            vec!["exponential-beta", "--wiki-mcp", "--read-only"],
+            vec!["exponential-beta", "--wiki-mcp", "--read-only", "--root"],
+            vec!["exponential-beta", "--wiki-mcp", "--read-only", "--root", "wiki"],
+        ] {
+            assert!(matches!(root_from_args(args(&incomplete)), Some(Err(_))), "{incomplete:?}");
+        }
+    }
+
+    #[test]
+    fn the_command_it_writes_is_the_command_it_reads() {
+        let wiki = TempWiki::new("command");
+        let server = WikiServer { binary: PathBuf::from("/Applications/Shell"), root: wiki.root() };
+        let (program, arguments) = server.read_only_command().unwrap();
+        assert_eq!(program, "/Applications/Shell");
+        let real = wiki.root().canonicalize().unwrap();
+        assert_eq!(root_from_args(arguments.into_iter().map(OsString::from)), Some(Ok(real)));
+
+        // No wiki on this device: nothing to serve, and nothing is created.
+        let none = WikiServer { root: wiki.0.join("no-wiki"), ..server };
+        assert_eq!(none.read_only_command(), None);
+        assert!(!none.root.exists());
+    }
+}

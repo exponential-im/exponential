@@ -86,7 +86,7 @@ pub fn resolve_root_for_launch(stored: Option<String>) -> RootChoice {
     RootChoice { root, persist: true }
 }
 
-fn current_root(state: &WikiRoot) -> PathBuf {
+pub fn current_root(state: &WikiRoot) -> PathBuf {
     state
         .0
         .lock()
@@ -339,14 +339,19 @@ fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult
         if name.starts_with('.') {
             continue;
         }
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|_| WikiError::OutsideWiki)?
+            .to_string_lossy()
+            .into_owned();
+        // A link that leads out of the wiki is not part of it. Reading it is
+        // refused, and its file names are not the wiki's to show either.
+        if resolve(root, &rel).is_err() {
+            continue;
+        }
         if path.is_dir() {
             collect_pages(root, &path, out)?;
         } else if path.extension().is_some_and(|e| e == "md") {
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|_| WikiError::OutsideWiki)?
-                .to_string_lossy()
-                .into_owned();
             let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
             out.push(WikiPage { path: rel, bytes });
         }
@@ -607,7 +612,7 @@ fn prune_empty_parent(root: &Path, page: &Path) {
 }
 
 /// `people/ada` → `people/ada.md`, leaving an existing extension alone.
-fn with_md_extension(rel: &str) -> String {
+pub fn with_md_extension(rel: &str) -> String {
     let trimmed = rel.trim();
     if trimmed.ends_with(".md") {
         trimmed.to_string()

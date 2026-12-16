@@ -89,8 +89,11 @@ How it works, from the owner's side:
    seconds and works one run at a time. A notification names the Action it
    picked up.
 4. The run's `claude -p` process works in a new, empty directory in the app's
-   cache. It has two tools and no others: the app's MCP server and web search.
-   The owner's settings, hooks, skills and other MCP servers are not loaded.
+   cache. It has three sets of tools and no others: the app's MCP server, web
+   search, and the local wiki to read. The owner's settings, hooks, skills and
+   other MCP servers are not loaded. The CLI waits up to 30 seconds for the
+   servers to connect. A run without the app's server fails; a run without the
+   wiki server goes on.
 5. The pill on the Action shows the tool count. Cancel there stops the process.
 
 Three rules the code keeps:
@@ -103,6 +106,28 @@ Three rules the code keeps:
 - The CLI process does not outlive the app. Quitting stops it and sends no
   `finish`: the app's sweep ends the run.
 
+### How a run reads the wiki
+
+The shell binary has a second mode, which opens no window and serves the wiki as
+an MCP server on stdin and stdout (`src/wiki_mcp.rs`):
+
+```bash
+exponential-beta --wiki-mcp --read-only --root /full/path/to/wiki
+```
+
+The runner puts this command in each run's MCP config, and the CLI starts it. A
+device without a wiki folder gets no wiki tools, and a run never creates one.
+
+- The tools are `wiki_list_pages`, `wiki_search` and `wiki_read_page`. There is
+  no write tool, and the mode does not start without `--read-only`.
+- A session reads pages only. `.git/config` is inside the folder and can hold a
+  credential, so hidden files and files that are not markdown are refused.
+- The transcript that goes to the app names the page that was read. It never
+  carries the text of the tool's answer (`src/local_agent/events.rs`).
+- The session is told never to quote the wiki where other people can read it.
+  Nothing enforces that: a comment is not checked for wiki text.
+- What a session reads goes to the CLI's vendor, as everything in a session does.
+
 To try it against a local app without the window, with a signed-in CLI:
 
 ```bash
@@ -110,6 +135,9 @@ LOCAL_AGENT_SMOKE_URL=http://localhost:3000 \
 LOCAL_AGENT_SMOKE_KEY_FILE=/path/to/runner-key.txt \
   cargo test live_smoke -- --ignored --nocapture
 ```
+
+Run `cargo build` first and add `LOCAL_AGENT_SMOKE_WIKI=/path/to/wiki` to let the
+runs read that wiki.
 
 It claims every queued run of that key's Assistant and works each with the real
 CLI, on the plan the CLI is signed in to. Two more ignored tests look at this

@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::driver::{
-    AgentEvent, Driver, DriverInfo, DriverState, McpServer, Next, Session, Stopper, TurnRequest, Usage,
+    AgentEvent, Driver, DriverInfo, DriverState, McpServer, McpTransport, Next, Session, Stopper, TurnRequest, Usage,
 };
 
 const BINARY: &str = "claude";
@@ -41,10 +41,15 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much of the CLI's stderr an error message carries.
 const STDERR_TAIL: usize = 2000;
 
-/// Set in some environments to start the first turn before the MCP servers
-/// have connected. A run needs its tools from the first turn, so the child
-/// never gets it.
-const NONBLOCKING_MCP_ENV: &str = "MCP_CONNECTION_NONBLOCKING";
+/// Whether the CLI starts the first turn before the MCP servers have
+/// connected. A run needs its tools from the first turn. Unset is not enough:
+/// 2.1.218 then gives up on a server after two to three seconds, and a run
+/// fails on an app that was slow to answer its first request.
+const NONBLOCKING_MCP_ENV: (&str, &str) = ("MCP_CONNECTION_NONBLOCKING", "false");
+
+/// How long that wait lasts, in milliseconds. The CLI's own limit let a server
+/// that took 8 seconds go.
+const MCP_CONNECT_WAIT_ENV: (&str, &str) = ("MCP_CONNECT_TIMEOUT_MS", "30000");
 
 /// The CLI can hold MCP tools back and hand them out through a built-in
 /// search tool. `--tools` removes that built-in with the rest, and the session
@@ -221,15 +226,17 @@ pub(super) fn mcp_config(request: &TurnRequest) -> Value {
         .mcp_servers
         .iter()
         .map(|server| {
-            let headers: serde_json::Map<String, Value> = server
-                .headers
-                .iter()
-                .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-                .collect();
-            (
-                server.name.clone(),
-                json!({ "type": "http", "url": server.url, "headers": headers }),
-            )
+            let config = match &server.transport {
+                McpTransport::Http { url, headers } => {
+                    let headers: serde_json::Map<String, Value> =
+                        headers.iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect();
+                    json!({ "type": "http", "url": url, "headers": headers })
+                }
+                McpTransport::Stdio { command, args } => {
+                    json!({ "type": "stdio", "command": command, "args": args })
+                }
+            };
+            (server.name.clone(), config)
         })
         .collect();
     json!({ "mcpServers": servers })
@@ -360,10 +367,14 @@ pub(super) struct StreamParser {
 }
 
 impl StreamParser {
-    /// A parser for a session that needs every one of `servers` connected.
+    /// A parser for a session that needs the required ones of `servers`.
     pub(super) fn requiring(servers: &[McpServer]) -> Self {
         Self {
-            required_servers: servers.iter().map(|server| server.name.clone()).collect(),
+            required_servers: servers
+                .iter()
+                .filter(|server| server.required)
+                .map(|server| server.name.clone())
+                .collect(),
             ..Self::default()
         }
     }
@@ -550,7 +561,8 @@ fn command_for(located: &Located, request: &TurnRequest, files: &SessionFiles) -
         .current_dir(&request.cwd)
         .env("PATH", &located.path_env)
         .env(TOOL_SEARCH_ENV.0, TOOL_SEARCH_ENV.1)
-        .env_remove(NONBLOCKING_MCP_ENV);
+        .env(NONBLOCKING_MCP_ENV.0, NONBLOCKING_MCP_ENV.1)
+        .env(MCP_CONNECT_WAIT_ENV.0, MCP_CONNECT_WAIT_ENV.1);
     command
 }
 
@@ -721,8 +733,11 @@ mod tests {
             prompt: "Do the work.".to_owned(),
             mcp_servers: vec![McpServer {
                 name: "exponential".to_owned(),
-                url: "http://localhost:3000/api/mcp".to_owned(),
-                headers: vec![("Authorization".to_owned(), "Bearer exp_agent_test".to_owned())],
+                required: true,
+                transport: McpTransport::Http {
+                    url: "http://localhost:3000/api/mcp".to_owned(),
+                    headers: vec![("Authorization".to_owned(), "Bearer exp_agent_test".to_owned())],
+                },
             }],
             cwd: PathBuf::from("/tmp/run/scratch"),
             private_dir: PathBuf::from("/tmp/run"),
@@ -859,6 +874,39 @@ mod tests {
         );
     }
 
+    /// The request of a run on a device that has a wiki.
+    fn request_with_wiki() -> TurnRequest {
+        let mut request = request();
+        request.mcp_servers.push(McpServer {
+            name: "wiki".to_owned(),
+            required: false,
+            transport: McpTransport::Stdio {
+                command: "/Applications/Shell".to_owned(),
+                args: vec!["--wiki-mcp".to_owned(), "--read-only".to_owned()],
+            },
+        });
+        request
+    }
+
+    #[test]
+    fn a_server_the_cli_starts_itself_is_a_stdio_entry_and_its_tools_are_allowed() {
+        let request = request_with_wiki();
+        assert_eq!(
+            mcp_config(&request)["mcpServers"]["wiki"],
+            json!({ "type": "stdio", "command": "/Applications/Shell", "args": ["--wiki-mcp", "--read-only"] })
+        );
+        assert_eq!(allowed_tools(&request), "mcp__exponential,mcp__wiki,WebSearch");
+    }
+
+    #[test]
+    fn a_server_the_run_can_do_without_does_not_stop_it() {
+        let mut parser = StreamParser::requiring(&request_with_wiki().mcp_servers);
+        let init = r#"{"type":"system","subtype":"init","session_id":"s","mcp_servers":[
+            {"name":"exponential","status":"connected"},{"name":"wiki","status":"failed"}]}"#;
+        assert!(parser.feed(init).is_empty());
+        assert!(!parser.must_stop);
+    }
+
     #[test]
     fn the_argument_list_locks_the_session_down() {
         let args = build_args(&request(), Path::new("/tmp/run/mcp.json"), Path::new("/tmp/run/system-prompt.md"));
@@ -913,9 +961,10 @@ mod tests {
         assert!(env.contains(&(OsStr::new("PATH"), Some(OsStr::new("/Users/me/.local/bin:/usr/bin")))));
         // Tools load before the first turn, and the turn waits for them.
         assert!(env.contains(&(OsStr::new("ENABLE_TOOL_SEARCH"), Some(OsStr::new("false")))));
-        assert!(env.contains(&(OsStr::new("MCP_CONNECTION_NONBLOCKING"), None)));
+        assert!(env.contains(&(OsStr::new("MCP_CONNECTION_NONBLOCKING"), Some(OsStr::new("false")))));
+        assert!(env.contains(&(OsStr::new("MCP_CONNECT_TIMEOUT_MS"), Some(OsStr::new("30000")))));
         // Nothing else is set or taken away: the rest is the user's own.
-        assert_eq!(env.len(), 3);
+        assert_eq!(env.len(), 4);
         drop(files);
         std::fs::remove_dir_all(&dir).unwrap();
     }

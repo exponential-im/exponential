@@ -37,30 +37,48 @@ impl DriverState {
     }
 }
 
-/// One MCP server the session may reach, over HTTP.
-#[derive(Clone, PartialEq, Eq)]
+/// One MCP server the session may reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpServer {
     pub name: String,
-    pub url: String,
-    /// Request headers. They carry the runner key, so they never reach a log.
-    pub headers: Vec<(String, String)>,
+    /// The session cannot do its work without this server. When it does not
+    /// connect, the driver stops the session and says why.
+    pub required: bool,
+    pub transport: McpTransport,
 }
 
-impl std::fmt::Debug for McpServer {
+/// How the CLI reaches an MCP server.
+#[derive(Clone, PartialEq, Eq)]
+pub enum McpTransport {
+    Http {
+        url: String,
+        /// Request headers. They carry the runner key, so they never reach a log.
+        headers: Vec<(String, String)>,
+    },
+    /// A program the CLI starts and talks to on stdin and stdout.
+    Stdio { command: String, args: Vec<String> },
+}
+
+impl std::fmt::Debug for McpTransport {
     /// Redacted on purpose: the headers hold the runner key.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("McpServer")
-            .field("name", &self.name)
-            .field("url", &self.url)
-            .field("headers", &format_args!("<{} redacted>", self.headers.len()))
-            .finish()
+        match self {
+            Self::Http { url, headers } => f
+                .debug_struct("Http")
+                .field("url", url)
+                .field("headers", &format_args!("<{} redacted>", headers.len()))
+                .finish(),
+            Self::Stdio { command, args } => {
+                f.debug_struct("Stdio").field("command", command).field("args", args).finish()
+            }
+        }
     }
 }
 
 /// One turn for the CLI to work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRequest {
-    /// The persona and the scope's AI instructions.
+    /// The persona, the scope's AI instructions and the runner's own rules.
     pub system_prompt: String,
     /// The brief.
     pub prompt: String,
