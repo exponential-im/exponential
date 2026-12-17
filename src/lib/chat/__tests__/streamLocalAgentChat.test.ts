@@ -118,7 +118,7 @@ describe('localTurnFrom', () => {
         { role: 'system', content: 'They are on the Goals page.' },
         { role: 'assistant', content: "Hey! I'm Aria." },
         { role: 'user', content: 'I like tea.' },
-        { role: 'assistant', content: 'Noted.', onDevice: true },
+        { role: 'assistant', content: 'Noted.', deviceKeyId: 'key_1' },
         { role: 'user', content: 'What do I like?' },
       ],
       'You are Aria.',

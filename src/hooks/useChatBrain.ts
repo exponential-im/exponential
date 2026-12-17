@@ -7,7 +7,7 @@ import { getLocalAgentBridge, type LocalAgentStatus } from "~/lib/localAgent";
 /** What this device's shell says about its local agent. Null where there is none. */
 export const LOCAL_AGENT_STATUS_KEY = ["local-agent", "status"] as const;
 
-const statusQuery = {
+export const localAgentStatusQuery = {
   queryKey: LOCAL_AGENT_STATUS_KEY,
   queryFn: async (): Promise<LocalAgentStatus | null> => {
     // A shell build from before the local agent has no such command.
@@ -39,11 +39,11 @@ export function useChatBrain(assistant: BrainAssistant | null | undefined): {
   // Only an Assistant on "My machine" needs the shell: asking it starts the CLI.
   const runsLocally = isOnMyMachine(assistant);
   // The owner signs in to the CLI in Terminal, then comes back to this window.
-  const { data: status } = useQuery({ ...statusQuery, enabled: runsLocally, refetchOnWindowFocus: true });
+  const { data: status } = useQuery({ ...localAgentStatusQuery, enabled: runsLocally, refetchOnWindowFocus: true });
 
   const resolveBrain = useCallback(
     async (asked: BrainAssistant | null) =>
-      isOnMyMachine(asked) ? chooseBrain(asked, await queryClient.fetchQuery(statusQuery)) : HOSTED_BRAIN,
+      isOnMyMachine(asked) ? chooseBrain(asked, await queryClient.fetchQuery(localAgentStatusQuery)) : HOSTED_BRAIN,
     [queryClient],
   );
   const forgetBrain = useCallback(

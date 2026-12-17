@@ -40,10 +40,12 @@ import { reportHandledError } from '~/lib/reportHandledError';
 import { cardFromToolCalls } from '~/lib/chat/cardFromToolCalls';
 import { streamChatResponse, type ChatStreamUpdate } from '~/lib/chat/streamChatResponse';
 import { createLocalWikiStreamer, streamLocalWikiChat } from '~/lib/chat/streamLocalWikiChat';
-import { localTurnFrom, streamLocalAgentChat, type LocalTurnMessage } from '~/lib/chat/streamLocalAgentChat';
-import { markTurnOnDevice } from '~/lib/chat/localConversation';
+import { localTurnFrom, streamLocalAgentChat, type LocalAgentTurnRecord, type LocalTurnMessage } from '~/lib/chat/streamLocalAgentChat';
+import { LOCAL_AGENT_PLATFORM, localAgentSource, markTurnOnDevice } from '~/lib/chat/localConversation';
 import { HOSTED_BRAIN } from '~/lib/chat/chatBrain';
 import { useChatBrain } from '~/hooks/useChatBrain';
+import { useConversationDevice } from '~/hooks/useConversationDevice';
+import { ConversationElsewhere } from '~/app/_components/agent/ConversationElsewhere';
 import { getLocalAgentBridge } from '~/lib/localAgent';
 import {
   LOCAL_WIKI_AGENT_ID,
@@ -483,7 +485,11 @@ interface ManyChatProps {
 
 export default function ManyChat({ initialMessages, githubSettings, buttons, projectId: projectIdProp, workspaceId: workspaceIdProp, initialInput, defaultAgentId }: ManyChatProps) {
   // Get messages, conversationId, and page context from context to persist across navigation
-  const { messages, setMessages, conversationId, setConversationId, pageContext, isOpen, pendingPrompt, pendingContext, consumePendingPrompt } = useAgentModal();
+  const { messages, setMessages, conversationId, setConversationId, pageContext, isOpen, pendingPrompt, pendingContext, consumePendingPrompt, clearChat } = useAgentModal();
+  // A conversation that another device has can only be read here (ADR-0091).
+  const conversationDevice = useConversationDevice();
+  const conversationIdRef = useRef(conversationId);
+  conversationIdRef.current = conversationId;
   const { workspaceId: urlWorkspaceId } = useWorkspace();
   // A page that names its own workspace wins over the provider's value: on a
   // route with no workspace slug (/recording/<id>) the provider falls back to
@@ -730,7 +736,10 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   // Server-side /api/chat/stream now logs interactions (with full token/cache
   // data) and surfaces the row id back via the meta frame. The previous
   // client-side logInteraction.mutateAsync was removed to fix double-logging.
+  // A turn on the person's own device is the exception: no server sees it, so
+  // the page stores it (see storeLocalTurn).
   const startConversation = api.aiInteraction.startConversation.useMutation();
+  const logInteraction = api.aiInteraction.logInteraction.useMutation();
 
   // ── Voice mode (live WebRTC speech-to-speech) ──────────────────────
   // A separate, deliberate mode alongside the dictation mic below — that
@@ -1032,6 +1041,12 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       return;
     }
     if (!pendingPrompt || !conversationId || didSeedRef.current) return;
+    if (conversationDevice.place === 'unknown') return;
+    if (conversationDevice.place === 'elsewhere') {
+      // The open conversation cannot take the prompt, so it starts a new one.
+      clearChat();
+      return;
+    }
     didSeedRef.current = true;
     const seeded = pendingPrompt;
     const seededContext = pendingContext ?? undefined;
@@ -1042,7 +1057,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
     }, 0);
     // handleSubmit intentionally omitted — it's a stable closure over current state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, pendingPrompt, pendingContext, consumePendingPrompt, conversationId]);
+  }, [isOpen, pendingPrompt, pendingContext, consumePendingPrompt, conversationId, conversationDevice.place, clearChat]);
 
   // Handle input changes and autocomplete
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -1186,6 +1201,54 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
     }
   };
 
+  /**
+   * Store a turn this device worked, so the conversation can be read again here
+   * and on other devices. Returns the row's id for the feedback buttons. The
+   * answer is on screen already, so a turn that cannot be stored is reported
+   * and is not a failed turn.
+   */
+  const storeLocalTurn = async (
+    result: ChatStreamUpdate,
+    where: LocalAgentTurnRecord,
+    turn: { userMessage: string; agentId?: string; agentName: string; responseTime: number },
+  ): Promise<string | undefined> => {
+    const { inputTokens, outputTokens, model } = where;
+    try {
+      const { interactionId } = await logInteraction.mutateAsync({
+        ...turn,
+        platform: LOCAL_AGENT_PLATFORM,
+        sourceId: localAgentSource(where),
+        conversationId,
+        // What the tools answered stays on the device: only their names go along.
+        aiResponse: result.displayText.trim() || 'Finished without a written answer.',
+        toolsUsed: result.toolCalls.map((call) => call.name),
+        model: model ?? undefined,
+        messageType: 'question',
+        projectId,
+        workspaceId: workspaceId ?? undefined,
+        pageContextType: pageContext?.pageType,
+        ...(inputTokens !== null && outputTokens !== null
+          ? {
+              tokenUsage: {
+                prompt: inputTokens,
+                completion: outputTokens,
+                total: inputTokens + outputTokens,
+                // The owner's own plan paid for it.
+                cost: 0,
+                modelId: model ?? undefined,
+              },
+            }
+          : {}),
+      });
+      void utils.aiInteraction.getConversationList.invalidate();
+      void utils.aiInteraction.getConversationHistory.invalidate({ conversationId });
+      return interactionId;
+    } catch (error) {
+      reportHandledError(error, { area: 'local-agent-store-turn', context: { conversationId } });
+      return undefined;
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent | null, overrideText?: string, extraContext?: string, attempt = 0) => {
     e?.preventDefault();
     const text = overrideText ?? input;
@@ -1198,6 +1261,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
     // typed stream mutates the last AI message in place, which would race with
     // voice transcripts being appended to the same thread. End voice mode to type.
     if (!text.trim() || voiceActive) return;
+    if (conversationDevice.place === 'elsewhere' || conversationDevice.place === 'unknown') return;
 
     if (!isRetry) {
       const userMessage: Message = { type: 'human', content: text };
@@ -1307,11 +1371,11 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // Include all prior user/assistant messages (skip system, skip the empty AI placeholder we just added)
       for (const msg of messages) {
         if (msg.type === 'human') {
-          coreMessages.push({ role: 'user', content: msg.content, onDevice: msg.onDevice });
+          coreMessages.push({ role: 'user', content: msg.content, deviceKeyId: msg.deviceKeyId });
         } else if (msg.type === 'ai' && msg.content && !msg.failure) {
           // Skip failed/incomplete assistant bubbles — on a retry the trailing
           // one is still in state, but its partial text isn't a real prior turn.
-          coreMessages.push({ role: 'assistant', content: msg.content, onDevice: msg.onDevice });
+          coreMessages.push({ role: 'assistant', content: msg.content, deviceKeyId: msg.deviceKeyId });
         }
       }
 
@@ -1409,7 +1473,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       const brain = targetAgentId === 'assistantAgent' ? await resolveBrain(assistant) : HOSTED_BRAIN;
       const localAgent = brain.kind === 'local' ? getLocalAgentBridge() : null;
 
-      const streamResult = brain.kind === 'local' && localAgent
+      const streamResult: ChatStreamUpdate & { turn?: LocalAgentTurnRecord } = brain.kind === 'local' && localAgent
         ? await (async () => {
             const serverPrompt = await utils.assistant.getLocalChatPrompt.fetch(
               { workspaceId: workspaceId ?? undefined, projectId, timezone: browserTimeZone() },
@@ -1447,10 +1511,25 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
           })()
         : await streamChatResponse(streamPayload, { onUpdate: renderUpdate });
       const fullResponse = streamResult.displayText;
-      const interactionId = streamResult.interactionId;
+      const localTurn = streamResult.turn;
+      const hasAnswer = fullResponse.trim() !== '' || streamResult.toolCalls.length > 0;
+      let interactionId = streamResult.interactionId;
+      if (localTurn) {
+        // The person may have opened another conversation while this one worked.
+        if (conversationIdRef.current === conversationId) {
+          setMessages(prev => markTurnOnDevice(prev, localTurn.keyId));
+        }
+        if (hasAnswer) {
+          interactionId = await storeLocalTurn(streamResult, localTurn, {
+            userMessage: messageToSend,
+            agentId: targetAgentId,
+            agentName,
+            responseTime: Date.now() - startTime,
+          });
+        }
+      }
 
       setIsStreaming(false);
-      if (brain.kind === 'local') setMessages(markTurnOnDevice);
 
       // Agent writes leave sibling views (each with its own React Query cache)
       // stale until reload. The rule registry maps the tools that just ran to the
@@ -1481,7 +1560,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       const responseTime = Date.now() - startTime;
       // A turn that did tool work but produced no prose is NOT empty —
       // the user sees those calls in the ToolActivity row.
-      const isEmptyResponse = fullResponse.trim() === '' && streamResult.toolCalls.length === 0;
+      const isEmptyResponse = !hasAnswer;
 
       // Debug: log what we received back
       console.log('📥 [Mastra → ManyChat] Response:', {
@@ -1666,6 +1745,9 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       <MessageList messages={messages} conversationId={conversationId} isStreaming={isStreaming} onRetry={retryTurn} />
       
       {/* Enhanced Input Area */}
+      {conversationDevice.place === 'elsewhere' ? (
+        <ConversationElsewhere deviceName={conversationDevice.deviceName} onNewThread={clearChat} />
+      ) : (
       <div className="flex-shrink-0 bg-surface-primary backdrop-blur-lg border-t border-border-primary p-4">
         {(voiceActive || voice.permissionDenied || voice.lastError || voice.needsResume) && (
           <div className="mb-2">
@@ -1850,6 +1932,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
           </div>
         )}
       </div>
+      )}
         </>
       )}
 

@@ -382,6 +382,14 @@ pub fn local_agent_chat_turn(
     })
 }
 
+/// Whether a session of the CLI on this device has this conversation. The page
+/// asks, because a conversation goes on only on the device that has it, and the
+/// runner key changes when the owner sets this device up again.
+#[tauri::command]
+pub fn local_agent_holds_conversation(agent: tauri::State<'_, LocalAgent>, conversation_id: String) -> bool {
+    agent.0.chat_sessions.session_of(&conversation_id).is_some()
+}
+
 /// Start the local agent: register its state and start polling for runs.
 /// Called once, from the app's setup, after the wiki root is settled.
 pub fn start(app: &tauri::AppHandle) {

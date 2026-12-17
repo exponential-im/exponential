@@ -18,7 +18,6 @@ import {
 } from "@tabler/icons-react";
 import {
   useAgentModal,
-  type ChatMessage,
   type DrawerSize,
 } from "~/providers/AgentModalProvider";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
@@ -33,7 +32,9 @@ import { api } from "~/trpc/react";
 import { reportHandledError } from "~/lib/reportHandledError";
 import { resolveChatWorkspaceId } from "~/lib/chat/chatWorkspace";
 import { brainLabel, HOSTED_BRAIN } from "~/lib/chat/chatBrain";
+import { messagesFromHistory } from "~/lib/chat/localConversation";
 import { useChatBrain } from "~/hooks/useChatBrain";
+import { useConversationDevice } from "~/hooks/useConversationDevice";
 import classes from "./ZoeDrawer.module.css";
 import type ManyChatDefault from "../ManyChat";
 
@@ -189,6 +190,7 @@ function ZoeChatDrawer() {
   // Who answers the next message. A specialist is always hosted.
   const { brain: assistantBrain } = useChatBrain(customAssistant);
   const brain = defaultAgent ? HOSTED_BRAIN : assistantBrain;
+  const isElsewhere = useConversationDevice().place === "elsewhere";
   const { data: agents } = api.mastra.getMastraAgents.useQuery(undefined, {
     enabled: isOpen,
     staleTime: 10 * 60 * 1000,
@@ -214,13 +216,7 @@ function ZoeChatDrawer() {
   );
   useEffect(() => {
     if (conversationHistory && loadingConversationId) {
-      // A voice continuation (zoe speaking again after a tool result) is logged
-      // with an empty userMessage — render only the assistant bubble for it.
-      const msgs: ChatMessage[] = conversationHistory.flatMap((h) => [
-        ...(h.userMessage ? [{ type: "human" as const, content: h.userMessage }] : []),
-        { type: "ai" as const, content: h.aiResponse, agentName: h.agentName ?? undefined },
-      ]);
-      loadConversation(loadingConversationId, msgs);
+      loadConversation(loadingConversationId, messagesFromHistory(conversationHistory));
       setLoadingConversationId(null);
     }
   }, [conversationHistory, loadingConversationId, loadConversation]);
@@ -307,7 +303,11 @@ function ZoeChatDrawer() {
                 <span className="min-w-0">
                   <div className={classes.zoeHeadTitle}>{activeAgentName}</div>
                   <div className={`${classes.zoeHeadThread} truncate`}>
-                    {brain && <span data-testid="zoe-brain">{brainLabel(brain)} · </span>}
+                    {isElsewhere ? (
+                      <span data-testid="zoe-brain">Read-only · </span>
+                    ) : (
+                      brain && <span data-testid="zoe-brain">{brainLabel(brain)} · </span>
+                    )}
                     {conversationId ? "Resumed thread" : "New thread"}
                     {customAssistant && activeAgentName === customAssistant.name
                       ? " · your assistant"

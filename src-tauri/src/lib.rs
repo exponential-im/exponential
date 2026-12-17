@@ -238,6 +238,7 @@ pub fn run() {
             local_agent::local_agent_store_key,
             local_agent::local_agent_forget_key,
             local_agent::local_agent_chat_turn,
+            local_agent::local_agent_holds_conversation,
         ])
         .setup(|app| {
             // First: the local agent serves this wiki to its runs.

@@ -23,6 +23,8 @@ export interface FakeShellOptions {
   keyId: string | null;
   deviceName?: string;
   driverState?: "ready" | "signed_out" | "not_installed";
+  /** The conversations a session on this device has, besides those it works itself. */
+  holds?: string[];
   /** The session each turn replays, in order; the last one repeats. */
   sessions?: RecordedSession[];
 }
@@ -36,7 +38,8 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
     (recorded[name] ?? []).map((event) => (event.type === "done" ? { ...event, keyId: options.keyId } : event)),
   );
   await page.addInitScript(
-    ({ status, sessions }) => {
+    ({ status, sessions, holds }) => {
+      const held = new Set(holds);
       const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
       const handlers = new Map<number, (message: unknown) => void>();
       let nextId = 1;
@@ -67,9 +70,14 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
               case "plugin:event|unlisten":
                 handlers.delete(Number(args?.eventId));
                 return null;
-              case "local_agent_chat_turn":
-                void answer((args?.turn as { turnId?: unknown }).turnId);
+              case "local_agent_chat_turn": {
+                const turn = args?.turn as { turnId: string; conversationId: string };
+                held.add(turn.conversationId);
+                void answer(turn.turnId);
                 return null;
+              }
+              case "local_agent_holds_conversation":
+                return held.has(String(args?.conversationId));
               default:
                 throw new Error(`no such command: ${cmd}`);
             }
@@ -79,6 +87,7 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
     },
     {
       sessions,
+      holds: options.holds ?? [],
       status: {
         driver: {
           state: options.driverState ?? "ready",

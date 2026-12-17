@@ -14,6 +14,8 @@ import { loadFixture } from "./fixture-data";
 import { FAKE_CLI_NAME, installLocalAgentShell, turnsAskedOf } from "./local-agent-shell";
 
 const fixture = loadFixture();
+/** The conversation the first test has, for the tests that open it elsewhere. */
+let conversationId: string;
 /** First hit on a `next dev` route pays the compile cost. */
 const FIRST_PAINT_TIMEOUT = 60_000;
 
@@ -141,10 +143,68 @@ test("a turn is answered on this device, and the header says so", async ({ page 
   await expect.poll(async () => (await turnsAskedOf(page)).length).toBe(2);
   const [first, second] = await turnsAskedOf(page);
   expect(second?.conversationId).toBe(first?.conversationId);
+  conversationId = first!.conversationId;
   expect(second?.history.map(({ role, known }) => ({ role, known }))).toEqual([
     { role: "user", known: true },
     { role: "assistant", known: true },
   ]);
+
+  // Both turns are stored, with the device and the CLI's session.
+  const rows = () =>
+    db.aiInteractionHistory.findMany({ where: { conversationId }, orderBy: { createdAt: "asc" } });
+  await expect.poll(async () => (await rows()).length).toBe(2);
+  const [stored] = await rows();
+  expect(stored).toMatchObject({
+    platform: "local-agent",
+    systemUserId: userId,
+    userMessage: "Add a comment to the action",
+    agentName: "Pip",
+    toolsUsed: ["add_comments"],
+    hadError: false,
+  });
+  expect(stored?.sourceId).toMatch(new RegExp(`^${keyId}:[0-9a-f-]+$`));
+  expect(stored?.aiResponse).toContain("Added one comment to the action");
+});
+
+/** Open the stored conversation from the drawer's history. */
+async function openStoredConversation(page: Page) {
+  const drawer = await openDrawer(page);
+  await drawer.getByRole("button", { name: "History" }).click();
+  await page.getByRole("menuitem", { name: /Add a comment to the action/ }).click();
+  await expect(drawer.getByText(/Added one comment to the action/).first()).toBeVisible({
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+  return drawer;
+}
+
+test("another device shows the conversation read-only", async ({ page }) => {
+  // A browser: no desktop shell at all.
+  const drawer = await openStoredConversation(page);
+  await expect(drawer.getByText(`Continue on ${DEVICE}`)).toBeVisible();
+  await expect(drawer.getByTestId("zoe-brain")).toHaveText("Read-only ·");
+  await expect(page.getByPlaceholder("Ask anything")).toHaveCount(0);
+  await attach(page, "read-only");
+
+  // A new thread starts as usual.
+  await drawer.getByRole("note").getByRole("button", { name: "New thread" }).click();
+  await expect(page.getByPlaceholder("Ask anything")).toBeVisible();
+  await expect(drawer.getByText(`Continue on ${DEVICE}`)).toHaveCount(0);
+});
+
+test("the device that has the conversation goes on with it, also under a new key", async ({ page }) => {
+  // Set up again since: this device has the session, and the key is another one.
+  const key = await db.externalAgentKey.create({
+    data: { agentId, name: DEVICE, keyHash: `e2e-again-${agentId}`, keyPrefix: "exp_agent_e2e" },
+  });
+  await installLocalAgentShell(page, { keyId: key.id, deviceName: DEVICE, holds: [conversationId] });
+
+  await openStoredConversation(page);
+  await say(page, "Go on");
+  await expect.poll(async () => (await turnsAskedOf(page)).length).toBe(1);
+  const [turn] = await turnsAskedOf(page);
+  expect(turn?.conversationId).toBe(conversationId);
+  expect(turn?.history).toHaveLength(4);
+  expect(turn?.history.every(({ known }) => known)).toBe(true);
 });
 
 test("what the CLI says went wrong is shown, and nothing is sent to the hosted agent", async ({ page }) => {

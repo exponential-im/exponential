@@ -3,12 +3,14 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { ChatSidebar } from './agent/ChatSidebar';
 import ManyChat from './ManyChat';
-import { useAgentModal, type ChatMessage } from '~/providers/AgentModalProvider';
+import { useAgentModal } from '~/providers/AgentModalProvider';
 import { api } from '~/trpc/react';
 import { useWorkspace } from '~/providers/WorkspaceProvider';
 import { useAiCapabilities } from '~/providers/AiCapabilitiesProvider';
 import { useChatBrain } from '~/hooks/useChatBrain';
+import { useConversationDevice } from '~/hooks/useConversationDevice';
 import { brainLabel, HOSTED_BRAIN } from '~/lib/chat/chatBrain';
+import { messagesFromHistory } from '~/lib/chat/localConversation';
 import { AiNotConfiguredNote } from '~/app/_components/ai/AiNotConfiguredNote';
 import { Avatar, Menu } from '@mantine/core';
 import { IconChevronDown } from '@tabler/icons-react';
@@ -30,6 +32,7 @@ function AgentHeader({
   const { data: customAssistant } = api.assistant.getMine.useQuery();
   const { brain: assistantBrain } = useChatBrain(customAssistant);
   const brain = isSpecialist ? HOSTED_BRAIN : assistantBrain;
+  const isElsewhere = useConversationDevice().place === 'elsewhere';
 
   const getInitials = (name: string) => name.split(' ').map(n => n[0]).join('').toUpperCase();
 
@@ -49,7 +52,11 @@ function AgentHeader({
               </span>
               <span className="text-xs text-text-muted">
                 Active agent
-                {brain && <span data-testid="agent-chat-brain"> · {brainLabel(brain)}</span>}
+                {isElsewhere ? (
+                  <span data-testid="agent-chat-brain"> · Read-only</span>
+                ) : (
+                  brain && <span data-testid="agent-chat-brain"> · {brainLabel(brain)}</span>
+                )}
               </span>
             </div>
             <IconChevronDown size={16} className="text-text-muted ml-2" />
@@ -148,14 +155,7 @@ function AgentChat({ scopeToWorkspace = false }: AgentChatPageProps) {
   // Effect to load conversation when history is fetched
   useEffect(() => {
     if (conversationHistory && loadingConversationId) {
-      // Convert to ChatMessage format
-      // A voice continuation (zoe speaking again after a tool result) is logged
-      // with an empty userMessage — render only the assistant bubble for it.
-      const messages: ChatMessage[] = conversationHistory.flatMap(h => [
-        ...(h.userMessage ? [{ type: 'human' as const, content: h.userMessage }] : []),
-        { type: 'ai' as const, content: h.aiResponse, agentName: h.agentName ?? undefined },
-      ]);
-      loadConversation(loadingConversationId, messages);
+      loadConversation(loadingConversationId, messagesFromHistory(conversationHistory));
       setLoadingConversationId(null);
     }
   }, [conversationHistory, loadingConversationId, loadConversation]);

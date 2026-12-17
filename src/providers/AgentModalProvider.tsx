@@ -31,10 +31,10 @@ export interface ChatMessage {
    */
   answerOffset?: number;
   /**
-   * Said in a turn that a local agent worked, on this device or another
-   * (ADR-0091). Its CLI session already holds this message.
+   * Said in a turn that a local agent worked (ADR-0091): the runner key of the
+   * device that worked it. The CLI's session there holds this message.
    */
-  onDevice?: boolean;
+  deviceKeyId?: string;
   /** 'voice' when this turn was spoken via voice mode (renders the 🎙 marker). */
   marker?: 'voice';
   /**

@@ -242,3 +242,17 @@ describe("startChatTurn", () => {
     expect(calls.at(-1)?.cmd).toBe("plugin:event|unlisten");
   });
 });
+
+describe("holdsConversation", () => {
+  it("asks the shell, and takes nothing but true for a yes", async () => {
+    const answers: unknown[] = [true, false, null];
+    const invoke = vi.fn((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve(answers.shift()));
+    win().__TAURI_INTERNALS__ = { invoke };
+    const bridge = getLocalAgentBridge()!;
+
+    expect(await bridge.holdsConversation("conv_1")).toBe(true);
+    expect(await bridge.holdsConversation("conv_2")).toBe(false);
+    expect(await bridge.holdsConversation("conv_3")).toBe(false);
+    expect(invoke).toHaveBeenNthCalledWith(1, "local_agent_holds_conversation", { conversationId: "conv_1" });
+  });
+});

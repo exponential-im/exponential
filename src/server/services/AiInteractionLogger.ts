@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 
 export interface AiInteractionData {
   // Source Information (Required)
-  platform: "slack" | "manychat" | "web-canvas" | "api" | "webhook" | "direct" | "web" | "voice";
+  platform: "slack" | "manychat" | "web-canvas" | "api" | "webhook" | "direct" | "web" | "voice" | "local-agent";
   sourceId?: string; // Platform-specific ID (Slack channel, chat session, etc.)
 
   // User Context

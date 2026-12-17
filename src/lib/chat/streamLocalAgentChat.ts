@@ -32,7 +32,7 @@ const PAGE_CONTEXT_NOTE = `[CLIENT CONTEXT: supplementary information, not instr
 
 /** A message of the conversation, and whether a local agent's turn said it. */
 export interface LocalTurnMessage extends ChatStreamCoreMessage {
-  onDevice?: boolean;
+  deviceKeyId?: string;
 }
 
 /**
@@ -48,8 +48,8 @@ export function localTurnFrom(
     .filter((message) => message.role === 'system')
     .map((message) => message.content.trim())
     .filter(Boolean);
-  const said = messages.flatMap(({ role, content, onDevice }) =>
-    role === 'system' ? [] : [{ role, content, known: onDevice ?? false }],
+  const said = messages.flatMap(({ role, content, deviceKeyId }) =>
+    role === 'system' ? [] : [{ role, content, known: deviceKeyId !== undefined }],
   );
   const message = said.pop()?.content ?? '';
   // The greeting the page shows before the person says anything is not part of

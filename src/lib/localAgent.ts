@@ -87,6 +87,8 @@ export interface LocalAgentBridge {
    * `onEvent`, up to and including `closed`.
    */
   startChatTurn: (turn: LocalAgentChatTurn, onEvent: (event: LocalAgentChatEvent) => void) => Promise<void>;
+  /** Whether a session of the CLI on this device has this conversation. */
+  holdsConversation: (conversationId: string) => Promise<boolean>;
 }
 
 /** The Tauri event the shell sends every turn's events on. */
@@ -195,6 +197,8 @@ export function getLocalAgentBridge(): LocalAgentBridge | null {
         throw error instanceof Error ? error : new Error(String(error));
       }
     },
+    holdsConversation: async (conversationId) =>
+      (await invoke("local_agent_holds_conversation", { conversationId })) === true,
   };
 }
 
