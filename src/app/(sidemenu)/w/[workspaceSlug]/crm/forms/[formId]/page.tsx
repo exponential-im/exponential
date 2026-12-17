@@ -156,6 +156,9 @@ export default function FormEditorPage() {
     null,
   );
   const [insightBodyField, setInsightBodyField] = useState<string | null>(null);
+  const [insightCategoryField, setInsightCategoryField] = useState<string | null>(
+    null,
+  );
   const [insightExposeStatus, setInsightExposeStatus] = useState(false);
   const [dirty, setDirty] = useState(false);
   // Mirror `dirty` in a ref so the hydration effect can read it without
@@ -287,6 +290,9 @@ export default function FormEditorPage() {
         typeof imap.title === 'string' ? imap.title : null,
       );
       setInsightBodyField(typeof imap.body === 'string' ? imap.body : null);
+      setInsightCategoryField(
+        typeof imap.category === 'string' ? imap.category : null,
+      );
       setInsightExposeStatus(insight.config.exposeStatus === true);
     } else {
       setInsightEnabled(false);
@@ -487,6 +493,7 @@ export default function FormEditorPage() {
           fieldMap: {
             title: insightTitleField,
             ...(insightBodyField ? { body: insightBodyField } : {}),
+            ...(insightCategoryField ? { category: insightCategoryField } : {}),
           },
           ...(insightExposeStatus ? { exposeStatus: true } : {}),
         },
@@ -997,10 +1004,22 @@ export default function FormEditorPage() {
                 clearable
                 w={220}
               />
+              <Select
+                label="Category"
+                placeholder="Select a field"
+                data={fieldKeyOptions}
+                value={insightCategoryField}
+                onChange={(value) => {
+                  setInsightCategoryField(value);
+                  touch();
+                }}
+                clearable
+                w={220}
+              />
             </Group>
             <Switch
               label="Let the submitter follow the insight's status"
-              description="The submission response carries a signed reference that reads this insight's triage state (status, published, linked feature status) and nothing else. For in-app feedback boards."
+              description="The submission response carries a signed reference. With it the submitter reads this insight's triage state (and its title and body once you publish it), reports its vote count, and can withdraw it while unpublished. The form keeps no copy of the submitted text. For in-app feedback boards."
               checked={insightExposeStatus}
               onChange={(e) => {
                 setInsightExposeStatus(e.currentTarget.checked);
