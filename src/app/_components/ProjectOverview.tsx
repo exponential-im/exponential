@@ -20,6 +20,7 @@ import { format, formatDistanceToNow, isAfter, isBefore, isSameDay, startOfDay }
 import { api, type RouterOutputs } from "~/trpc/react";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { ProjectStatusUpdate } from "./ProjectStatusUpdate";
+import { ProjectDriverPanel } from "./ProjectDriverPanel";
 import { ProjectMilestones } from "./ProjectMilestones";
 import { CreateGoalModal } from "./CreateGoalModal";
 import { CreateActionModal } from "./CreateActionModal";
@@ -231,6 +232,7 @@ export function ProjectOverview({ project, goals }: ProjectOverviewProps) {
             </div>
           </div>
           <div className={styles.sectionBodyFlush}>
+            <ProjectDriverPanel projectId={project.id} />
             <ProjectStatusUpdate projectId={project.id} />
             <ProjectMilestones
               projectStart={project.startDate ?? project.createdAt}
