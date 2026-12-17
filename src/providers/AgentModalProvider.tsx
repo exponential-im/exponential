@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useState, useCallback, useEffect, useMemo, type PropsWithChildren, type Dispatch, type SetStateAction } from 'react';
-import type { ToolCall } from '~/lib/chat/streamProtocol';
+import type { StreamFailureKind, ToolCall } from '~/lib/chat/streamProtocol';
 
 // One agent tool invocation, accumulated client-side from __exp_tool__ frames.
 // Canonically defined next to the wire-protocol parser; re-exported here so
@@ -64,7 +64,7 @@ export interface ChatMessage {
    */
   failure?: {
     severity: 'error' | 'incomplete';
-    kind: 'transport' | 'idle-timeout' | 'auth' | 'model' | 'unknown';
+    kind: StreamFailureKind;
     canRetry: boolean;
     retryText?: string;
     /**

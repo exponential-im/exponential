@@ -12,6 +12,7 @@ import {
 } from "~/server/services/assistant/resolveAssistant";
 import { canDelegateFromRole } from "~/lib/agentDelegation";
 import { renameAssistantPrincipal } from "~/server/services/assistant/principal";
+import { buildLocalChatPrompt } from "~/server/services/assistant/localChatPrompt";
 import { retireAssistant } from "~/server/services/assistant/retire";
 import { generateExternalAgentKey } from "~/server/utils/external-agent-keys";
 import {
@@ -265,6 +266,29 @@ export const assistantRouter = createTRPCRouter({
       include: ASSISTANT_PRINCIPAL_INCLUDE,
     });
   }),
+
+  /**
+   * The system prompt for one chat turn that runs on the caller's own device
+   * (ADR-0091). The page asks for it before each turn and hands it to the
+   * desktop shell.
+   */
+  getLocalChatPrompt: humanOnlyProcedure
+    .input(
+      z.object({
+        workspaceId: z.string().optional(),
+        projectId: z.string().optional(),
+        timezone: z.string().max(100).optional(),
+      }),
+    )
+    .query(async ({ input, ctx }) => {
+      const userId = ctx.session.user.id;
+      const assistant = await ctx.db.assistant.findFirst({
+        ...activeAssistantQuery(userId),
+        select: { name: true, emoji: true, personality: true, instructions: true, userContext: true },
+      });
+      if (!assistant) throw new TRPCError({ code: "NOT_FOUND", message: "Assistant not found" });
+      return buildLocalChatPrompt(ctx.db, { userId, assistant, ...input });
+    }),
 
   /**
    * Every workspace the calling user belongs to directly, with whether their

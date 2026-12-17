@@ -6,6 +6,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "~/test/test-utils";
 import "@testing-library/jest-dom/vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { LOCAL_AGENT_STATUS_KEY } from "~/hooks/useChatBrain";
 import type { LocalAgentStatus } from "~/lib/localAgent";
 
 const { createRunnerKey, revokeRunnerKey, invalidateGetMine } = vi.hoisted(() => ({
@@ -37,6 +39,7 @@ const READY: LocalAgentStatus = {
     signInHint: "Run `fake` in Terminal.",
   },
   hasKey: false,
+  keyId: null,
   deviceName: "Test Mac",
 };
 
@@ -46,11 +49,11 @@ function shell(initial: LocalAgentStatus) {
   const invoke = vi.fn(async (command: string) => {
     if (command === "local_agent_status") return state.status;
     if (command === "local_agent_store_key") {
-      state.status = { ...state.status, hasKey: true };
+      state.status = { ...state.status, hasKey: true, keyId: "key_1" };
       return null;
     }
     if (command === "local_agent_forget_key") {
-      state.status = { ...state.status, hasKey: false };
+      state.status = { ...state.status, hasKey: false, keyId: null };
       return { keyId: "key_1" };
     }
     throw new Error(`unexpected command ${command}`);
@@ -59,8 +62,12 @@ function shell(initial: LocalAgentStatus) {
   return { invoke, state };
 }
 
-function renderRow() {
-  return render(<RunOnThisDevice assistantId="assistant_1" assistantName="Aria" />);
+function renderRow(queryClient = new QueryClient()) {
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <RunOnThisDevice assistantId="assistant_1" assistantName="Aria" />
+    </QueryClientProvider>,
+  );
 }
 
 beforeEach(() => {
@@ -89,6 +96,18 @@ describe("RunOnThisDevice", () => {
     expect(row).toHaveTextContent("Ready");
     expect(row).toHaveTextContent("Version 1.2.3");
     expect(screen.getByTestId("assistant-run-on-this-device-button")).toBeEnabled();
+  });
+
+  test("tells the chat at once, so its header does not show the state from before", async () => {
+    shell(READY);
+    const queryClient = new QueryClient();
+    renderRow(queryClient);
+
+    fireEvent.click(await screen.findByTestId("assistant-run-on-this-device-button"));
+
+    await waitFor(() =>
+      expect(queryClient.getQueryData(LOCAL_AGENT_STATUS_KEY)).toMatchObject({ keyId: "key_1" }),
+    );
   });
 
   test("not installed: says so, links to the install page, and disables the button", async () => {

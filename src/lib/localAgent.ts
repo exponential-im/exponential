@@ -1,7 +1,7 @@
 /**
  * The local agent, as the web app sees it (ADR-0091, CONTEXT.md **Local
- * agent**): the desktop shell works an Assistant's queued Agent runs on the
- * owner's own coding-agent CLI.
+ * agent**): the desktop shell works an Assistant's queued Agent runs, and the
+ * chat turns its owner starts, on the owner's own coding-agent CLI.
  *
  * This module is the seam to the shell's `local_agent_*` commands
  * (`src-tauri/src/local_agent/`). It names no CLI vendor: every text that
@@ -29,8 +29,43 @@ export interface LocalAgentStatus {
   };
   /** This device holds a runner key for this instance. */
   hasKey: boolean;
+  /**
+   * That key's id, or null when the device holds none. Also null in a shell
+   * build from before chat turns, which cannot run one.
+   */
+  keyId: string | null;
   deviceName: string;
 }
+
+/** One chat turn, as the shell takes it (`ChatTurn` in `chat.rs`). */
+export interface LocalAgentChatTurn {
+  /** Made by the page; every event of the turn carries it. */
+  turnId: string;
+  conversationId: string;
+  message: string;
+  systemPrompt: string;
+  /** What was said before this message, oldest first. */
+  history: { role: "user" | "assistant"; content: string }[];
+  /** The model the owner named for their Assistant, or null for the CLI's own. */
+  model: string | null;
+}
+
+/** What the shell tells the page about a turn (`ChatEvent` in `chat.rs`). `closed` is always the last. */
+export type LocalAgentChatEvent =
+  | { type: "text"; text: string }
+  | { type: "tool_call"; id: string | null; server: string | null; tool: string; input: unknown }
+  | { type: "tool_result"; callId: string | null; error: string | null }
+  | {
+      type: "done";
+      keyId: string;
+      sessionId: string | null;
+      model: string | null;
+      result: string | null;
+      inputTokens: number | null;
+      outputTokens: number | null;
+    }
+  | { type: "error"; message: string }
+  | { type: "closed" };
 
 export interface LocalAgentBridge {
   status: () => Promise<LocalAgentStatus>;
@@ -41,15 +76,27 @@ export interface LocalAgentBridge {
    * can revoke it, or null when the device held no key. Never the secret.
    */
   forgetKey: () => Promise<{ keyId: string | null }>;
+  /**
+   * Start one chat turn. Resolves when the turn has started, and rejects with
+   * the shell's own words when it cannot start. What the turn does arrives at
+   * `onEvent`, up to and including `closed`.
+   */
+  startChatTurn: (turn: LocalAgentChatTurn, onEvent: (event: LocalAgentChatEvent) => void) => Promise<void>;
 }
+
+/** The Tauri event the shell sends every turn's events on. */
+const CHAT_EVENT = "local-agent://chat";
 
 type TauriWindow = Window & {
   __TAURI_INTERNALS__?: {
-    invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    invoke?: Invoke;
+    transformCallback?: (callback: (message: unknown) => void) => number;
   };
 };
 
-function invoker(): ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | null {
+type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+function invoker(): Invoke | null {
   if (typeof window === "undefined") return null;
   const invoke = (window as TauriWindow).__TAURI_INTERNALS__?.invoke;
   return typeof invoke === "function" ? invoke : null;
@@ -82,7 +129,31 @@ function asStatus(value: unknown): LocalAgentStatus {
       signInHint: driver.signInHint,
     },
     hasKey: status.hasKey,
+    keyId: typeof status.keyId === "string" ? status.keyId : null,
     deviceName: status.deviceName,
+  };
+}
+
+/** Listen for one turn's events. Resolves once the shell will deliver them. */
+async function listenToTurn(
+  invoke: Invoke,
+  turnId: string,
+  onEvent: (event: LocalAgentChatEvent) => void,
+): Promise<() => void> {
+  const transformCallback = (window as TauriWindow).__TAURI_INTERNALS__?.transformCallback;
+  if (typeof transformCallback !== "function") {
+    throw new Error("This build of the desktop app cannot send chat events");
+  }
+  const eventId = await invoke("plugin:event|listen", {
+    event: CHAT_EVENT,
+    target: { kind: "Any" },
+    handler: transformCallback((message) => {
+      const payload = (message as { payload?: { turnId?: unknown; event?: LocalAgentChatEvent } } | null)?.payload;
+      if (payload?.turnId === turnId && payload.event) onEvent(payload.event);
+    }),
+  });
+  return () => {
+    void invoke("plugin:event|unlisten", { event: CHAT_EVENT, eventId }).catch(() => undefined);
   };
 }
 
@@ -104,6 +175,20 @@ export function getLocalAgentBridge(): LocalAgentBridge | null {
     forgetKey: async () => {
       const forgotten = (await invoke("local_agent_forget_key")) as { keyId?: unknown } | null;
       return { keyId: typeof forgotten?.keyId === "string" ? forgotten.keyId : null };
+    },
+    startChatTurn: async (turn, onEvent) => {
+      // Listen first: a fast answer must not arrive before anyone hears it.
+      const stopListening = await listenToTurn(invoke, turn.turnId, (event) => {
+        if (event.type === "closed") stopListening();
+        onEvent(event);
+      });
+      try {
+        await invoke("local_agent_chat_turn", { turn });
+      } catch (error) {
+        stopListening();
+        // The shell rejects with a plain string.
+        throw error instanceof Error ? error : new Error(String(error));
+      }
     },
   };
 }

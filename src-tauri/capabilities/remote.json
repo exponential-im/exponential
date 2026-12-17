@@ -36,6 +36,7 @@
     "allow-wiki-read-external",
     "allow-local-agent-status",
     "allow-local-agent-store-key",
-    "allow-local-agent-forget-key"
+    "allow-local-agent-forget-key",
+    "allow-local-agent-chat-turn"
   ]
 }

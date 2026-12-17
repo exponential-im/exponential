@@ -40,6 +40,10 @@ import { reportHandledError } from '~/lib/reportHandledError';
 import { cardFromToolCalls } from '~/lib/chat/cardFromToolCalls';
 import { streamChatResponse, type ChatStreamUpdate } from '~/lib/chat/streamChatResponse';
 import { createLocalWikiStreamer, streamLocalWikiChat } from '~/lib/chat/streamLocalWikiChat';
+import { localTurnFrom, streamLocalAgentChat } from '~/lib/chat/streamLocalAgentChat';
+import { HOSTED_BRAIN } from '~/lib/chat/chatBrain';
+import { useChatBrain } from '~/hooks/useChatBrain';
+import { getLocalAgentBridge } from '~/lib/localAgent';
 import {
   LOCAL_WIKI_AGENT_ID,
   LOCAL_WIKI_AGENT_NAME,
@@ -493,6 +497,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
 
   // Fetch the user's custom assistant (if configured)
   const { data: customAssistant } = api.assistant.getMine.useQuery();
+  const { resolveBrain, forgetBrain } = useChatBrain(customAssistant);
 
   // Use prop if provided, otherwise fall back to pageContext (auto-detected from current page)
   const projectId = projectIdProp ?? (pageContext?.data?.projectId as string | undefined);
@@ -1213,6 +1218,16 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
 
     try {
 
+      // Who answers depends on the Assistant, so a message sent before it has
+      // loaded waits for it. Otherwise that first message would go to a hosted
+      // agent, also when the Assistant runs on this device.
+      const assistant = customAssistant !== undefined
+        ? customAssistant
+        : await utils.assistant.getMine.ensureData().catch((error: unknown) => {
+            if (getLocalAgentBridge()) throw error;
+            return null;
+          });
+
       // Security audit logging for agent calls
       console.log('🔒 [SECURITY AUDIT] Agent call initiated:', {
         projectId,
@@ -1229,10 +1244,10 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       } else if (defaultAgentId) {
         // Use the persistently selected agent from dropdown
         targetAgentId = defaultAgentId;
-      } else if (customAssistant) {
+      } else if (assistant) {
         // If user has a custom assistant, route to the blank-canvas assistantAgent
         targetAgentId = 'assistantAgent';
-        console.log('🤖 [AGENT] Using custom assistant:', { assistantId: customAssistant.id, name: customAssistant.name });
+        console.log('🤖 [AGENT] Using custom assistant:', { assistantId: assistant.id, name: assistant.name });
       } else {
         // Fallback to Zoe unless another agent is specifically mentioned
         const zoeAgent = mastraAgents?.find(agent =>
@@ -1259,8 +1274,8 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // where its tools can run), so it is deliberately absent from mastraAgents.
       const agentName = targetAgentId === LOCAL_WIKI_AGENT_ID
         ? LOCAL_WIKI_AGENT_NAME
-        : customAssistant && targetAgentId === 'assistantAgent'
-        ? customAssistant.name
+        : assistant && targetAgentId === 'assistantAgent'
+        ? assistant.name
         : mastraAgents?.find(a => a.id === targetAgentId)?.name ?? 'Agent';
 
       // First attempt: append a fresh empty AI bubble to stream into.
@@ -1329,7 +1344,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       const streamPayload = {
         messages: coreMessages,
         agentId: targetAgentId,
-        assistantId: customAssistant?.id,
+        assistantId: assistant?.id,
         workspaceId,
         projectId,
         conversationId,
@@ -1385,7 +1400,27 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
         throw new Error('The local wiki is only available in the desktop app.');
       }
 
-      const streamResult = wikiBridge
+      // The Assistant answers on this device when its owner set that up and the
+      // CLI is ready here (ADR-0091). Everyone else's turn, and every other
+      // agent's, is hosted. There is no second attempt on the other brain: the
+      // header says which one answers, so it must be true.
+      const brain = targetAgentId === 'assistantAgent' ? await resolveBrain(assistant) : HOSTED_BRAIN;
+      const localAgent = brain.kind === 'local' ? getLocalAgentBridge() : null;
+
+      const streamResult = brain.kind === 'local' && localAgent
+        ? await (async () => {
+            const serverPrompt = await utils.assistant.getLocalChatPrompt.fetch(
+              { workspaceId: workspaceId ?? undefined, projectId, timezone: browserTimeZone() },
+              // It states the time, so it is asked for again each turn.
+              { staleTime: 0 },
+            );
+            return streamLocalAgentChat(
+              localAgent,
+              { conversationId, model: brain.model, ...localTurnFrom(coreMessages, serverPrompt) },
+              { onUpdate: renderUpdate },
+            );
+          })()
+        : wikiBridge
         ? await (async () => {
             // Deliberately no init() here. The wiki comes into being when the
             // user presses the button in the first-run panel, and nowhere else —
@@ -1539,17 +1574,24 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // on "your credit balance is too low" left no trace anywhere. Reported
       // explicitly instead: to Sentry, and to a Bug Ticket, which unlike Sentry
       // also works when the app is running against a local server.
-      reportHandledError(error, {
-        area: 'chat-stream',
-        kind,
-        context: {
-          agentId: targetAgentId ?? 'unknown',
-          hadContent: String(hadContent),
-          attempt: String(attempt),
-          ...(projectId ? { projectId } : {}),
-          conversationId,
-        },
-      });
+      //
+      // Except a turn on the person's own device: a CLI that is signed out or
+      // out of quota is theirs to see, and the bubble shows its own words.
+      if (kind === 'local-agent') {
+        forgetBrain();
+      } else {
+        reportHandledError(error, {
+          area: 'chat-stream',
+          kind,
+          context: {
+            agentId: targetAgentId ?? 'unknown',
+            hadContent: String(hadContent),
+            attempt: String(attempt),
+            ...(projectId ? { projectId } : {}),
+            conversationId,
+          },
+        });
+      }
 
       const severity: 'error' | 'incomplete' = hadContent ? 'incomplete' : 'error';
       const failure: NonNullable<Message['failure']> = {

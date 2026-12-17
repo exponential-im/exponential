@@ -32,6 +32,8 @@ import {
 import { api } from "~/trpc/react";
 import { reportHandledError } from "~/lib/reportHandledError";
 import { resolveChatWorkspaceId } from "~/lib/chat/chatWorkspace";
+import { brainLabel, HOSTED_BRAIN } from "~/lib/chat/chatBrain";
+import { useChatBrain } from "~/hooks/useChatBrain";
 import classes from "./ZoeDrawer.module.css";
 import type ManyChatDefault from "../ManyChat";
 
@@ -184,6 +186,9 @@ function ZoeChatDrawer() {
   const { data: customAssistant } = api.assistant.getMine.useQuery(undefined, {
     enabled: isOpen,
   });
+  // Who answers the next message. A specialist is always hosted.
+  const { brain: assistantBrain } = useChatBrain(customAssistant);
+  const brain = defaultAgent ? HOSTED_BRAIN : assistantBrain;
   const { data: agents } = api.mastra.getMastraAgents.useQuery(undefined, {
     enabled: isOpen,
     staleTime: 10 * 60 * 1000,
@@ -299,9 +304,10 @@ function ZoeChatDrawer() {
                 <span className={classes.zoeHeadAvatar}>
                   <IconSparkles size={13} />
                 </span>
-                <span>
+                <span className="min-w-0">
                   <div className={classes.zoeHeadTitle}>{activeAgentName}</div>
-                  <div className={classes.zoeHeadThread}>
+                  <div className={`${classes.zoeHeadThread} truncate`}>
+                    {brain && <span data-testid="zoe-brain">{brainLabel(brain)} · </span>}
                     {conversationId ? "Resumed thread" : "New thread"}
                     {customAssistant && activeAgentName === customAssistant.name
                       ? " · your assistant"

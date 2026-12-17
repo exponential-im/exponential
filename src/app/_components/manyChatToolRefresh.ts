@@ -13,6 +13,10 @@
  * `add-objective-update`, and the UI humanizes it to "Add objective update".
  * Normalizing to lowercase letters only makes a match hold across all three forms.
  *
+ * An Assistant that runs on the person's own device uses the app's MCP tools
+ * instead. Their names reach this module as operation + thing ("update_actions",
+ * see streamLocalAgentChat.ts), and each matcher covers those too.
+ *
  * Adding a future entity = one matcher + one rule (+ its unit test). See ADR-0023.
  */
 
@@ -33,7 +37,9 @@ export function toolTriggersGoalActivityRefresh(toolName: string): boolean {
   const normalized = normalize(toolName);
   return (
     normalized.includes("objectivecomment") ||
-    normalized.includes("objectiveupdate")
+    normalized.includes("objectiveupdate") ||
+    // The MCP tool comments on any entity; the rule's page guard narrows it.
+    /^(add|update|delete|reply)comments$/.test(normalized)
   );
 }
 
@@ -51,7 +57,10 @@ export function toolTriggersActionRefresh(toolName: string): boolean {
     normalized.includes("create") ||
     normalized.includes("update") ||
     normalized.includes("delete") ||
-    normalized.includes("move")
+    normalized.includes("move") ||
+    normalized.includes("defer") ||
+    normalized.includes("reschedule") ||
+    normalized.includes("upsert")
   );
 }
 
@@ -73,6 +82,7 @@ export function toolTriggersOkrRefresh(toolName: string): boolean {
     normalized.includes("delete") ||
     normalized.includes("checkin");
   if (isOkrEntity && hasMutatingVerb) return true;
+  if (/^(create|update|delete|set\w+|checkin|(un)?link\w+)(goals|keyresults)$/.test(normalized)) return true;
   // link-project-to-goal, unlink-project-from-goal, link-objective-to-parent.
   return (
     normalized.includes("link") &&
@@ -98,6 +108,7 @@ export function toolTriggersCrmContactRefresh(toolName: string): boolean {
       normalized.includes("delete")
     );
   }
+  if (/^(create|update|delete|enrich|addinteraction)contacts$/.test(normalized)) return true;
   return normalized.includes("crminteraction") && normalized.includes("add");
 }
 
