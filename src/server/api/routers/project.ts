@@ -723,11 +723,12 @@ export const projectRouter = createTRPCRouter({
         if (movesWorkspace) {
           await rehomeProjectMeetings(tx, { projectId: id, workspaceId: row.workspaceId ?? null });
         }
-        // A new DRI, or a move to another workspace, turns the project driver
-        // off in this same transaction (feature "Project driver").
+        // A new DRI, a move to another workspace, or the project no longer
+        // being active turns the project driver off in this same transaction
+        // (feature "Project driver").
         if (driChanged) {
           driverOffForNewDri = await turnDriverOff(tx, id, "dri_changed");
-        } else if (movesWorkspace) {
+        } else if (movesWorkspace || row.status !== "ACTIVE") {
           await turnDriverOff(tx, id, "not_eligible");
         }
         return row;

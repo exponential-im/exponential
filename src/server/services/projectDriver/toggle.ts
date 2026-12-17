@@ -112,6 +112,11 @@ export async function enableDriver(db: Db, userId: string, projectId: string) {
     if (current.workspaceId !== workspaceId) {
       refuse("The project moved to another workspace. Try again.");
     }
+    const member = await tx.workspaceUser.findFirst({
+      where: { userId: agent.shadowUserId, workspaceId },
+      select: { id: true },
+    });
+    if (!member) refuse("Your Assistant has not joined this project's workspace.");
     // The 10-project limit, counted again under a lock on the DRI's user row so
     // two enables on different projects cannot both pass it.
     await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
@@ -183,8 +188,12 @@ export async function disableDriver(db: Db, userId: string, projectId: string) {
   }
   if (!allowed) refuse("Only the project's DRI or a workspace admin can turn off the driver.");
   if (!project.driver) return null;
-  return db.projectDriver.update({
-    where: { projectId },
-    data: { enabled: false, pausedReason: null },
+  // The lock `enableDriver` takes: an enable in flight cannot overwrite this.
+  return db.$transaction(async (tx) => {
+    await lockProject(tx, projectId);
+    return tx.projectDriver.update({
+      where: { projectId },
+      data: { enabled: false, pausedReason: null },
+    });
   });
 }

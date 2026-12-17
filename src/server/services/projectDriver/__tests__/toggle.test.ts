@@ -104,6 +104,12 @@ describe("enableDriver", () => {
     expect(db.projectDriver.upsert).not.toHaveBeenCalled();
   });
 
+  it("refuses when the Assistant left the workspace while the request was in flight", async () => {
+    db.workspaceUser.findFirst.mockResolvedValueOnce({ id: "wu" } as any).mockResolvedValueOnce(null);
+    await expect(enableDriver(db, DRI, PROJECT)).rejects.toThrow(/not joined/);
+    expect(db.projectDriver.upsert).not.toHaveBeenCalled();
+  });
+
   it("refuses when the project moved workspace while the request was in flight", async () => {
     db.project.findUnique
       .mockResolvedValueOnce({ id: PROJECT, driId: DRI, status: "ACTIVE", workspaceId: WS } as any)
@@ -154,8 +160,9 @@ describe("enableDriver", () => {
 });
 
 describe("disableDriver", () => {
-  it("lets the DRI turn it off", async () => {
+  it("lets the DRI turn it off, under the project lock", async () => {
     await disableDriver(db, DRI, PROJECT);
+    expect(db.$queryRaw).toHaveBeenCalled();
     expect(db.projectDriver.update).toHaveBeenCalled();
   });
 
