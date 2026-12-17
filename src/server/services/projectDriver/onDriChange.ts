@@ -38,6 +38,8 @@ export async function onDriChange(
   });
   if (turnedOff && input.newDriId) {
     const recipientUserId = input.newDriId;
+    // Fixed once per change, so a retried emit dedupes on the same key.
+    const changedAt = new Date().toISOString();
     emitAfterResponse(
       "projectDriver.driChangedNotification",
       () =>
@@ -45,10 +47,38 @@ export async function onDriChange(
           db,
           actorUserId: null,
           category: NOTIFICATION_CATEGORIES.PROJECT_DRIVER,
-          subject: { projectId: input.projectId, recipientUserId, reason: "dri_changed" },
+          subject: {
+            projectId: input.projectId,
+            recipientUserId,
+            reason: "dri_changed",
+            previousDriId: input.previousDriId,
+            changedAt,
+          },
         }),
       { projectId: input.projectId },
     );
   }
   return turnedOff;
+}
+
+/**
+ * When a project moves to another workspace, its driver turns off: the desk
+ * and its standing Action stay in the old workspace, and the Assistant may not
+ * have joined the new one. The DRI can turn it on again in the new workspace,
+ * which re-checks that rule.
+ */
+export async function onProjectWorkspaceMove(db: PrismaClient, projectId: string): Promise<boolean> {
+  return db.$transaction(async (tx) => {
+    await lockProject(tx, projectId);
+    const off = await tx.projectDriver.updateMany({
+      where: { projectId, enabled: true },
+      data: { enabled: false, pausedReason: "not_eligible" },
+    });
+    if (off.count === 0) return false;
+    await tx.driverQuestion.updateMany({
+      where: { projectId, status: { in: ["OPEN", "PARK_PROPOSED"] } },
+      data: { status: "CANCELLED" },
+    });
+    return true;
+  });
 }

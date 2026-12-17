@@ -43,6 +43,9 @@ export interface ProjectDriverSubject {
   /** The one person told. */
   recipientUserId: string;
   reason: "dri_changed";
+  previousDriId: string | null;
+  /** ISO time of the change, fixed when it happened: the dedupe key's event id. */
+  changedAt: string;
 }
 
 /**

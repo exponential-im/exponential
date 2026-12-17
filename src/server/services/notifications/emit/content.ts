@@ -233,7 +233,7 @@ export async function buildContent(
       };
     }
     case NOTIFICATION_CATEGORIES.PROJECT_DRIVER: {
-      const { projectId, reason } = input.subject;
+      const { projectId, reason, previousDriId, changedAt } = input.subject;
       const project = await db.project.findUnique({
         where: { id: projectId },
         select: {
@@ -254,7 +254,7 @@ export async function buildContent(
         deeplink: `/w/${ws.slug}/projects/${project.slug}`,
         metadata: { projectId, reason },
         workspaceId: ws.id,
-        dedupeKey: `project_driver:${reason}:${projectId}:${recipientId}:${Date.now()}`,
+        dedupeKey: `project_driver:${reason}:${projectId}:${previousDriId ?? "none"}:${recipientId}:${changedAt}`,
       };
     }
     case NOTIFICATION_CATEGORIES.POSITION_ASSIGNED: {

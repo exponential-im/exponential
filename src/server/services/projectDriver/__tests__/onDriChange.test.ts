@@ -15,7 +15,7 @@ vi.mock("~/server/services/notifications/emit/emitNotification", () => ({
   emitNotification: vi.fn(),
 }));
 
-import { onDriChange } from "../onDriChange";
+import { onDriChange, onProjectWorkspaceMove } from "../onDriChange";
 
 const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
 
@@ -65,5 +65,17 @@ describe("onDriChange", () => {
     db.projectDriver.updateMany.mockResolvedValue({ count: 1 });
     await onDriChange(db, { projectId: "p1", previousDriId: "old", newDriId: null });
     expect(emitAfterResponse).not.toHaveBeenCalled();
+  });
+});
+
+describe("onProjectWorkspaceMove", () => {
+  it("turns an enabled driver off as not eligible and cancels open questions", async () => {
+    db.projectDriver.updateMany.mockResolvedValue({ count: 1 });
+    await expect(onProjectWorkspaceMove(db, "p1")).resolves.toBe(true);
+    expect(db.projectDriver.updateMany).toHaveBeenCalledWith({
+      where: { projectId: "p1", enabled: true },
+      data: { enabled: false, pausedReason: "not_eligible" },
+    });
+    expect(db.driverQuestion.updateMany).toHaveBeenCalled();
   });
 });

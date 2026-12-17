@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { onDriChange } from "~/server/services/projectDriver/onDriChange";
+import { onDriChange, onProjectWorkspaceMove } from "~/server/services/projectDriver/onDriChange";
 import { PILLAR_CATEGORY } from "~/types/tag";
 import { syncProjectCeremonies } from "~/server/services/ceremonies/projectCeremonies";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
@@ -723,6 +723,10 @@ export const projectRouter = createTRPCRouter({
         return row;
       });
 
+      // A move to another workspace turns the project driver off (feature "Project driver").
+      if (movesWorkspace) {
+        await onProjectWorkspaceMove(ctx.db, id);
+      }
       // A new DRI turns the project driver off (feature "Project driver").
       if (driId !== undefined && priorProject && (driId ?? null) !== priorProject.driId) {
         await onDriChange(ctx.db, { projectId: id, previousDriId: priorProject.driId, newDriId: driId ?? null });
