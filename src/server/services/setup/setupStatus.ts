@@ -54,7 +54,9 @@ const EMAIL_VARIABLE_SETS = [["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSW
 /**
  * The OAuth providers /signin offers, with their variables. Microsoft is
  * listed only while its kill switch (`MICROSOFT_LOGIN_ENABLED`) is on, the
- * same switch `resolveSignInMethods` reads.
+ * same switch `resolveSignInMethods` reads. The switch is a constant in the
+ * code, not an environment variable, so evaluating it at module load keeps
+ * this resolver a pure function of its `env` argument.
  */
 const OAUTH_PROVIDERS: ReadonlyArray<{ name: string; variables: string[] }> = [
   { name: "Google", variables: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
