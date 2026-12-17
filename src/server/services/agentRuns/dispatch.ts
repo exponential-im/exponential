@@ -6,6 +6,7 @@ import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServe
 import { assembleLoadedScope, loadScopeInstructions } from "~/server/services/agentGuidance";
 import { readGenerateUsage } from "~/server/services/billing/mastraUsage";
 import { recordTurnUsage } from "~/server/services/billing/usage";
+import { logOnce } from "~/server/utils/logOnce";
 import { onRunFinished } from "./finish";
 
 /**
@@ -61,7 +62,10 @@ export async function dispatchQueuedRuns(
 ): Promise<DispatchResult> {
   const result: DispatchResult = { claimed: 0, succeeded: [], waiting: [], cancelled: [], failed: [] };
   if (!MASTRA_API_URL) {
-    console.warn("[agentRuns] MASTRA_API_URL not set; skipping dispatch");
+    // Once per process: the scheduler calls this every minute.
+    logOnce("agentRuns:no-mastra", () =>
+      console.warn("[agentRuns] MASTRA_API_URL not set; hosted agent runs are off until it is set and the app restarts"),
+    );
     return result;
   }
 

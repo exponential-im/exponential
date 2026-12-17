@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { db } from "~/server/db";
+import { logOnce } from "~/server/utils/logOnce";
 import { runYouTubeSummarySweep } from "~/server/services/youtubeSummary/youtubeSummarySweep";
 import {
   defaultYouTubeSummaryDeps,
@@ -39,7 +40,9 @@ export async function GET(_request: NextRequest) {
     }
 
     if (!isYouTubeSummaryConfigured(defaultYouTubeSummaryDeps())) {
-      console.log("[ai] cron summarize-youtube-resources skipped: video articles need ANTHROPIC_API_KEY with SUPADATA_API_KEY, or GEMINI_API_KEY.");
+      logOnce("ai-skip:youtube-articles", () =>
+        console.log("[ai] cron summarize-youtube-resources skipped: video articles need ANTHROPIC_API_KEY with SUPADATA_API_KEY, or GEMINI_API_KEY."),
+      );
       return NextResponse.json({ success: true, skipped: "ai-not-configured" });
     }
 

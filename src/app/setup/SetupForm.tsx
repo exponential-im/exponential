@@ -10,8 +10,8 @@ export const SETUP_REFUSED_MESSAGE =
 
 /**
  * Posts the email and setup token to the `setup` credentials provider. On
- * success the session cookie is set and we do a full navigation, so the next
- * page renders with the new admin's session.
+ * success the session cookie is set and we do a full navigation to `/admin`,
+ * so the next page renders with the new admin's session.
  */
 export function SetupForm() {
   const [email, setEmail] = useState("");
@@ -36,7 +36,9 @@ export function SetupForm() {
         return;
       }
       navigating = true;
-      window.location.href = "/home";
+      // Straight to the admin dashboard, whose Setup card says what this
+      // install has turned on and what is left (email first, if codes are logged).
+      window.location.href = "/admin";
     } catch {
       setError(SETUP_REFUSED_MESSAGE);
     } finally {

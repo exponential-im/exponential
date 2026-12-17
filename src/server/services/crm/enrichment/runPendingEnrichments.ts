@@ -1,6 +1,7 @@
 import { type PrismaClient } from "@prisma/client";
 
 import { generateAgentJWT } from "~/server/utils/jwt";
+import { logOnce } from "~/server/utils/logOnce";
 
 const MASTRA_API_URL = process.env.MASTRA_API_URL;
 
@@ -32,8 +33,12 @@ export async function runPendingEnrichments(
   const result: RunEnrichmentsResult = { claimed: 0, completed: [], failed: [] };
 
   if (!MASTRA_API_URL) {
-    console.error(
-      "[crmEnrichment] MASTRA_API_URL not set; skipping enrichment sweep",
+    // A warning, not an error, and once per process: an install without the
+    // Assistant is valid, and the scheduler calls this sweep every few minutes.
+    logOnce("crmEnrichment:no-mastra", () =>
+      console.warn(
+        "[crmEnrichment] MASTRA_API_URL not set; CRM enrichment is off until it is set and the app restarts",
+      ),
     );
     return result;
   }

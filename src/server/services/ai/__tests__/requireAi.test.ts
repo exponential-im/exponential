@@ -7,10 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TRPCError } from "@trpc/server";
 import { getOpenAIClient } from "../clients";
 import { AiNotConfiguredError, aiConfiguredOrSkip, isAiConfigured, requireAi } from "../requireAi";
+import { resetLogOnceForTests } from "~/server/utils/logOnce";
 
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  resetLogOnceForTests();
 });
 
 describe("requireAi", () => {
@@ -53,6 +55,18 @@ describe("aiConfiguredOrSkip", () => {
     expect(aiConfiguredOrSkip("openai", "cron embed-meetings")).toBe(false);
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0]?.[0]).toMatch(/^\[ai\] cron embed-meetings skipped: .*OPENAI_API_KEY/);
+  });
+
+  it("logs a job's skip once per process, so a minute cron doesn't repeat it forever", () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    expect(aiConfiguredOrSkip("openai", "cron embed-meetings")).toBe(false);
+    expect(aiConfiguredOrSkip("openai", "cron embed-meetings")).toBe(false);
+    expect(aiConfiguredOrSkip("openai", "cron reindex-pages")).toBe(false);
+
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls[1]?.[0]).toMatch(/^\[ai\] cron reindex-pages skipped: /);
   });
 
   it("returns true and stays quiet when configured", () => {

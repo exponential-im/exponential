@@ -7,6 +7,7 @@
  */
 
 import { TRPCError } from "@trpc/server";
+import { logOnce } from "~/server/utils/logOnce";
 import {
   aiNotConfiguredMessage,
   resolveAiCapabilities,
@@ -57,11 +58,14 @@ export function requireAi(requirement: AiRequirement, feature?: string, env: AiE
 
 /**
  * For crons, webhooks and background sweeps: true when configured; otherwise
- * logs one line naming the job and what is missing, and returns false so the
- * caller skips.
+ * returns false so the caller skips. The first skip of each job in a process
+ * logs one line naming the job and what is missing; later skips are silent,
+ * since a cron that runs every few minutes would otherwise repeat it forever.
  */
 export function aiConfiguredOrSkip(requirement: AiRequirement, job: string, env: AiEnv = process.env): boolean {
   if (isAiConfigured(requirement, env)) return true;
-  console.log(`[ai] ${aiNotConfiguredMessage(requirement, `${job} skipped`)}`);
+  logOnce(`ai-skip:${requirement}:${job}`, () =>
+    console.log(`[ai] ${aiNotConfiguredMessage(requirement, `${job} skipped`)}`),
+  );
   return false;
 }
