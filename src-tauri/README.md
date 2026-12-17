@@ -98,9 +98,9 @@ How it works, from the owner's side:
 
 ### Which model a run uses
 
-The owner can type a model name in Settings → Assistant → Delegation → "Model"
-(for example `sonnet` or `opus`). The app stores it on the Assistant's External
-agent (`localModel`) and `agentRun.claim` returns it as `model`. The shell reads
+The owner can pick a model in Settings → Assistant → Delegation → "Model". The
+list holds Claude Code's short names (such as `sonnet`), and "Other…" takes any
+name. The app stores it on the Assistant's External agent (`localModel`) and `agentRun.claim` returns it as `model`. The shell reads
 no setting of its own: the runner copies `model` into `TurnRequest.model`, and
 `claude.rs` adds it as one argument, `--model=<name>`.
 
