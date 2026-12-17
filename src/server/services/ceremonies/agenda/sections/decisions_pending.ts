@@ -1,7 +1,8 @@
 /**
- * `decisions_pending`: OPEN and PROPOSED Decisions (ADR-0060) in scope —
- * the ceremony's project, else its product, else the whole workspace —
- * oldest first, confirmed rows only. An OPEN decision is an open question;
+ * `decisions_pending`: OPEN and PROPOSED Decisions (ADR-0060) in scope,
+ * oldest first, confirmed rows only. Scope is `decisionsPendingScope`: the
+ * ceremony's projects plus the Decisions that belong to no project, else its
+ * product, else the whole workspace. An OPEN decision is an open question;
  * "carried N times" is derived from how many occurrences it has sat on.
  * Only Decisions the whole workspace may read are listed
  * (`buildWorkspaceAudienceDecisionWhere`), as in `decisions_made`: the
@@ -15,6 +16,32 @@ import { formatDecisionLabel } from "~/lib/decision-label";
 import type { AgendaItem, SectionModule } from "../types";
 import { readAgendaSnapshot } from "../types";
 import { buildWorkspaceAudienceDecisionWhere } from "~/server/services/access/resolvers/decisionResolver";
+import type { Prisma } from "@prisma/client";
+
+/**
+ * Which Decisions a ceremony's agenda raises, before the audience filter.
+ *
+ * - Linked to projects: those projects' Decisions, plus every Decision with
+ *   no project. A Decision filed against no project is a workspace (or
+ *   product) question, and the room that reviews the projects is where it
+ *   gets answered; dropping it left Syntrofi's open questions off their
+ *   weekly agenda (2026-12-10).
+ * - A product: its Decisions and the ones with no product.
+ * - Neither: the whole workspace.
+ *
+ * With a product, the no-project Decisions are still held to that product
+ * (or to none), so a product's room never lists another product's questions.
+ */
+export function decisionsPendingScope(
+  ceremony: { productId: string | null },
+  projectIds: string[],
+): Prisma.DecisionWhereInput {
+  const product: Prisma.DecisionWhereInput = ceremony.productId
+    ? { OR: [{ productId: ceremony.productId }, { productId: null }] }
+    : {};
+  if (!projectIds.length) return product;
+  return { OR: [{ projectId: { in: projectIds } }, { projectId: null, ...product }] };
+}
 
 export const decisionsPendingSection: SectionModule = {
   type: "decisions_pending",
@@ -27,11 +54,7 @@ export const decisionsPendingSection: SectionModule = {
           // sees, so only Decisions every member may read (confirmed, in
           // this workspace, not behind a restricted project or private meeting).
           buildWorkspaceAudienceDecisionWhere(ctx.workspaceId),
-          ctx.projectIds.length
-            ? { projectId: { in: ctx.projectIds } }
-            : ctx.ceremony.productId
-              ? { OR: [{ productId: ctx.ceremony.productId }, { productId: null }] }
-              : {},
+          decisionsPendingScope(ctx.ceremony, ctx.projectIds),
         ],
       },
       select: {

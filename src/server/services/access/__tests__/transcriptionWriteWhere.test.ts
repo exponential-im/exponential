@@ -58,6 +58,9 @@ interface SessionRow {
   workspaceId: string | null;
   workspace: WorkspaceRow | null;
   participants: { userId: string }[];
+  isInviteOnly: boolean;
+  /** Meeting grants (ADR-0092). */
+  members: { userId: string; role: "viewer" | "editor" }[];
 }
 
 /** `getWorkspaceMembership`: a direct WorkspaceUser row wins over team access. */
@@ -86,14 +89,35 @@ function projectAccessOf(p: ProjectRow): ProjectAccess {
 /** What `getTranscriptionAccess` resolves for ME from this row. */
 function accessOf(s: SessionRow): TranscriptionAccessInfo {
   const pa = s.project ? projectAccessOf(s.project) : null;
+  // A grant counts only while its holder belongs to the meeting's workspace.
+  const grant = s.members.find((m) => m.userId === ME);
+  const inviteRole = grant && workspaceRoleOf(s.workspace) !== null ? grant.role : null;
+  const isOwner = !!s.userId && s.userId === ME;
+  if (s.isInviteOnly) {
+    // Restricted: the resolver reads no placement path at all.
+    return {
+      isOwner,
+      isInviteOnly: true,
+      inviteRole,
+      isParticipant: false,
+      hasProject: !!s.projectId,
+      hasProjectAccess: false,
+      canEditProject: false,
+      workspaceRole: null,
+      isWorkspaceMember: workspaceRoleOf(s.workspace) !== null,
+    };
+  }
   return {
-    isOwner: !!s.userId && s.userId === ME,
+    isOwner,
+    isInviteOnly: false,
+    inviteRole,
     isParticipant: s.participants.some((p) => p.userId === ME),
     hasProject: !!s.projectId,
     hasProjectAccess: pa ? hasProjectAccess(pa) : false,
     canEditProject: pa ? canEditProject(pa) : false,
     // Only resolved for project-less sessions, like the resolver.
     workspaceRole: !s.projectId && s.workspaceId ? workspaceRoleOf(s.workspace) : null,
+    isWorkspaceMember: workspaceRoleOf(s.workspace) !== null,
   };
 }
 
@@ -132,14 +156,20 @@ const sessionArb: fc.Arbitrary<SessionRow> = fc
     project: fc.option(projectArb, { nil: null }),
     workspace: fc.option(workspaceArb, { nil: null }),
     participants: membersArb,
+    isInviteOnly: fc.boolean(),
+    members: fc
+      .option(fc.constantFrom<"viewer" | "editor">("viewer", "editor"), { nil: undefined })
+      .map((role) => (role ? [{ userId: ME, role }] : [])),
   })
-  .map(({ userId, project, workspace, participants }) => ({
+  .map(({ userId, project, workspace, participants, isInviteOnly, members }) => ({
     userId,
     projectId: project ? "p1" : null,
     project,
     workspaceId: workspace ? "w1" : null,
     workspace,
     participants,
+    isInviteOnly,
+    members,
   }));
 
 // ── Mirror properties ───────────────────────────────────────────────
@@ -185,6 +215,30 @@ describe("bulk edit scoping vs ownership", () => {
     workspaceId: workspace ? "w1" : null,
     workspace,
     participants: [],
+    isInviteOnly: false,
+    members: [],
+  });
+
+  it("a restricted meeting is out of reach of its workspace, its project and its attendees", () => {
+    const admin: WorkspaceRow = { members: [{ userId: ME, role: "owner" }], teams: [] };
+    const s: SessionRow = {
+      ...projectless(admin),
+      isInviteOnly: true,
+      participants: [{ userId: ME }],
+    };
+    expect(bulkCanView(s)).toBe(false);
+    expect(bulkCanEdit(s)).toBe(false);
+    expect(bulkCanView({ ...s, members: [{ userId: ME, role: "viewer" }] })).toBe(true);
+    expect(bulkCanEdit({ ...s, members: [{ userId: ME, role: "viewer" }] })).toBe(false);
+    expect(bulkCanEdit({ ...s, members: [{ userId: ME, role: "editor" }] })).toBe(true);
+    // The grant lapses when its holder leaves the workspace.
+    expect(
+      bulkCanView({
+        ...s,
+        workspace: { members: [], teams: [] },
+        members: [{ userId: ME, role: "editor" }],
+      }),
+    ).toBe(false);
   });
 
   it("a workspace member can bulk-archive a project-less meeting they do not own", () => {
@@ -214,6 +268,8 @@ describe("bulk edit scoping vs ownership", () => {
       workspaceId: "w1",
       workspace: { members: [{ userId: ME, role }], teams: [] },
       participants: [],
+      isInviteOnly: false,
+      members: [],
     });
     expect(bulkCanEdit(restricted("member"))).toBe(false);
     expect(bulkCanEdit(restricted("admin"))).toBe(true);

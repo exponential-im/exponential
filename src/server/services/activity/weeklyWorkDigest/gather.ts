@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { describeEntityRef } from "../feedRenderHints";
+import { buildTranscriptionAccessWhere } from "~/server/services/access/resolvers/transcriptionResolver";
 
 /**
  * The deterministic, structured bundle the Weekly work digest synthesizer turns
@@ -114,7 +115,11 @@ export async function gatherWeeklyWorkBundle(
       where: {
         userId,
         workspaceId: { in: workspaceIds },
-        transcriptionSession: { createdAt: window },
+        // Attendance does not open a restricted meeting (ADR-0092), so the
+        // digest reads only the ones this person can still see.
+        transcriptionSession: {
+          AND: [{ createdAt: window }, buildTranscriptionAccessWhere(userId)],
+        },
       },
       orderBy: { transcriptionSession: { createdAt: "desc" } },
       take: MAX_MEETINGS,

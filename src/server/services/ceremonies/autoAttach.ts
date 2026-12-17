@@ -112,6 +112,13 @@ export async function attachMeetingToOccurrence(
   opts: { dryRun?: boolean; via?: string } = {},
 ): Promise<AttachOutcome> {
   try {
+    // A restricted meeting (ADR-0092) is never filed into a ceremony by
+    // title or date: only a person who can edit it attaches it, by hand.
+    const restricted = await db.transcriptionSession.findUnique({
+      where: { id: meeting.id },
+      select: { isInviteOnly: true },
+    });
+    if (restricted?.isInviteOnly) return { meetingId: meeting.id, match: null };
     const candidates = await loadOccurrenceCandidates(db, meeting);
     const match = matchOccurrence(meeting, candidates);
     if (!match) return { meetingId: meeting.id, match: null };
@@ -188,6 +195,7 @@ export async function backfillWorkspaceAttachments(
       OR: [{ workspaceId }, { project: { workspaceId } }],
       occurrenceId: null,
       archivedAt: null,
+      isInviteOnly: false,
       title: { not: null },
     },
     orderBy: { createdAt: "asc" },
@@ -320,6 +328,7 @@ export async function attachUnlinkedMeetings(
     where: {
       occurrenceId: null,
       archivedAt: null,
+      isInviteOnly: false,
       workspaceId: { not: null },
       title: { not: null },
       meetingDate: { gte: since },

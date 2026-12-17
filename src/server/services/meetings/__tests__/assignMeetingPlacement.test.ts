@@ -33,6 +33,13 @@ vi.mock("~/server/services/access", async () => ({
   canEditProject: vi.fn(),
   getTranscriptionAccess: vi.fn(),
   canEditTranscription: vi.fn(),
+  TRANSCRIPTION_ACCESS_SELECT: {
+    id: true,
+    userId: true,
+    projectId: true,
+    workspaceId: true,
+    isInviteOnly: true,
+  },
   getWorkspaceMembership: vi.fn(),
   // Pure role check: keep the real one so the role rules are exercised.
   canEditWorkspaceContent: (

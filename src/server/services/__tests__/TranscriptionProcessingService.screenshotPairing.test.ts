@@ -64,6 +64,9 @@ vi.mock("../notifications/SlackNotificationService", () => ({
 vi.mock("../access", () => ({
   getProjectAccess: vi.fn(),
   hasProjectAccess: vi.fn(),
+  // The caller may edit the meeting: these tests are about screenshot pairing.
+  getTranscriptionAccess: vi.fn().mockResolvedValue({}),
+  canEditTranscription: vi.fn().mockReturnValue(true),
 }));
 vi.mock("../meetings/assignMeetingPlacement", () => ({
   assignMeetingPlacement: vi.fn(),

@@ -45,6 +45,5 @@ Tickets, Features, Scopes, Insights, Actions, Goals, Pages and Decisions all tak
 
 ## Known gaps
 
-- Decision comments have no CLI, SDK or MCP support yet.
 - The OKR drawer (`OkrDetailDrawer`) still draws its own feed.
 - Each entity has its own comment table and router. There is no shared server-side comment service.

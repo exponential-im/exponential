@@ -36,9 +36,9 @@ That's what we're building with Exponential.
 
 ## An Operating System for the AI Era
 
-Exponential is a collaboration space between humans and AI. Not another chatbot. Not another task manager. An operating system for getting things done in a world where your most capable teammate is an AI.
+Exponential is a collaboration space between humans and AI. Not another chatbot. Not [another task manager](/learn/task-management-vs-execution-systems). An operating system for getting things done in a world where your most capable teammate is an AI.
 
-The idea is simple: humans should stay in the loop using familiar tooling — the kind we've used to run projects for years — with best practices baked in. Goals cascade into outcomes. Outcomes break down into actions. AI handles the task layer — generating, tracking, updating — while you focus on the strategic decisions that actually matter.
+The idea is simple: humans should stay in the loop using familiar tooling — the kind we've used to run projects for years — with best practices baked in. [Goals](/features/goals) cascade into outcomes. Outcomes break down into actions. AI handles the task layer — generating, tracking, updating — while you focus on the strategic decisions that actually matter.
 
 Think of it this way: your AI can tell you *how* to do anything. Exponential helps you figure out *what* to do, and then makes sure it gets done.
 

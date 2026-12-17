@@ -375,10 +375,18 @@ describe("emitNotification — Due-date reminder dedup", () => {
 describe("emitNotification — Meeting participant added", () => {
   beforeEach(() => {
     // The content builder resolves the meeting to a title + workspace.
+    // The same row answers the view check (ADR-0092): an open meeting the
+    // recipients attended.
     db.transcriptionSession.findUnique.mockResolvedValue({
+      id: "m1",
+      userId: "owner1",
+      projectId: null,
+      workspaceId: null,
+      isInviteOnly: false,
       title: "Weekly sync",
       workspace: WORKSPACE,
     } as never);
+    db.transcriptionSessionParticipant.findFirst.mockResolvedValue({ id: "p1" } as never);
   });
 
   it("notifies each tagged member (excluding the actor) with a /recording deeplink", async () => {
@@ -425,6 +433,28 @@ describe("emitNotification — Meeting participant added", () => {
     });
   });
 
+  it("does not notify an attendee of a restricted meeting they hold no grant on (ADR-0092)", async () => {
+    db.transcriptionSession.findUnique.mockResolvedValue({
+      id: "m1",
+      userId: "owner1",
+      projectId: null,
+      workspaceId: "ws1",
+      isInviteOnly: true,
+      title: "Weekly sync",
+      workspace: WORKSPACE,
+    } as never);
+    db.transcriptionSessionMember.findUnique.mockResolvedValue(null as never);
+
+    await emitNotification({
+      category: NOTIFICATION_CATEGORIES.MEETING_PARTICIPANT_ADDED,
+      actorUserId: "actor1",
+      subject: { sessionId: "m1", participantUserIds: ["member1"] },
+      db,
+    });
+
+    expect(db.notification.create).not.toHaveBeenCalled();
+  });
+
   it("skips the emit when the meeting can no longer be resolved", async () => {
     db.transcriptionSession.findUnique.mockResolvedValue(null as never);
 
@@ -447,10 +477,18 @@ describe("emitNotification — Meeting notes ready", () => {
       { userId: "member2" },
     ] as never);
     // Content resolves the meeting to a title + workspace.
+    // The same row answers the view check (ADR-0092): an open meeting the
+    // recipients attended.
     db.transcriptionSession.findUnique.mockResolvedValue({
+      id: "m1",
+      userId: "owner1",
+      projectId: null,
+      workspaceId: null,
+      isInviteOnly: false,
       title: "Weekly sync",
       workspace: WORKSPACE,
     } as never);
+    db.transcriptionSessionParticipant.findFirst.mockResolvedValue({ id: "p1" } as never);
   });
 
   it("notifies member participants (excluding the actor/owner) when notes land", async () => {

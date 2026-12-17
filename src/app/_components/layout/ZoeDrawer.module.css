@@ -81,6 +81,7 @@
   cursor: pointer;
   color: inherit;
   font-family: inherit;
+  min-width: 0;
   text-align: left;
   transition: background 120ms;
 }

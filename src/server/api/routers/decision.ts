@@ -15,6 +15,8 @@ import {
   canEditTranscription,
   canViewTranscription,
   getTranscriptionAccess,
+  hideUnreadableDecisionChain,
+  TRANSCRIPTION_ACCESS_SELECT,
   requireWorkspaceMembership,
 } from "~/server/services/access";
 import {
@@ -272,7 +274,7 @@ async function ensureMeetingEditable(
 ) {
   const meeting = await db.transcriptionSession.findUnique({
     where: { id: transcriptionSessionId },
-    select: { id: true, userId: true, projectId: true, workspaceId: true },
+    select: TRANSCRIPTION_ACCESS_SELECT,
   });
   if (!meeting || meeting.workspaceId !== workspaceId) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Meeting not found" });
@@ -319,6 +321,28 @@ function kickDecisionPosts(db: PrismaClient, decisionId: string): void {
       () => undefined,
     ),
   );
+}
+
+/**
+ * Drop the supersede-chain ends the caller cannot read before a decision
+ * leaves the router. Being able to read a decision does not mean being able
+ * to read the one that superseded it: the two can come from meetings with
+ * different audiences (ADR-0092).
+ */
+async function withReadableChain<
+  T extends { supersededBy?: { id: string } | null; supersedes?: { id: string }[] },
+>(
+  ctx: { db: PrismaClient; session: { user: { id: string } } },
+  workspaceId: string,
+  row: T,
+): Promise<T> {
+  const [visible] = await hideUnreadableDecisionChain(
+    ctx.db,
+    ctx.session.user.id,
+    workspaceId,
+    [row],
+  );
+  return visible ?? row;
 }
 
 export const decisionRouter = createTRPCRouter({
@@ -395,7 +419,7 @@ export const decisionRouter = createTRPCRouter({
       const decision = await ctx.db.decision.findUniqueOrThrow({
         where: { id: subject.id },
         include: decisionDetailInclude,
-      });
+      }).then((row) => withReadableChain(ctx, input.workspaceId, row));
       const canEdit = canEditDecision(access);
       // Required approvers (ADR-0090): who must agree, who it is waiting on,
       // and whether the caller is one of them.
@@ -600,7 +624,7 @@ export const decisionRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const meeting = await ctx.db.transcriptionSession.findUnique({
         where: { id: input.transcriptionSessionId },
-        select: { id: true, userId: true, projectId: true, workspaceId: true },
+        select: TRANSCRIPTION_ACCESS_SELECT,
       });
       if (!meeting) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Meeting not found" });
@@ -610,9 +634,19 @@ export const decisionRouter = createTRPCRouter({
         throw new TRPCError({ code: "NOT_FOUND", message: "Meeting not found" });
       }
       const canEdit = canEditTranscription(access);
-      const decisions = await listForMeeting(ctx.db, meeting.id, {
+      const rows = await listForMeeting(ctx.db, meeting.id, {
         includeDrafts: canEdit,
       });
+      // A row can name a decision from another meeting as its successor;
+      // that one is shown only when the caller may read it too.
+      const decisions = meeting.workspaceId
+        ? await hideUnreadableDecisionChain(
+            ctx.db,
+            ctx.session.user.id,
+            meeting.workspaceId,
+            rows,
+          )
+        : rows;
       return {
         decisions,
         // A meeting without a workspace has no sequence to log against.
@@ -766,7 +800,7 @@ export const decisionRouter = createTRPCRouter({
         // An agent proposes; a person confirms (`confirmDraft`). Zoe acting
         // for a person is drafted by her credential, not by `source`.
         principal: await resolvePrincipal(ctx),
-      });
+      }).then((row) => withReadableChain(ctx, input.workspaceId, row));
       // A draft enqueued nothing; a confirmed create may have.
       if (decision.reviewState === "CONFIRMED") kickDecisionPosts(ctx.db, decision.id);
       return { ...decision, label: formatDecisionLabel(decision.number) };
@@ -806,7 +840,7 @@ export const decisionRouter = createTRPCRouter({
         // Agents may not rewrite a confirmed decision (record integrity).
         principal: await resolvePrincipal(ctx),
         patch,
-      });
+      }).then((row) => withReadableChain(ctx, workspaceId, row));
       return { ...decision, label: formatDecisionLabel(decision.number) };
     }),
 
@@ -991,7 +1025,7 @@ export const decisionRouter = createTRPCRouter({
         // Only a person moves a confirmed decision (record integrity), and
         // accepting makes them the decider. Agents, Zoe included, are refused.
         principal: await resolvePrincipal(ctx),
-      });
+      }).then((row) => withReadableChain(ctx, input.workspaceId, row));
       kickDecisionPosts(ctx.db, decision.id);
       return { ...decision, label: formatDecisionLabel(decision.number) };
     }),
@@ -1029,7 +1063,7 @@ export const decisionRouter = createTRPCRouter({
         userId: ctx.session.user.id,
         status: input.status,
         principal: await resolvePrincipal(ctx),
-      });
+      }).then((row) => withReadableChain(ctx, input.workspaceId, row));
       await settleDraftReviewAfter(ctx.db, subject);
       // A plain confirm emits for the confirmed row; a resolution draft emits for its
       // target, which is what the service returns. Kick both ids when they differ so

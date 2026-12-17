@@ -7,6 +7,7 @@ import {
   buildTranscriptionAccessWhere,
   canEditTranscription,
   getTranscriptionAccess,
+  TRANSCRIPTION_ACCESS_SELECT,
 } from "~/server/services/access/resolvers/transcriptionResolver";
 import { ensureOccurrences } from "~/server/services/ceremonies/occurrences";
 import { applyCadenceChange, cadenceChanged as didCadenceChange } from "~/server/services/ceremonies/cadenceChange";
@@ -1314,12 +1315,20 @@ export const ceremonyRouter = createTRPCRouter({
       const userId = ctx.session.user.id;
       const meeting = await ctx.db.transcriptionSession.findUnique({
         where: { id: input.meetingId },
-        select: { id: true, userId: true, projectId: true, workspaceId: true },
+        select: TRANSCRIPTION_ACCESS_SELECT,
       });
       if (!meeting) throw new TRPCError({ code: "NOT_FOUND", message: "Meeting not found" });
       const access = await getTranscriptionAccess(ctx.db, userId, meeting);
       if (!canEditTranscription(access)) {
         throw new TRPCError({ code: "FORBIDDEN", message: "You cannot edit this meeting" });
+      }
+      // A ceremony's recording is visible to the ceremony's people, so a
+      // restricted meeting can't be one (ADR-0092).
+      if (meeting.isInviteOnly) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "This meeting is restricted. Remove the restriction before attaching it to a ceremony.",
+        });
       }
       const occurrence = await ctx.db.ceremonyOccurrence.findUnique({
         where: { id: input.occurrenceId },
@@ -1362,7 +1371,7 @@ export const ceremonyRouter = createTRPCRouter({
       const userId = ctx.session.user.id;
       const meeting = await ctx.db.transcriptionSession.findUnique({
         where: { id: input.meetingId },
-        select: { id: true, userId: true, projectId: true, workspaceId: true },
+        select: TRANSCRIPTION_ACCESS_SELECT,
       });
       if (!meeting) throw new TRPCError({ code: "NOT_FOUND", message: "Meeting not found" });
       const access = await getTranscriptionAccess(ctx.db, userId, meeting);

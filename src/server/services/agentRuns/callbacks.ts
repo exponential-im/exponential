@@ -49,7 +49,7 @@ export async function requireAgentKeyPrincipal(
   }
   const agent = await db.externalAgent.findUnique({
     where: { shadowUserId: ctx.userId },
-    select: { id: true, ownerId: true, shadowUserId: true, executor: true },
+    select: { id: true, ownerId: true, shadowUserId: true, executor: true, localModel: true },
   });
   if (!agent) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Agent not found" });
@@ -60,8 +60,12 @@ export async function requireAgentKeyPrincipal(
 /**
  * The run a runner's `heartbeat` / `appendEvents` / `finish` acts on. Resolved
  * through the caller's own agent — a `runId` alone is never trusted — and
- * must still be RUNNING and claimed by this runner (or by nobody, for a row
- * the hosted dispatcher never stamps).
+ * must still be a RUNNING local run claimed by this runner.
+ *
+ * A hosted run is refused: its owner can send a local run to the hosted
+ * Assistant, and the runner that first claimed it can wake up afterwards. The
+ * hosted dispatcher stamps no `claimedBy`, so the executor is what tells the
+ * two attempts apart.
  */
 export async function requireClaimedRunForRunner(
   db: PrismaClient,
@@ -69,13 +73,24 @@ export async function requireClaimedRunForRunner(
 ) {
   const run = await db.agentRun.findFirst({
     where: { id: input.runId, agentId: input.agentId },
-    select: { id: true, status: true, actionId: true, claimedBy: true, toolCallCount: true, requestedById: true },
+    select: {
+      id: true,
+      status: true,
+      executor: true,
+      actionId: true,
+      claimedBy: true,
+      toolCallCount: true,
+      requestedById: true,
+    },
   });
   if (!run) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Run not found" });
   }
   if (run.status !== "RUNNING") {
     throw new TRPCError({ code: "PRECONDITION_FAILED", message: `Run is ${run.status}` });
+  }
+  if (run.executor !== "LOCAL_CLI") {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Run belongs to the hosted Assistant" });
   }
   if (input.runnerId && run.claimedBy && run.claimedBy !== input.runnerId) {
     throw new TRPCError({ code: "FORBIDDEN", message: "Run is claimed by another runner" });

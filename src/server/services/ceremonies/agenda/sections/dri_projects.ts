@@ -4,7 +4,7 @@
  * one-line state the Daily summary prints (`describeDriProject`). Rolls up
  * to the project's first objective for the goal chip.
  */
-import { describeDriProject, describeNextAction, driProjectPath, loadDriProjectStates } from "~/server/services/projects/driProjects";
+import { describeDriProject, describeNextStep, driProjectPath, loadDriProjectStates } from "~/server/services/projects/driProjects";
 import type { AgendaItem, SectionModule } from "../types";
 import { projectCardLines } from "./projectCard";
 import { briefPeople, personPrefix } from "./dailyBrief";
@@ -39,7 +39,7 @@ export const driProjectsSection: SectionModule = {
           goalId: goal?.id ?? null,
           goalTitle: goal?.title ?? null,
           order: items.length,
-          detail: `${describeNextAction(p, now)} · ${describeDriProject(p, now)}`,
+          detail: `${describeNextStep(p, now)} · ${describeDriProject(p, now)}`,
           lines: projectCardLines(p, now),
           href: driProjectPath(p),
         });

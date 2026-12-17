@@ -134,6 +134,9 @@ export async function recordActivity(
   }
 
   try {
+    // The feed is read by every workspace member, so nothing about a
+    // restricted meeting goes into it (ADR-0092).
+    if (await concernsRestrictedMeeting(db, input)) return false;
     await db.workspaceActivityEvent.create({
       data: {
         workspaceId: input.workspaceId,
@@ -155,4 +158,30 @@ export async function recordActivity(
     });
     return false;
   }
+}
+
+/**
+ * Whether an event is about a restricted Meeting (ADR-0092): the meeting
+ * itself, or a Decision recorded from one. Those are visible to the owner and
+ * the people the meeting is shared with, not to the workspace feed.
+ */
+async function concernsRestrictedMeeting(
+  db: PrismaClient,
+  input: Pick<RecordActivityInput, "entityType" | "entityId">,
+): Promise<boolean> {
+  if (input.entityType === "meeting") {
+    const meeting = await db.transcriptionSession.findUnique({
+      where: { id: input.entityId },
+      select: { isInviteOnly: true },
+    });
+    return meeting?.isInviteOnly ?? false;
+  }
+  if (input.entityType === "decision") {
+    const decision = await db.decision.findUnique({
+      where: { id: input.entityId },
+      select: { transcriptionSession: { select: { isInviteOnly: true } } },
+    });
+    return decision?.transcriptionSession?.isInviteOnly ?? false;
+  }
+  return false;
 }

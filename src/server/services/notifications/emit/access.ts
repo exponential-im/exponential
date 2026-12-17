@@ -7,6 +7,11 @@ import {
   canViewKnowledgePage,
   getKnowledgePageAccess,
 } from "~/server/services/access/resolvers/knowledgePageResolver";
+import {
+  canViewTranscription,
+  getTranscriptionAccess,
+  TRANSCRIPTION_ACCESS_SELECT,
+} from "~/server/services/access/resolvers/transcriptionResolver";
 import { filterWorkspaceMembers } from "~/server/services/access/resolvers/workspaceResolver";
 import type { ResourceType } from "~/server/services/access/types";
 import { NOTIFICATION_CATEGORIES } from "./constants";
@@ -54,6 +59,16 @@ export async function filterRecipientsByAccess(
   }
   if (input.category === NOTIFICATION_CATEGORIES.MENTION && input.subject.pageId) {
     return filterByPageView(input.db, input.subject.pageId, recipientIds);
+  }
+
+  // Meetings go through the transcription resolver. Being a participant does
+  // not open a restricted meeting (ADR-0092), so its title is not sent to one.
+  if (
+    input.category === NOTIFICATION_CATEGORIES.MEETING_PARTICIPANT_ADDED ||
+    input.category === NOTIFICATION_CATEGORIES.MEETING_READY ||
+    input.category === NOTIFICATION_CATEGORIES.MEETING_SHARED
+  ) {
+    return filterByMeetingView(input.db, input.subject.sessionId, recipientIds);
   }
 
   // Decisions aren't an AccessControlService resource either: gate them
@@ -132,13 +147,34 @@ async function filterByDecisionView(
       workspaceId: true,
       projectId: true,
       reviewState: true,
-      transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true } },
+      transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true, isInviteOnly: true } },
     },
   });
   if (decision?.reviewState !== "CONFIRMED") return [];
   const allowed = await Promise.all(
     recipientIds.map(async (userId) =>
       canViewDecision(await getDecisionAccess(db, userId, decision)) ? userId : null,
+    ),
+  );
+  return allowed.filter((id): id is string => id !== null);
+}
+
+/** Keep only the recipients who can currently view the Meeting. */
+async function filterByMeetingView(
+  db: EmitNotificationInput["db"],
+  sessionId: string,
+  recipientIds: string[],
+): Promise<string[]> {
+  const session = await db.transcriptionSession.findUnique({
+    where: { id: sessionId },
+    select: TRANSCRIPTION_ACCESS_SELECT,
+  });
+  if (!session) return [];
+  const allowed = await Promise.all(
+    recipientIds.map(async (userId) =>
+      canViewTranscription(await getTranscriptionAccess(db, userId, session))
+        ? userId
+        : null,
     ),
   );
   return allowed.filter((id): id is string => id !== null);

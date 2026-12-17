@@ -49,6 +49,12 @@ import {
   readMeetingImages,
   type PendingMeetingImage,
 } from "~/lib/meetings/meetingImages";
+import {
+  EMPTY_MEETING_VISIBILITY,
+  MeetingVisibilityField,
+  type MeetingVisibilityDraft,
+} from "~/app/_components/meeting/MeetingVisibilityField";
+import { Panel } from "~/app/_components/ui";
 import { reportHandledError } from "~/lib/reportHandledError";
 import { useFileDrop } from "~/hooks/useFileDrop";
 
@@ -86,6 +92,10 @@ export function CreateTranscriptionModal({
     null,
   );
   const [featureIds, setFeatureIds] = useState<string[]>([]);
+  // Who can see the meeting (ADR-0092), sent with the create call.
+  const [visibility, setVisibility] = useState<MeetingVisibilityDraft>(
+    EMPTY_MEETING_VISIBILITY,
+  );
 
   // Placement is project-authoritative (CONTEXT.md → Meeting↔Workspace): the
   // picked project's workspace wins. Opened from a workspace, the list is
@@ -122,6 +132,11 @@ export function CreateTranscriptionModal({
   );
   const effectiveWorkspaceId =
     workspaceId ?? selectedProject?.workspaceId ?? null;
+  const effectiveWorkspaceName =
+    selectedProject?.workspaceName ??
+    projectOptions.find((p) => p.workspaceId === effectiveWorkspaceId)
+      ?.workspaceName ??
+    null;
 
   // Ceremony occurrences a week either side of the meeting date (or now), as on
   // the meeting page's "Part of" row.
@@ -208,6 +223,9 @@ export function CreateTranscriptionModal({
       setOccurrence(null);
       setFeatureIds([]);
       setPendingParticipants([]);
+      // Sharing is by workspace membership, so the people picked for one
+      // workspace mean nothing in another.
+      setVisibility(EMPTY_MEETING_VISIBILITY);
     }
     setSelectedProjectId(nextProjectId);
   }
@@ -229,6 +247,16 @@ export function CreateTranscriptionModal({
   function handleOccurrenceChange(occurrenceId: string | null) {
     const picked = occurrenceOptions.find((o) => o.id === occurrenceId) ?? null;
     setOccurrence(picked);
+    // A ceremony's recording stays visible to the ceremony's people, so it
+    // can't also be restricted.
+    if (picked && visibility.isInviteOnly) {
+      setVisibility((prev) => ({ ...prev, isInviteOnly: false }));
+      notifications.show({
+        title: "No longer restricted",
+        message: "A ceremony's recording is visible to the ceremony's people.",
+        color: "yellow",
+      });
+    }
     // An undated meeting takes its date from the occurrence it captured.
     if (picked && !meetingDate) setMeetingDate(picked.scheduledStart);
   }
@@ -298,6 +326,7 @@ export function CreateTranscriptionModal({
     setSelectedProjectId(projectId ?? null);
     setOccurrence(null);
     setFeatureIds([]);
+    setVisibility(EMPTY_MEETING_VISIBILITY);
   }
 
   function handleClose() {
@@ -349,6 +378,13 @@ export function CreateTranscriptionModal({
         participants:
           pendingParticipants.length > 0
             ? pendingParticipants.map((p) => p.payload)
+            : undefined,
+        // Visibility needs a workspace; a personal meeting is the owner's only.
+        isInviteOnly:
+          effectiveWorkspaceId && visibility.isInviteOnly ? true : undefined,
+        grants:
+          effectiveWorkspaceId && visibility.grants.length > 0
+            ? visibility.grants
             : undefined,
       });
       meetingId = created.id;
@@ -620,6 +656,32 @@ export function CreateTranscriptionModal({
                 )}
               </Stack>
             </Input.Wrapper>
+
+            <Panel variant="muted" radius="md" padding="sm">
+              <MeetingVisibilityField
+                workspaceId={effectiveWorkspaceId}
+                workspaceName={effectiveWorkspaceName}
+                project={
+                  selectedProject
+                    ? {
+                        name: selectedProject.name,
+                        isRestricted:
+                          "isRestricted" in selectedProject
+                            ? selectedProject.isRestricted
+                            : false,
+                      }
+                    : null
+                }
+                value={visibility}
+                onChange={setVisibility}
+                restrictBlockedReason={
+                  occurrence
+                    ? "A ceremony's recording is visible to the ceremony's people. Remove the ceremony to restrict this meeting."
+                    : null
+                }
+                enabled={opened}
+              />
+            </Panel>
 
             <Textarea
               label="Transcript"

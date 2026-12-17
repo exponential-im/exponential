@@ -19,13 +19,15 @@ import {
   Tooltip,
 } from '@mantine/core';
 import { IconRobot, IconCheck, IconAlertCircle, IconCopy, IconTrash } from '@tabler/icons-react';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '~/trpc/react';
 import { useAiCapabilities } from '~/providers/AiCapabilitiesProvider';
 import { AiNotConfiguredNote } from '~/app/_components/ai/AiNotConfiguredNote';
 import { TelegramGatewayCard } from '~/app/_components/TelegramGatewayCard';
 import { MatrixGatewayCard } from '~/app/_components/MatrixGatewayCard';
 import { MarkdownInput } from '~/app/_components/shared/MarkdownInput';
+import { LocalModelField } from '~/app/_components/settings/LocalModelField';
+import { RunOnThisDevice } from '~/app/_components/settings/RunOnThisDevice';
 
 const PERSONALITY_PLACEHOLDER = `Example: You're warm, direct, and a little playful. You have opinions and share them honestly. Skip the corporate tone — be real. When something doesn't add up, say so (kindly). You're genuinely helpful, not performatively helpful.`;
 
@@ -61,8 +63,15 @@ export default function AssistantSettingsPage() {
   const [description, setDescription] = useState('');
   const [saved, setSaved] = useState(false);
 
-  // Populate the form when the Assistant loads.
+  // Populate the form when an Assistant loads: on the first load, and when a
+  // create turns "no Assistant" into one. Not on every refetch: the Model
+  // field and the executor save on their own and refetch `getMine`, and a
+  // refetch must not replace persona edits the owner has not saved yet.
+  const populatedFor = useRef<string | null | undefined>(undefined);
   useEffect(() => {
+    const key = assistant?.id ?? null;
+    if (populatedFor.current === key) return;
+    populatedFor.current = key;
     setName(assistant?.name ?? '');
     setEmoji(assistant?.emoji ?? '');
     setPersonality(assistant?.personality ?? '');
@@ -102,6 +111,12 @@ export default function AssistantSettingsPage() {
     onSuccess: () => {
       void utils.assistant.getMine.invalidate();
     },
+  });
+  // The local model saves on its own, like the executor: it belongs to the
+  // principal, and the next run a runner claims reads it. Pending until the
+  // refetch is in, so the field never shows the old model after a save.
+  const localModelMutation = api.assistant.update.useMutation({
+    onSuccess: () => utils.assistant.getMine.invalidate(),
   });
   const [runnerSecret, setRunnerSecret] = useState<string | null>(null);
   const createKeyMutation = api.assistant.createRunnerKey.useMutation({
@@ -143,6 +158,7 @@ export default function AssistantSettingsPage() {
     createMutation.error ??
     updateMutation.error ??
     executorMutation.error ??
+    localModelMutation.error ??
     createKeyMutation.error ??
     revokeKeyMutation.error ??
     addToWorkspaceMutation.error ??
@@ -441,6 +457,12 @@ export default function AssistantSettingsPage() {
 
             {assistant.externalAgent.executor === 'LOCAL_CLI' && (
               <Stack gap="sm" mt="md">
+                <RunOnThisDevice assistantId={assistant.id} assistantName={assistant.name} />
+                <LocalModelField
+                  value={assistant.externalAgent.localModel ?? null}
+                  isSaving={localModelMutation.isPending}
+                  onSave={(localModel) => localModelMutation.mutateAsync({ id: assistant.id, localModel })}
+                />
                 <Group justify="space-between" align="center">
                   <div>
                     <Text size="sm" fw={500} className="text-text-primary">

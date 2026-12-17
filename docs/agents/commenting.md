@@ -16,8 +16,9 @@ Every commentable entity in Exponential is reachable from the `exponential` CLI.
 | Action | `exponential actions comment {list,add,update,delete}` |
 | Page | `exponential pages comment {list,add,update,rm}` |
 | Goal | `exponential goals comment {list,add,update,rm}` |
+| Decision | `exponential decisions comment {list,add,update,rm}` |
 
-Decisions take comments in the app (tRPC `decisionComment.*`) but have no CLI command yet.
+A Decision has one flat thread, with no replies. `--decision` takes a row id or a label (`D-0042`); a draft has no label yet, so pass its id. `list` and `add` look the decision up in `--workspace`, or your default workspace. Needs CLI 1.44.0 or later.
 
 Editing and deleting are **author-only** everywhere — the server rejects touching someone else's comment.
 
@@ -61,6 +62,7 @@ Mentions naming a non-member are silently dropped by the server — comment cont
 
 - Features, tickets, pages, goals: `exponential search "<text>" --json` returns `type`, `id`, and `url` for each hit.
 - Goal ids are **integers**, not CUIDs — the other entities use CUIDs.
+- Decisions: `exponential decisions list --search "<text>" --json`, or use the `D-0042` label from the decision's page.
 - A feature URL like `…/features?peek=cmsejeixc0001l204uzlrhg2l` carries the feature id in the `peek` parameter.
 
 ## Threads on features

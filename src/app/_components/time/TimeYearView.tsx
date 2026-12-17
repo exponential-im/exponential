@@ -36,6 +36,8 @@ export function monthTotals(days: RangeReport["days"]): MonthTotal[] {
 interface TimeYearViewProps {
   report: Pick<RangeReport, "days"> | undefined;
   isLoading: boolean;
+  /** The report failed to load; the page header says why. */
+  isError?: boolean;
   onMonthClick: (month: Date) => void;
 }
 
@@ -43,12 +45,16 @@ interface TimeYearViewProps {
  * The Year tab: every month with its calendar time, session time on hover and
  * how many days still have time to confirm. A click opens that month.
  */
-export function TimeYearView({ report, isLoading, onMonthClick }: TimeYearViewProps) {
+export function TimeYearView({ report, isLoading, isError = false, onMonthClick }: TimeYearViewProps) {
   const months = useMemo(() => monthTotals(report?.days ?? []), [report]);
 
   return (
     <Panel radius="md" padding="md" className="flex-1 overflow-y-auto">
-      {isLoading || !report ? (
+      {!report && isError ? (
+        <Text c="dimmed" data-testid="year-unavailable">
+          No totals to show for this year.
+        </Text>
+      ) : isLoading || !report ? (
         <Text c="dimmed">Loading…</Text>
       ) : (
         <Stack gap={4}>

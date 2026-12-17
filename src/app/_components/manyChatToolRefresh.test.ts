@@ -177,3 +177,25 @@ describe("entitiesToRefresh", () => {
     expect(result.has("action")).toBe(true);
   });
 });
+
+describe("the app's MCP tools, as a local Assistant calls them", () => {
+  it.each([
+    ["create_actions", "action"],
+    ["bulk_reschedule_actions", "action"],
+    ["create_action", "action"],
+    ["set_status_goals", "okr"],
+    ["check_in_key_results", "okr"],
+    ["link_project_key_results", "okr"],
+    ["add_interaction_contacts", "crmContact"],
+    ["add_comments", "goalActivity"],
+  ])("%s refreshes %s", (tool, entity) => {
+    expect(entitiesToRefresh([tool], "goal")).toEqual(new Set([entity]));
+  });
+
+  it.each(["list_actions", "list_kanban_actions", "tree_goals", "list_key_results", "get_contacts", "list_comments"])(
+    "%s reads, and refreshes nothing",
+    (tool) => {
+      expect(entitiesToRefresh([tool], "goal").size).toBe(0);
+    },
+  );
+});

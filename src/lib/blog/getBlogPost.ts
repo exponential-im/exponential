@@ -21,6 +21,7 @@ export async function getBlogPost(slug: string): Promise<BlogPost | null> {
     return {
       meta: {
         title: (data.title as string) ?? "Untitled",
+        seoTitle: data.seoTitle as string | undefined,
         description: data.description as string | undefined,
         date: (data.date as string) ?? new Date().toISOString(),
         author: data.author as string | undefined,

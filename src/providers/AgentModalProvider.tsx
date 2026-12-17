@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useState, useCallback, useEffect, useMemo, type PropsWithChildren, type Dispatch, type SetStateAction } from 'react';
-import type { ToolCall } from '~/lib/chat/streamProtocol';
+import type { StreamFailureKind, ToolCall } from '~/lib/chat/streamProtocol';
 
 // One agent tool invocation, accumulated client-side from __exp_tool__ frames.
 // Canonically defined next to the wire-protocol parser; re-exported here so
@@ -30,6 +30,18 @@ export interface ChatMessage {
    * turns without tool calls and for threads restored from history.
    */
   answerOffset?: number;
+  /**
+   * Said in a turn that a local agent worked (ADR-0091): the runner key of the
+   * device that worked it. The CLI's session there holds this message.
+   */
+  deviceKeyId?: string;
+  /** The turn that this question or answer belongs to (`~/lib/chat/turnMessages`). */
+  turnId?: string;
+  /**
+   * Said to or by the local wiki's librarian. Its answers quote the wiki, so
+   * they are never told to another agent.
+   */
+  isWikiChat?: boolean;
   /** 'voice' when this turn was spoken via voice mode (renders the 🎙 marker). */
   marker?: 'voice';
   /**
@@ -64,7 +76,7 @@ export interface ChatMessage {
    */
   failure?: {
     severity: 'error' | 'incomplete';
-    kind: 'transport' | 'idle-timeout' | 'auth' | 'model' | 'unknown';
+    kind: StreamFailureKind;
     canRetry: boolean;
     retryText?: string;
     /**

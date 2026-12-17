@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { findUserByEmailInWorkspace } from "~/server/services/access/resolvers/workspaceResolver";
+import { buildTranscriptionAccessWhere } from "~/server/services/access/resolvers/transcriptionResolver";
 
 // ────────────────────────────────────────────────────────────────────
 // One2b agent integration: pre-meeting brief lookups.
@@ -76,8 +77,16 @@ export const transcriptionSessionParticipantRouter = createTRPCRouter({
       // 3. Fetch participations for (email, workspaceId), most recent first,
       //    capped by `limit`. Includes the related TranscriptionSession so
       //    we can hydrate title/meetingDate/summary in a single query.
+      //    Only meetings the caller can see (the transcription resolver): a
+      //    workspace member must not learn of a restricted meeting, or one in
+      //    a restricted project, through a person's history.
+      const visibleParticipations = {
+        email: input.email,
+        workspaceId: input.workspaceId,
+        transcriptionSession: buildTranscriptionAccessWhere(ctx.session.user.id),
+      };
       const participations = await ctx.db.transcriptionSessionParticipant.findMany({
-        where: { email: input.email, workspaceId: input.workspaceId },
+        where: visibleParticipations,
         include: {
           transcriptionSession: {
             select: {
@@ -94,7 +103,7 @@ export const transcriptionSessionParticipantRouter = createTRPCRouter({
 
       // 4. Total participation count (independent of `limit`).
       const meetingCount = await ctx.db.transcriptionSessionParticipant.count({
-        where: { email: input.email, workspaceId: input.workspaceId },
+        where: visibleParticipations,
       });
 
       // 5. Pick a display name. Prefer the User row; fall back to the most

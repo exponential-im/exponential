@@ -35,16 +35,26 @@ import { DraftDecisionsReviewCard } from './decisions/DraftDecisionsReviewCard';
 import { useAgentModal, type ChatMessage, type PageContext } from '~/providers/AgentModalProvider';
 import { useWorkspace } from '~/providers/WorkspaceProvider';
 import { trimByTokenBudget } from '~/lib/trim-conversation';
-import { classifyStreamError, describeStreamError } from '~/lib/chat/streamProtocol';
+import { classifyStreamError, describeStreamError, LocalAgentChatError } from '~/lib/chat/streamProtocol';
 import { reportHandledError } from '~/lib/reportHandledError';
 import { cardFromToolCalls } from '~/lib/chat/cardFromToolCalls';
 import { streamChatResponse, type ChatStreamUpdate } from '~/lib/chat/streamChatResponse';
 import { createLocalWikiStreamer, streamLocalWikiChat } from '~/lib/chat/streamLocalWikiChat';
+import { newTurnId, patchAnswer, patchTurn } from '~/lib/chat/turnMessages';
+import { localWikiPrompt } from '~/lib/chat/localWikiPrompt';
+import { localTurnFrom, streamLocalAgentChat, type LocalAgentTurnRecord, type LocalTurnMessage } from '~/lib/chat/streamLocalAgentChat';
+import { LOCAL_AGENT_PLATFORM, localAgentSource } from '~/lib/chat/localConversation';
+import { HOSTED_BRAIN } from '~/lib/chat/chatBrain';
+import { useChatBrain } from '~/hooks/useChatBrain';
+import { useConversationDevice } from '~/hooks/useConversationDevice';
+import { ConversationElsewhere } from '~/app/_components/agent/ConversationElsewhere';
+import { getLocalAgentBridge } from '~/lib/localAgent';
 import {
-  LOCAL_WIKI_AGENT_ID,
   LOCAL_WIKI_AGENT_NAME,
+  LOCAL_WIKI_ON_DEVICE_AGENT_ID,
   buildWikiClientTools,
   getWikiBridge,
+  isLocalWikiAgent,
   type WikiStatus,
 } from '~/lib/localWiki';
 import { preprocessAgentMarkdown, linkifyBareUrls } from '~/lib/chat/agentMarkdown';
@@ -324,7 +334,7 @@ interface MessageListProps {
   messages: ChatMessage[];
   conversationId: string;
   isStreaming: boolean;
-  onRetry: (text: string) => void;
+  onRetry: (text: string, turnId: string | undefined) => void;
 }
 
 const MessageList = memo(function MessageList({ messages, conversationId, isStreaming, onRetry }: MessageListProps) {
@@ -408,7 +418,7 @@ const MessageList = memo(function MessageList({ messages, conversationId, isStre
                             variant="subtle"
                             color="gray"
                             leftSection={<IconRefresh size={13} />}
-                            onClick={() => onRetry(message.failure!.retryText!)}
+                            onClick={() => onRetry(message.failure!.retryText!, message.turnId)}
                           >
                             Try again
                           </Button>
@@ -474,11 +484,15 @@ interface ManyChatProps {
   workspaceId?: string;
   initialInput?: string;
   defaultAgentId?: string | null;
+  /** The chat is mounted but not in use: its drawer is closed, or the drawer covers the full page. */
+  isHidden?: boolean;
 }
 
-export default function ManyChat({ initialMessages, githubSettings, buttons, projectId: projectIdProp, workspaceId: workspaceIdProp, initialInput, defaultAgentId }: ManyChatProps) {
+export default function ManyChat({ initialMessages, githubSettings, buttons, projectId: projectIdProp, workspaceId: workspaceIdProp, initialInput, defaultAgentId, isHidden = false }: ManyChatProps) {
   // Get messages, conversationId, and page context from context to persist across navigation
-  const { messages, setMessages, conversationId, setConversationId, pageContext, isOpen, pendingPrompt, pendingContext, consumePendingPrompt } = useAgentModal();
+  const { messages, setMessages, conversationId, setConversationId, pageContext, isOpen, pendingPrompt, pendingContext, consumePendingPrompt, clearChat } = useAgentModal();
+  // A conversation that another device has can only be read here (ADR-0091).
+  const conversationDevice = useConversationDevice();
   const { workspaceId: urlWorkspaceId } = useWorkspace();
   // A page that names its own workspace wins over the provider's value: on a
   // route with no workspace slug (/recording/<id>) the provider falls back to
@@ -493,6 +507,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
 
   // Fetch the user's custom assistant (if configured)
   const { data: customAssistant } = api.assistant.getMine.useQuery();
+  const { resolveBrain, resolveDeviceBrain, forgetBrain } = useChatBrain(customAssistant);
 
   // Use prop if provided, otherwise fall back to pageContext (auto-detected from current page)
   const projectId = projectIdProp ?? (pageContext?.data?.projectId as string | undefined);
@@ -680,7 +695,17 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const [isStreaming, setIsStreaming] = useState(false);
+  // A conversation has one turn at a time, and another one can be opened while
+  // it works. The ref is for `handleSubmit`, which can run before a render.
+  const [conversationsWorking, setConversationsWorking] = useState<string[]>([]);
+  const workingRef = useRef(new Set<string>());
+  const setWorking = (id: string, isWorking: boolean) => {
+    if (isWorking) workingRef.current.add(id);
+    else workingRef.current.delete(id);
+    setConversationsWorking([...workingRef.current]);
+  };
+  const isStreaming = conversationsWorking.includes(conversationId);
+  const [isSendWaiting, setIsSendWaiting] = useState(false);
   const transcribeAudio = api.tools.transcribe.useMutation();
   const aiCapabilities = useAiCapabilities();
   const chooseAgent = api.mastra.chooseAgent.useMutation();
@@ -692,7 +717,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   // which is the state on every surface that isn't the Tauri shell, since there
   // is nothing to look at.
   const [wikiStatus, setWikiStatus] = useState<WikiStatus | undefined>(undefined);
-  const localWikiSelected = defaultAgentId === LOCAL_WIKI_AGENT_ID;
+  const localWikiSelected = isLocalWikiAgent(defaultAgentId);
 
   // Ask (without creating) whenever the librarian is selected. Re-checked on
   // selection rather than cached for the session, so deleting the wiki folder by
@@ -724,7 +749,10 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   // Server-side /api/chat/stream now logs interactions (with full token/cache
   // data) and surfaces the row id back via the meta frame. The previous
   // client-side logInteraction.mutateAsync was removed to fix double-logging.
+  // A turn on the person's own device is the exception: no server sees it, so
+  // the page stores it (see storeLocalTurn).
   const startConversation = api.aiInteraction.startConversation.useMutation();
+  const logInteraction = api.aiInteraction.logInteraction.useMutation();
 
   // ── Voice mode (live WebRTC speech-to-speech) ──────────────────────
   // A separate, deliberate mode alongside the dictation mic below — that
@@ -823,10 +851,15 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   // CSS and never unmounts ManyChat, so without this the WebRTC session and the
   // live mic keep running invisibly behind a closed drawer. A drawer close is a
   // deliberate end — voice.stop() also clears any "tap to resume" prompt.
+  // The same when another device goes on with the conversation: it is then
+  // read-only here, and the controls that would end the session are gone.
+  // Not `isOpen`: that is the drawer's, and means the opposite on the full page.
   const stopVoice = voice.stop;
+  const isReadOnly = conversationDevice.place === 'elsewhere';
+  const hasNoControls = isHidden || isReadOnly;
   useEffect(() => {
-    if (!isOpen && voiceActive) stopVoice();
-  }, [isOpen, voiceActive, stopVoice]);
+    if (hasNoControls && voiceActive) stopVoice();
+  }, [hasNoControls, voiceActive, stopVoice]);
 
   // Only mint a voice session once the conversation thread exists. The session
   // token pins conversationId for its whole ~30-min TTL, so starting before
@@ -1026,6 +1059,12 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       return;
     }
     if (!pendingPrompt || !conversationId || didSeedRef.current) return;
+    if (isStreaming || conversationDevice.place === 'unknown') return;
+    if (conversationDevice.place === 'elsewhere') {
+      // The open conversation cannot take the prompt, so it starts a new one.
+      clearChat();
+      return;
+    }
     didSeedRef.current = true;
     const seeded = pendingPrompt;
     const seededContext = pendingContext ?? undefined;
@@ -1036,7 +1075,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
     }, 0);
     // handleSubmit intentionally omitted — it's a stable closure over current state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, pendingPrompt, pendingContext, consumePendingPrompt, conversationId]);
+  }, [isOpen, pendingPrompt, pendingContext, consumePendingPrompt, conversationId, conversationDevice.place, clearChat, isStreaming]);
 
   // Handle input changes and autocomplete
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -1172,6 +1211,12 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
     }
   };
 
+  useEffect(() => {
+    if (!hasNoControls || !isRecording) return;
+    mediaRecorderRef.current?.stop();
+    setIsRecording(false);
+  }, [hasNoControls, isRecording]);
+
   const handleMicClick = async () => {
     if (isRecording) {
       stopRecording();
@@ -1180,21 +1225,78 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent | null, overrideText?: string, extraContext?: string, attempt = 0) => {
+  /**
+   * Store a turn this device worked, so the conversation can be read again here
+   * and on other devices. Returns the row's id for the feedback buttons. The
+   * answer is on screen already, so a turn that cannot be stored is reported
+   * and is not a failed turn.
+   */
+  const storeLocalTurn = async (
+    result: ChatStreamUpdate,
+    where: LocalAgentTurnRecord,
+    turn: { userMessage: string; agentId?: string; agentName: string; responseTime: number },
+  ): Promise<string | undefined> => {
+    const { inputTokens, outputTokens, model } = where;
+    try {
+      const { interactionId } = await logInteraction.mutateAsync({
+        ...turn,
+        platform: LOCAL_AGENT_PLATFORM,
+        sourceId: localAgentSource(where),
+        conversationId,
+        // What the tools answered stays on the device: only their names go along.
+        aiResponse: result.displayText.trim() || 'Finished without a written answer.',
+        toolsUsed: result.toolCalls.map((call) => call.name),
+        model: model ?? undefined,
+        messageType: 'question',
+        projectId,
+        workspaceId: workspaceId ?? undefined,
+        pageContextType: pageContext?.pageType,
+        ...(inputTokens !== null && outputTokens !== null
+          ? {
+              tokenUsage: {
+                prompt: inputTokens,
+                completion: outputTokens,
+                total: inputTokens + outputTokens,
+                // The owner's own plan paid for it.
+                cost: 0,
+                modelId: model ?? undefined,
+              },
+            }
+          : {}),
+      });
+      void utils.aiInteraction.getConversationList.invalidate();
+      void utils.aiInteraction.getConversationHistory.invalidate({ conversationId });
+      return interactionId;
+    } catch (error) {
+      reportHandledError(error, { area: 'local-agent-store-turn', context: { conversationId } });
+      return undefined;
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent | null, overrideText?: string, extraContext?: string, attempt = 0, turnId = newTurnId()) => {
     e?.preventDefault();
     const text = overrideText ?? input;
     // attempt > 0 means this is a retry (auto after a transport drop, or a
-    // manual Retry-button tap). A retry must NOT re-echo the user's question
-    // and must reuse the existing trailing assistant bubble rather than adding
-    // a fresh placeholder, so the thread doesn't grow a duplicate pair.
+    // manual Retry-button tap). A retry must NOT re-echo the user's question.
+    // It keeps the id of the turn, so it writes into the same answer bubble.
     const isRetry = attempt > 0;
     // Voice mode and typed streaming are mutually exclusive on this surface: the
     // typed stream mutates the last AI message in place, which would race with
     // voice transcripts being appended to the same thread. End voice mode to type.
     if (!text.trim() || voiceActive) return;
+    if (isReadOnly || conversationDevice.place === 'unknown') return;
+    // The text stays in the composer until the running turn has ended.
+    if (workingRef.current.has(conversationId)) return;
+    // A new conversation gets its id from the server. Without one, the turn
+    // would belong to no conversation, or to another one without an id.
+    if (!conversationId) {
+      setIsSendWaiting(true);
+      return;
+    }
+    setWorking(conversationId, true);
 
     if (!isRetry) {
-      const userMessage: Message = { type: 'human', content: text };
+      const userMessage: Message = { type: 'human', content: text, turnId };
       setMessages(prev => [...prev, userMessage]);
     }
 
@@ -1213,6 +1315,16 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
 
     try {
 
+      // Who answers depends on the Assistant, so a message sent before it has
+      // loaded waits for it. Otherwise that first message would go to a hosted
+      // agent, also when the Assistant runs on this device.
+      const assistant = customAssistant !== undefined
+        ? customAssistant
+        : await utils.assistant.getMine.ensureData().catch((error: unknown) => {
+            if (getLocalAgentBridge()) throw error;
+            return null;
+          });
+
       // Security audit logging for agent calls
       console.log('🔒 [SECURITY AUDIT] Agent call initiated:', {
         projectId,
@@ -1229,10 +1341,10 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       } else if (defaultAgentId) {
         // Use the persistently selected agent from dropdown
         targetAgentId = defaultAgentId;
-      } else if (customAssistant) {
+      } else if (assistant) {
         // If user has a custom assistant, route to the blank-canvas assistantAgent
         targetAgentId = 'assistantAgent';
-        console.log('🤖 [AGENT] Using custom assistant:', { assistantId: customAssistant.id, name: customAssistant.name });
+        console.log('🤖 [AGENT] Using custom assistant:', { assistantId: assistant.id, name: assistant.name });
       } else {
         // Fallback to Zoe unless another agent is specifically mentioned
         const zoeAgent = mastraAgents?.find(agent =>
@@ -1257,31 +1369,23 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // Get agent name for display — use custom assistant name if active
       // The librarian is injected into the picker client-side (it only exists
       // where its tools can run), so it is deliberately absent from mastraAgents.
-      const agentName = targetAgentId === LOCAL_WIKI_AGENT_ID
+      const agentName = isLocalWikiAgent(targetAgentId)
         ? LOCAL_WIKI_AGENT_NAME
-        : customAssistant && targetAgentId === 'assistantAgent'
-        ? customAssistant.name
+        : assistant && targetAgentId === 'assistantAgent'
+        ? assistant.name
         : mastraAgents?.find(a => a.id === targetAgentId)?.name ?? 'Agent';
 
-      // First attempt: append a fresh empty AI bubble to stream into.
-      // Retry: reuse the trailing (failed/incomplete) AI bubble — reset its text
-      // and clear the failure/tool markers so the re-stream renders cleanly.
-      if (!isRetry) {
-        setMessages(prev => [...prev, { type: 'ai', agentName, content: '' }]);
-      } else {
-        setMessages(prev => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
-          if (last && last.type === 'ai') {
-            updated[updated.length - 1] = { ...last, agentName, content: '', failure: undefined, toolCalls: undefined, answerOffset: undefined };
-          }
-          return updated;
-        });
-      }
-      setIsStreaming(true);
+      // An empty AI bubble to stream into. On a retry the turn may have one
+      // already: clear its text and the failure/tool markers.
+      const isWikiChat = isLocalWikiAgent(targetAgentId);
+      setMessages(prev => patchTurn(
+        patchAnswer(prev, turnId, { agentName, content: '', failure: undefined, toolCalls: undefined, answerOffset: undefined }),
+        turnId,
+        { isWikiChat },
+      ));
 
       // Build full conversation history so the agent has context from prior messages
-      const coreMessages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [];
+      const coreMessages: LocalTurnMessage[] = [];
 
       const systemContent = messages.find(m => m.type === 'system')?.content;
       if (systemContent) {
@@ -1290,12 +1394,15 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
 
       // Include all prior user/assistant messages (skip system, skip the empty AI placeholder we just added)
       for (const msg of messages) {
+        // On a retry the question is in the thread already. It goes last, below.
+        if (msg.turnId === turnId) continue;
+        if (msg.isWikiChat && !isWikiChat) continue;
         if (msg.type === 'human') {
-          coreMessages.push({ role: 'user', content: msg.content });
+          coreMessages.push({ role: 'user', content: msg.content, deviceKeyId: msg.deviceKeyId });
         } else if (msg.type === 'ai' && msg.content && !msg.failure) {
-          // Skip failed/incomplete assistant bubbles — on a retry the trailing
-          // one is still in state, but its partial text isn't a real prior turn.
-          coreMessages.push({ role: 'assistant', content: msg.content });
+          // Skip failed/incomplete assistant bubbles: partial text isn't a real
+          // prior turn.
+          coreMessages.push({ role: 'assistant', content: msg.content, deviceKeyId: msg.deviceKeyId });
         }
       }
 
@@ -1326,10 +1433,11 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
         coreMessages.unshift({ role: 'system', content: extraContext.trim() });
       }
 
+      const hostedMessages = coreMessages.map(({ role, content }) => ({ role, content }));
       const streamPayload = {
-        messages: coreMessages,
+        messages: hostedMessages,
         agentId: targetAgentId,
-        assistantId: customAssistant?.id,
+        assistantId: assistant?.id,
         workspaceId,
         projectId,
         conversationId,
@@ -1356,23 +1464,15 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
 
       // Fetch + incremental protocol parsing (sentinel frames, keepalive
       // stripping, idle-timeout watchdog) live in ~/lib/chat so every chat
-      // surface consumes one implementation. Each update rewrites the trailing
+      // surface consumes one implementation. Each update rewrites the turn's
       // AI bubble with the cumulative parsed state.
       const renderUpdate = (update: ChatStreamUpdate) => {
         streamedChars = update.rawLength;
-        setMessages(prev => {
-          const updated = [...prev];
-          const lastMessage = updated[updated.length - 1];
-          if (lastMessage && lastMessage.type === 'ai') {
-            updated[updated.length - 1] = {
-              ...lastMessage,
-              content: update.displayText,
-              answerOffset: update.answerOffset,
-              ...(update.toolCalls.length > 0 ? { toolCalls: update.toolCalls } : {}),
-            };
-          }
-          return updated;
-        });
+        setMessages(prev => patchAnswer(prev, turnId, {
+          content: update.displayText,
+          answerOffset: update.answerOffset,
+          ...(update.toolCalls.length > 0 ? { toolCalls: update.toolCalls } : {}),
+        }));
       };
 
       // The local wiki is the one agent that does NOT stream through our backend.
@@ -1380,12 +1480,44 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // Mastra directly and executes them here; routing it through
       // /api/chat/stream would both break the tools (that protocol is one-shot)
       // and put wiki content through Vercel, which is the thing we're avoiding.
-      const wikiBridge = targetAgentId === LOCAL_WIKI_AGENT_ID ? getWikiBridge() : null;
-      if (targetAgentId === LOCAL_WIKI_AGENT_ID && !wikiBridge) {
+      const wikiBridge = isLocalWikiAgent(targetAgentId) ? getWikiBridge() : null;
+      if (isLocalWikiAgent(targetAgentId) && !wikiBridge) {
         throw new Error('The local wiki is only available in the desktop app.');
       }
 
-      const streamResult = wikiBridge
+      // The Assistant answers on this device when its owner set that up and the
+      // CLI is ready here (ADR-0091). Everyone else's turn, and every other
+      // agent's, is hosted. There is no second attempt on the other brain: the
+      // header says which one answers, so it must be true. Wiki chat is on the
+      // device when its owner picked that.
+      const isWikiOnDevice = targetAgentId === LOCAL_WIKI_ON_DEVICE_AGENT_ID;
+      const brain = isWikiOnDevice
+        ? await resolveDeviceBrain(assistant)
+        : targetAgentId === 'assistantAgent' ? await resolveBrain(assistant) : HOSTED_BRAIN;
+      if (!brain) throw new LocalAgentChatError('it is not ready. See Settings → Assistant.');
+      const localAgent = brain.kind === 'local' ? getLocalAgentBridge() : null;
+
+      const streamResult: ChatStreamUpdate & { turn?: LocalAgentTurnRecord } = brain.kind === 'local' && localAgent
+        ? await (async () => {
+            const basePrompt = isWikiOnDevice
+              ? localWikiPrompt(new Date(), browserTimeZone())
+              : await utils.assistant.getLocalChatPrompt.fetch(
+                  { workspaceId: workspaceId ?? undefined, projectId, timezone: browserTimeZone() },
+                  // It states the time, so it is asked for again each turn.
+                  { staleTime: 0 },
+                );
+            return streamLocalAgentChat(
+              localAgent,
+              {
+                conversationId,
+                talkingTo: isWikiOnDevice ? 'wiki' : 'assistant',
+                model: brain.model,
+                ...localTurnFrom(coreMessages, basePrompt),
+              },
+              { onUpdate: renderUpdate },
+            );
+          })()
+        : wikiBridge
         ? await (async () => {
             // Deliberately no init() here. The wiki comes into being when the
             // user presses the button in the first-run panel, and nowhere else —
@@ -1395,7 +1527,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
             const { token, mastraUrl } = await mintAgentToken.mutateAsync();
             return streamLocalWikiChat(
               createLocalWikiStreamer(mastraUrl, token),
-              coreMessages,
+              hostedMessages,
               buildWikiClientTools(wikiBridge),
               {
                 onUpdate: renderUpdate,
@@ -1410,9 +1542,24 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
           })()
         : await streamChatResponse(streamPayload, { onUpdate: renderUpdate });
       const fullResponse = streamResult.displayText;
-      const interactionId = streamResult.interactionId;
+      // Wiki chat is not stored, on this brain or the hosted one: the app says
+      // that the wiki is not sent to its servers, and the answers quote it.
+      const localTurn = isWikiOnDevice ? undefined : streamResult.turn;
+      const hasAnswer = fullResponse.trim() !== '' || streamResult.toolCalls.length > 0;
+      let interactionId = streamResult.interactionId;
+      if (localTurn) {
+        setMessages(prev => patchTurn(prev, turnId, { deviceKeyId: localTurn.keyId }));
+        if (hasAnswer) {
+          interactionId = await storeLocalTurn(streamResult, localTurn, {
+            userMessage: messageToSend,
+            agentId: targetAgentId,
+            agentName,
+            responseTime: Date.now() - startTime,
+          });
+        }
+      }
 
-      setIsStreaming(false);
+      setWorking(conversationId, false);
 
       // Agent writes leave sibling views (each with its own React Query cache)
       // stale until reload. The rule registry maps the tools that just ran to the
@@ -1430,20 +1577,13 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // DRAFT rows; the human accepts them here.
       const card = cardFromToolCalls(streamResult.toolCalls);
       if (card) {
-        setMessages(prev => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
-          if (last && last.type === 'ai') {
-            updated[updated.length - 1] = { ...last, card };
-          }
-          return updated;
-        });
+        setMessages(prev => patchAnswer(prev, turnId, { card }));
       }
 
       const responseTime = Date.now() - startTime;
       // A turn that did tool work but produced no prose is NOT empty —
       // the user sees those calls in the ToolActivity row.
-      const isEmptyResponse = fullResponse.trim() === '' && streamResult.toolCalls.length === 0;
+      const isEmptyResponse = !hasAnswer;
 
       // Debug: log what we received back
       console.log('📥 [Mastra → ManyChat] Response:', {
@@ -1464,18 +1604,10 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
           responseTime,
         });
         const emptyMessage = `The assistant started but didn't produce a reply — a tool may have failed or the step budget ran out.`;
-        setMessages(prev => {
-          const updated = [...prev];
-          const lastMessage = updated[updated.length - 1];
-          if (lastMessage && lastMessage.type === 'ai') {
-            updated[updated.length - 1] = {
-              ...lastMessage,
-              content: emptyMessage,
-              failure: { severity: 'error', kind: 'model', canRetry: true, retryText: text },
-            };
-          }
-          return updated;
-        });
+        setMessages(prev => patchAnswer(prev, turnId, {
+          content: emptyMessage,
+          failure: { severity: 'error', kind: 'model', canRetry: true, retryText: text },
+        }));
       }
 
       // The server logs the interaction in /api/chat/stream's onFinish path
@@ -1483,17 +1615,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // via the meta frame parsed above. Attach it to the rendered message
       // so the feedback (thumbs-up/down) flow can target the right row.
       if (interactionId) {
-        setMessages(prev => {
-          const updated = [...prev];
-          const lastMessage = updated[updated.length - 1];
-          if (lastMessage && lastMessage.type === 'ai') {
-            updated[updated.length - 1] = {
-              ...lastMessage,
-              interactionId,
-            };
-          }
-          return updated;
-        });
+        setMessages(prev => patchAnswer(prev, turnId, { interactionId }));
       }
 
     } catch (error) {
@@ -1514,11 +1636,12 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
           message: error instanceof Error ? error.message : String(error),
         });
         await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
-        void handleSubmit(null, text, extraContext, attempt + 1);
+        setWorking(conversationId, false);
+        void handleSubmit(null, text, extraContext, attempt + 1, turnId);
         return;
       }
 
-      setIsStreaming(false);
+      setWorking(conversationId, false);
       console.error(`[ManyChat] Stream failed (${kind}) after ${attempt} retr${attempt === 1 ? 'y' : 'ies'}`, {
         message: error instanceof Error ? error.message : String(error),
         hadContent,
@@ -1539,17 +1662,24 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // on "your credit balance is too low" left no trace anywhere. Reported
       // explicitly instead: to Sentry, and to a Bug Ticket, which unlike Sentry
       // also works when the app is running against a local server.
-      reportHandledError(error, {
-        area: 'chat-stream',
-        kind,
-        context: {
-          agentId: targetAgentId ?? 'unknown',
-          hadContent: String(hadContent),
-          attempt: String(attempt),
-          ...(projectId ? { projectId } : {}),
-          conversationId,
-        },
-      });
+      //
+      // Except a turn on the person's own device: a CLI that is signed out or
+      // out of quota is theirs to see, and the bubble shows its own words.
+      if (kind === 'local-agent') {
+        forgetBrain();
+      } else {
+        reportHandledError(error, {
+          area: 'chat-stream',
+          kind,
+          context: {
+            agentId: targetAgentId ?? 'unknown',
+            hadContent: String(hadContent),
+            attempt: String(attempt),
+            ...(projectId ? { projectId } : {}),
+            conversationId,
+          },
+        });
+      }
 
       const severity: 'error' | 'incomplete' = hadContent ? 'incomplete' : 'error';
       const failure: NonNullable<Message['failure']> = {
@@ -1560,35 +1690,28 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
         detail: describeStreamError(error),
       };
 
-      setMessages((prev) => {
-        const updated = [...prev];
-        const last = updated[updated.length - 1];
-        if (last && last.type === 'ai') {
-          updated[updated.length - 1] = {
-            ...last,
-            // Clean error: drop the empty placeholder agent name to a neutral
-            // label and render copy from `failure`. Incomplete: keep everything.
-            agentName: severity === 'error' ? (last.agentName ?? 'Assistant') : last.agentName,
-            content: severity === 'error' ? '' : last.content,
-            failure,
-          };
-        } else {
-          updated.push({ type: 'ai', agentName: 'Assistant', content: '', failure });
-        }
-        return updated;
-      });
+      // A clean error renders its copy from `failure`; an incomplete answer
+      // keeps its text.
+      setMessages(prev => patchAnswer(prev, turnId, severity === 'error' ? { content: '', failure } : { failure }));
     }
   };
 
   /**
    * Re-run a turn from a failed/incomplete bubble without re-echoing the
-   * question (attempt=1 reuses the trailing bubble). Kept stable via a ref so it
+   * question (the same turn id writes into the same bubble). Kept stable via a ref so it
    * doesn't bust MessageList's memo (which isolates rendering from input typing).
    */
   const handleSubmitRef = useRef(handleSubmit);
   handleSubmitRef.current = handleSubmit;
-  const retryTurn = useCallback((retryText: string) => {
-    void handleSubmitRef.current(null, retryText, undefined, 1);
+  useEffect(() => {
+    if (!isSendWaiting || !conversationId) return;
+    setIsSendWaiting(false);
+    void handleSubmitRef.current(null);
+  }, [isSendWaiting, conversationId]);
+  const retryTurn = useCallback((retryText: string, turnId: string | undefined) => {
+    // A tab from before turns had an id keeps its failed bubble without one:
+    // that question is asked as a new one.
+    void handleSubmitRef.current(null, retryText, undefined, turnId ? 1 : 0, turnId);
   }, []);
 
   const getInitials = (name = '') => name.split(' ').map(n => n[0]).join('').toUpperCase();
@@ -1621,6 +1744,9 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       <MessageList messages={messages} conversationId={conversationId} isStreaming={isStreaming} onRetry={retryTurn} />
       
       {/* Enhanced Input Area */}
+      {isReadOnly ? (
+        <ConversationElsewhere deviceName={conversationDevice.deviceName} onNewThread={clearChat} />
+      ) : (
       <div className="flex-shrink-0 bg-surface-primary backdrop-blur-lg border-t border-border-primary p-4">
         {(voiceActive || voice.permissionDenied || voice.lastError || voice.needsResume) && (
           <div className="mb-2">
@@ -1741,10 +1867,11 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
               )}
               <ActionIcon
                 type="submit"
+                aria-label="Send"
                 variant="subtle"
                 size="lg"
                 radius="xl"
-                disabled={(!input.trim() && !isRecording) || voiceActive}
+                disabled={(!input.trim() && !isRecording) || voiceActive || isStreaming}
                 className="text-text-primary hover:bg-surface-hover"
               >
                 <IconSend size={18} />
@@ -1805,6 +1932,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
           </div>
         )}
       </div>
+      )}
         </>
       )}
 

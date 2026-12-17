@@ -229,6 +229,8 @@ model User {
   knowledgePageComments          KnowledgePageComment[]          @relation("KnowledgePageCommentAuthor")
   knowledgePageMemberships       KnowledgePageMember[]           @relation("KnowledgePageMemberUser")
   knowledgePageInvitesSent       KnowledgePageMember[]           @relation("KnowledgePageMemberInviter")
+  meetingGrants                  TranscriptionSessionMember[]    @relation("TranscriptionSessionMemberUser")
+  meetingGrantsSent              TranscriptionSessionMember[]    @relation("TranscriptionSessionMemberInviter")
   knowledgePageRevisions         KnowledgePageRevision[]         @relation("KnowledgePageRevisionAuthor")
   // Blog Discussion relations
   blogComments                   BlogComment[]                   @relation("BlogCommentAuthor")
@@ -389,6 +391,10 @@ model ExternalAgent {
 
   /// Which engine executes Agent runs assigned to this principal (ADR-0067).
   executor     AgentExecutor @default(MASTRA)
+  /// The model local runs ask the CLI for (`--model`, ADR-0091). NULL means no
+  /// override: the CLI picks. Free text, not validated: the CLI vendor decides
+  /// which models exist. Assigned runs only; the drawer is decided in V2.
+  localModel   String?
 
   owner      User               @relation("ExternalAgentOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   shadowUser User               @relation("ExternalAgentShadowUser", fields: [shadowUserId], references: [id], onDelete: Cascade)
@@ -459,11 +465,43 @@ model AgentRun {
   predecessor AgentRun?      @relation("AgentRunResume", fields: [predecessorId], references: [id], onDelete: SetNull)
   successors  AgentRun[]     @relation("AgentRunResume")
   events      AgentRunEvent[]
+  roomOutbox  MatrixRoomOutbox[]
 
+  /// `recordMissedFinals` reads recent finishes every 5 seconds.
+  @@index([finishedAt])
   @@index([actionId, createdAt])
   @@index([agentId, status])
   @@index([requestedById, reviewedAt])
   @@index([status, lastEventAt])
+}
+
+/// Room outbox (Matrix room relay, ADR-0094): one row per change of a Room
+/// run, for the Matrix gateway to post in the room's thread. The app writes a
+/// row when the run is queued, claimed, not claimed after 60 seconds, waiting
+/// on its owner or finished; the gateway reads unposted rows every 5 seconds
+/// and stamps `postedAt` once it has posted. The rows wait here, so nothing is
+/// lost while the gateway restarts. `@@unique([runId, kind])` makes every
+/// write idempotent: a change is recorded once per run.
+model MatrixRoomOutbox {
+  id                String    @id @default(cuid())
+  runId             String
+  actionId          String
+  /// The Matrix room, the thread's root event and the mention the reactions go on.
+  roomId            String
+  threadRootEventId String
+  mentionEventId    String
+  /// queued | claimed | not_claimed | waiting_on_owner | succeeded | failed | timed_out | cancelled
+  kind              String
+  /// Markdown to post in the thread. Null when the change is only a reaction.
+  body              String?   @db.Text
+  createdAt         DateTime  @default(now())
+  postedAt          DateTime?
+
+  run AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, kind])
+  @@index([postedAt, createdAt])
+  @@index([actionId])
 }
 
 /// Append-only event log of a run, written by the app on every tool callback
@@ -1971,6 +2009,11 @@ model TranscriptionSession {
   sourceIntegrationId String?
   workspaceId         String?
 
+  /// Restricted (ADR-0092): visible to the owner and `members` only. Project
+  /// placement, workspace membership and attendance grant nothing, and there
+  /// is no workspace-admin escape hatch. Only the owner changes this.
+  isInviteOnly        Boolean   @default(false)
+
   /// The ceremony occurrence this recording captured (ADR-0059); set by
   /// calendar recurrence id, title alias, or by hand.
   occurrenceId        String?
@@ -2003,6 +2046,8 @@ model TranscriptionSession {
   user              User?                             @relation(fields: [userId], references: [id])
   workspace         Workspace?                        @relation(fields: [workspaceId], references: [id])
   participants      TranscriptionSessionParticipant[]
+  /// People this meeting is shared with by name (ADR-0092). Counts in every mode.
+  members           TranscriptionSessionMember[]
   matrixPosts       MatrixPostLog[]
   occurrence        CeremonyOccurrence?               @relation(fields: [occurrenceId], references: [id], onDelete: SetNull)
   decisions         Decision[]
@@ -6363,6 +6408,25 @@ model Document {
   @@index([knowledgePageId])
   @@index([sourceType])
   @@index([ingestionStatus])
+}
+
+/// A Meeting grant (ADR-0092): one workspace member and a role on one Meeting.
+/// The same shape and rules as `KnowledgePageMember` (a Page grant), read by
+/// the shared grant rules in `services/access/sharing`.
+model TranscriptionSessionMember {
+  id                     String   @id @default(cuid())
+  transcriptionSessionId String
+  userId                 String
+  role                   String   @default("viewer")
+  invitedById            String?
+  createdAt              DateTime @default(now())
+
+  transcriptionSession TranscriptionSession @relation(fields: [transcriptionSessionId], references: [id], onDelete: Cascade)
+  user                 User                 @relation("TranscriptionSessionMemberUser", fields: [userId], references: [id], onDelete: Cascade)
+  invitedBy            User?                @relation("TranscriptionSessionMemberInviter", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@unique([transcriptionSessionId, userId])
+  @@index([userId])
 }
 
 model TranscriptionSessionParticipant {

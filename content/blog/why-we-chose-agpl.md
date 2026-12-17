@@ -42,7 +42,7 @@ Here's how it compares:
 | BSL | No (source-available) | Limited | No |
 | Proprietary | No | No | No |
 
-We're in good company. GitLab, Grafana, Mattermost, and Nextcloud all use the AGPL for the same reasons.
+We're in good company. Grafana, Mattermost, and Nextcloud all use the AGPL for the same reasons.
 
 ## What you can do
 
@@ -85,6 +85,8 @@ Open source is the product. The hosted version at [exponential.im](https://www.e
 | Premium features | — | Managed AI, SSO, analytics |
 
 This is the same model that works for GitLab, Grafana, and others. The open source version is complete and useful on its own. The paid version adds convenience and enterprise features.
+
+If the licence is one of the things you're choosing on, we compared ours with Plane's and OpenProject's in [open-source Linear alternatives](/compare/open-source-linear-alternatives).
 
 ## Why this matters for AI
 

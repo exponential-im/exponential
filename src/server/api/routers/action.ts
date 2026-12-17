@@ -17,7 +17,7 @@ import { enqueueAgentRunsForAssignees, cancelQueuedRunsForUnassigned } from "~/s
 import { triggerDispatch } from "~/server/services/agentRuns/dispatch";
 import { activeRunInclude, withActiveRun } from "~/server/services/agentRuns/include";
 import { RUN_ELIGIBLE_AGENT_WHERE } from "~/server/services/agentRuns/constants";
-import { getActionAccess, canViewAction, canEditAction, getProjectAccess, hasProjectAccess, isProjectInsider, canEditProject, buildActionAccessWhere, buildActionEditWhere, buildActionDeleteWhere, requireProjectAccess } from "~/server/services/access";
+import { getActionAccess, canViewAction, canEditAction, getProjectAccess, hasProjectAccess, isProjectInsider, canEditProject, buildActionAccessWhere, buildActionEditWhere, buildActionDeleteWhere, buildTranscriptionAccessWhere, canEditTranscription, getTranscriptionAccess, assertTranscriptionAccess, hideUnviewableMeetings, TRANSCRIPTION_ACCESS_SELECT, requireProjectAccess } from "~/server/services/access";
 import { apiKeyMiddleware, resolveApiKeyCallerPrincipal } from "~/server/api/middleware/apiKeyAuth";
 import { resolvePrincipal, type Principal } from "~/server/services/access/principal";
 import { actionSourceForPrincipal } from "~/server/utils/actionSource";
@@ -1220,8 +1220,14 @@ export const actionRouter = createTRPCRouter({
         }
       });
 
-      const transcriptionSession = await ctx.db.transcriptionSession.findUnique({
-        where: { id: input.transcriptionSessionId },
+      // Only a meeting the caller can see (the transcription resolver).
+      const transcriptionSession = await ctx.db.transcriptionSession.findFirst({
+        where: {
+          AND: [
+            { id: input.transcriptionSessionId },
+            buildTranscriptionAccessWhere(ctx.session.user.id),
+          ],
+        },
         select: {
           id: true,
           sessionId: true,
@@ -1244,6 +1250,15 @@ export const actionRouter = createTRPCRouter({
       transcriptionSessionId: z.string() 
     }))
     .mutation(async ({ ctx, input }) => {
+      // Linking puts the caller's Actions on the Meeting's Actions tab, so it
+      // is a write to the Meeting: edit access, through the resolver.
+      await assertTranscriptionAccess(
+        ctx.db,
+        ctx.session.user.id,
+        input.transcriptionSessionId,
+        "edit",
+      );
+
       const result = await ctx.db.action.updateMany({
         where: {
           id: { in: input.actionIds },
@@ -2840,7 +2855,7 @@ export const actionRouter = createTRPCRouter({
       // 2. Verify the transcript exists and belongs to this workspace.
       const transcript = await ctx.db.transcriptionSession.findUnique({
         where: { id: input.transcriptionSessionId },
-        select: { id: true, workspaceId: true },
+        select: TRANSCRIPTION_ACCESS_SELECT,
       });
       if (!transcript) {
         throw new TRPCError({
@@ -2852,6 +2867,21 @@ export const actionRouter = createTRPCRouter({
         throw new TRPCError({
           code: "FORBIDDEN",
           message: "Transcription session does not belong to this workspace",
+        });
+      }
+      // A workspace write role is not enough by itself: the caller must be
+      // able to edit the meeting (the transcription resolver), the same bar
+      // as draft extraction (ADR-0092). A view-only grant or attendance does
+      // not let someone mine a meeting for Actions.
+      const meetingAccess = await getTranscriptionAccess(
+        ctx.db,
+        ctx.session.user.id,
+        transcript,
+      );
+      if (!canEditTranscription(meetingAccess)) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "You need edit access to this meeting",
         });
       }
 
@@ -3035,7 +3065,7 @@ export const actionRouter = createTRPCRouter({
         }
       }
 
-      return ctx.db.action.findMany({
+      const actions = await ctx.db.action.findMany({
         where,
         include: {
           project: true,
@@ -3050,6 +3080,10 @@ export const actionRouter = createTRPCRouter({
         orderBy: { createdAt: "desc" },
         take: input.limit,
       });
+
+      // An Action can be visible to people who cannot see the Meeting it came
+      // from. They get the Action without the Meeting's title (ADR-0092).
+      return hideUnviewableMeetings(ctx.db, userId, actions);
     }),
 
   /**

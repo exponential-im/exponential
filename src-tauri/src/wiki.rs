@@ -19,7 +19,7 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 
@@ -86,7 +86,7 @@ pub fn resolve_root_for_launch(stored: Option<String>) -> RootChoice {
     RootChoice { root, persist: true }
 }
 
-fn current_root(state: &WikiRoot) -> PathBuf {
+pub fn current_root(state: &WikiRoot) -> PathBuf {
     state
         .0
         .lock()
@@ -192,6 +192,12 @@ pub fn resolve(root: &Path, rel: &str) -> WikiResult<PathBuf> {
     let existing = loop {
         if probe.exists() {
             break probe;
+        }
+        // A link that leads to nothing. Its name is taken, so the walk would
+        // pass it and judge the folder it is in, and a write would then create
+        // the file the link names, wherever that is.
+        if probe.symlink_metadata().is_ok() {
+            return Err(WikiError::OutsideWiki);
         }
         if probe == canonical_root {
             return Err(WikiError::OutsideWiki);
@@ -324,6 +330,45 @@ pub fn list_pages(root: &Path) -> WikiResult<Vec<WikiPage>> {
     Ok(pages)
 }
 
+/// Where a path really leads once every link in it is followed, relative to the
+/// real root. The last parts of it need not exist yet. `None` for a path that
+/// leads out of the wiki, and for one that leads to a hidden file or folder:
+/// `.git/config` can hold a credential, and a link named `alias.md` would
+/// otherwise open it.
+fn real_place(root: &Path, rel: &str) -> Option<PathBuf> {
+    if is_hidden(Path::new(rel)) {
+        return None;
+    }
+    let path = resolve(root, rel).ok()?;
+    let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
+    let to_come = path.strip_prefix(existing).ok()?;
+    let real = existing.canonicalize().ok()?;
+    let inside = real.strip_prefix(root.canonicalize().ok()?).ok()?;
+    let place: PathBuf = inside.components().chain(to_come.components()).collect();
+    (!is_hidden(&place)).then_some(place)
+}
+
+fn is_hidden(path: &Path) -> bool {
+    path.components()
+        .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.')))
+}
+
+fn is_named_as_page(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "md")
+}
+
+/// Whether an existing path is a page, or a folder that can hold pages.
+pub fn leads_to_wiki_content(root: &Path, rel: &str) -> bool {
+    let Some(real) = real_place(root, rel).map(|place| root.join(place)) else { return false };
+    real.is_dir() || (real.exists() && is_named_as_page(&real))
+}
+
+/// Whether a page can be written at a path: there is a page there, or nothing
+/// yet. Judged by the real file, as `leads_to_wiki_content` does.
+pub fn can_hold_page(root: &Path, rel: &str) -> bool {
+    real_place(root, rel).is_some_and(|place| is_named_as_page(&place) && !root.join(place).is_dir())
+}
+
 fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -339,14 +384,20 @@ fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult
         if name.starts_with('.') {
             continue;
         }
-        if path.is_dir() {
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|_| WikiError::OutsideWiki)?
+            .to_string_lossy()
+            .into_owned();
+        // A link is judged by what it leads to, not by its own name.
+        if !leads_to_wiki_content(root, &rel) {
+            continue;
+        }
+        // A link to a folder is not walked. Its pages are listed where they
+        // are, and a link back up the tree would list them again and again.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             collect_pages(root, &path, out)?;
         } else if path.extension().is_some_and(|e| e == "md") {
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|_| WikiError::OutsideWiki)?
-                .to_string_lossy()
-                .into_owned();
             let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
             out.push(WikiPage { path: rel, bytes });
         }
@@ -584,8 +635,10 @@ pub fn rename_page(root: &Path, from_rel: &str, to_rel: &str) -> WikiResult<Rena
             Err(_) => continue,
         };
         if let Some(next) = rewrite_wikilinks(&content, &from_target, &to_target) {
-            write_page(root, &page.path, &next)?;
-            relinked.push(page.path);
+            // Nor may one that cannot be written, for the same reason.
+            if write_page(root, &page.path, &next).is_ok() {
+                relinked.push(page.path);
+            }
         }
     }
     relinked.sort();
@@ -607,7 +660,7 @@ fn prune_empty_parent(root: &Path, page: &Path) {
 }
 
 /// `people/ada` → `people/ada.md`, leaving an existing extension alone.
-fn with_md_extension(rel: &str) -> String {
+pub fn with_md_extension(rel: &str) -> String {
     let trimmed = rel.trim();
     if trimmed.ends_with(".md") {
         trimmed.to_string()
@@ -803,6 +856,17 @@ pub fn wiki_commit_turn(
 }
 
 pub fn commit_turn(root: &Path, message: &str) -> WikiResult<CommitResult> {
+    // Two conversations can end at the same time, and git refuses the second
+    // of two commits that overlap.
+    static COMMITTING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = COMMITTING.lock().unwrap_or_else(PoisonError::into_inner);
+
+    // A folder that lost its `.git` can sit inside another repository, and git
+    // would make the commit there.
+    if !root.join(".git").exists() {
+        git(root, &["init", "--quiet"])?;
+    }
+
     git(root, &["add", "-A"])?;
 
     // `diff --cached --quiet` exits non-zero exactly when something is staged.
@@ -824,6 +888,10 @@ pub fn commit_turn(root: &Path, message: &str) -> WikiResult<CommitResult> {
             "user.name=Exponential librarian",
             "-c",
             "user.email=librarian@exponential.im",
+            // Not the owner's signature, and asking for it would hold up the
+            // conversation that the commit belongs to.
+            "-c",
+            "commit.gpgsign=false",
             "commit",
             "--quiet",
             "-m",
@@ -998,7 +1066,7 @@ pub struct WikiChanged {
 /// file three pages from the chat drawer and the list sitting next to it went
 /// on showing the old wiki until you clicked away and back. Best-effort by
 /// design: a failed notification must not fail the write it is reporting.
-fn notify(app: &tauri::AppHandle, kind: &str, path: Option<String>) {
+pub fn notify(app: &tauri::AppHandle, kind: &str, path: Option<String>) {
     use tauri::Emitter;
     let _ = app.emit(CHANGED_EVENT, WikiChanged { kind: kind.to_string(), path });
 }
@@ -1089,6 +1157,32 @@ mod tests {
         let wiki = TempWiki::new("blank");
         assert_eq!(resolve(&wiki.root, ""), Err(WikiError::BadPath));
         assert_eq!(resolve(&wiki.root, "   "), Err(WikiError::BadPath));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_link_to_a_file_that_is_not_there_yet() {
+        // A write would follow it and create that file, outside the wiki.
+        let wiki = TempWiki::new("dangling");
+        let outside = std::env::temp_dir().join("exp-wiki-test-dangling-target.md");
+        let _ = std::fs::remove_file(&outside);
+        std::os::unix::fs::symlink(&outside, wiki.root.join("later.md")).expect("symlink");
+
+        assert_eq!(write_page(&wiki.root, "later.md", "escaped"), Err(WikiError::OutsideWiki));
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn a_wiki_that_lost_its_history_is_not_committed_to_the_repository_around_it() {
+        let outer = TempWiki::new("outer-repo");
+        git(&outer.root, &["init", "--quiet"]).expect("git init");
+        let root = outer.root.join("wiki");
+        std::fs::create_dir_all(&root).expect("wiki folder");
+        write_page(&root, "page.md", "Text").expect("write");
+
+        assert!(commit_turn(&root, "File a page").expect("commit").committed);
+        assert!(root.join(".git").exists());
+        assert!(git(&outer.root, &["rev-parse", "HEAD"]).is_err(), "the repository around it has no commit");
     }
 
     #[test]
@@ -1333,6 +1427,17 @@ mod tests {
         assert_eq!(subject.chars().count(), 73, "72 chars plus the ellipsis");
         assert!(subject.ends_with('…'));
         assert!(!subject.contains('\n'));
+    }
+
+    #[test]
+    fn a_commit_does_not_wait_for_the_owners_signature() {
+        let wiki = TempWiki::new("unsigned");
+        init_at(&wiki.root).expect("init");
+        git(&wiki.root, &["config", "commit.gpgsign", "true"]).unwrap();
+        git(&wiki.root, &["config", "gpg.program", "/usr/bin/false"]).unwrap();
+        write_page(&wiki.root, "page.md", "content").unwrap();
+
+        assert!(commit_turn(&wiki.root, "Add a page").expect("commit").committed);
     }
 
     #[test]
@@ -1617,6 +1722,24 @@ mod tests {
 
         assert!(result.committed);
         assert_eq!(log_subjects(&wiki.root).len(), before + 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_page_that_cannot_be_written_does_not_fail_a_rename_that_is_done() {
+        use std::os::unix::fs::PermissionsExt;
+        let wiki = TempWiki::new("rename-locked");
+        init_at(&wiki.root).expect("init");
+        write_page(&wiki.root, "ada.md", "# Ada").unwrap();
+        write_page(&wiki.root, "a-locked.md", "[[ada]]").unwrap();
+        write_page(&wiki.root, "b-open.md", "[[ada]]").unwrap();
+        let locked = wiki.root.join("a-locked.md");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let result = rename_page(&wiki.root, "ada.md", "lovelace.md").expect("rename");
+
+        assert_eq!(result.relinked, ["b-open.md"]);
+        assert!(wiki.root.join("lovelace.md").is_file());
     }
 
     #[test]

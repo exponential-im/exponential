@@ -46,6 +46,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { NotionSetupWizard } from "./integrations/NotionSetupWizard";
 import { MatrixRoomBinding } from "./matrix/MatrixRoomBinding";
+import { MatrixAssistantLink } from "./matrix/MatrixAssistantLink";
 import { matrixRoomPermalink } from "~/lib/matrixPermalink";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 
@@ -1171,6 +1172,11 @@ export function ProjectIntegrations({ project }: ProjectIntegrationsProps) {
                       when the workspace has a decisions room.
                     </Text>
                     <MatrixRoomBinding workspaceId={workspaceId} projectId={project.id} kind="decision" />
+                    <Text size="xs" c="dimmed" pt="xs">
+                      <strong>Ask Zoe in a room.</strong> A person who mentions @zoe in this room gets an answer from
+                      their own Assistant, in the same thread.
+                    </Text>
+                    <MatrixAssistantLink workspaceId={workspaceId} projectId={project.id} />
                   </Stack>
                 </Collapse>
               </Stack>

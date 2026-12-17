@@ -54,6 +54,14 @@ A project update is one or two sentences on where the project stands and what it
 
 The card shows the latest update first, with **Earlier updates** behind it. You need edit access to the project to post. An update older than 7 days is marked **May be out of date**.
 
+Agents and scripts can post an update too. From the [CLI](/docs/developers/cli):
+
+```bash
+exponential projects updates add --project <cuid|slug> --health at-risk -m "Waiting on the partner's written yes."
+```
+
+From an MCP client, use the `projects` tool with the operation `add_update` (see [MCP server and SDK](/docs/developers/mcp-and-sdk)). You need CLI 1.43.0 or later, or MCP server 0.24.0 or later.
+
 ## How to file a project under Pillars
 
 1. Open the project.

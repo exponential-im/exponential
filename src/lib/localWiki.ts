@@ -295,6 +295,17 @@ export function isLocalWikiAvailable(): boolean {
  */
 export const LOCAL_WIKI_AGENT_ID = "localWikiAgent";
 
+/**
+ * The librarian when the CLI on this device is its brain (ADR-0091), and not
+ * Mastra. The page's own id: no server knows it, because no server sees the turn.
+ */
+export const LOCAL_WIKI_ON_DEVICE_AGENT_ID = "localWikiAgent:on-device";
+
+/** Is this agent the local wiki's librarian, whatever its brain? */
+export function isLocalWikiAgent(agentId: string | null | undefined): boolean {
+  return agentId === LOCAL_WIKI_AGENT_ID || agentId === LOCAL_WIKI_ON_DEVICE_AGENT_ID;
+}
+
 /** Name shown in the picker and on the agent's chat bubbles. */
 export const LOCAL_WIKI_AGENT_NAME = "Local wiki";
 

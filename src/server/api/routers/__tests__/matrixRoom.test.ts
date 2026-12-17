@@ -580,3 +580,40 @@ describe("per-kind bindings (ADR-0075)", () => {
     );
   });
 });
+
+describe("matrixRoom.getAssistantLink", () => {
+  const LINK = { id: "link-1", externalId: ROOM, displayName: "Eng" };
+  const asRestrictedProject = () =>
+    dbMock.project.findUnique.mockResolvedValue({
+      createdById: "someone-else",
+      workspaceId: WORKSPACE,
+      teamId: null,
+      isPublic: false,
+      isRestricted: true,
+    } as never);
+
+  it("hides a restricted project's room and name from a workspace member without access", async () => {
+    asWorkspaceRole("member");
+    asRestrictedProject();
+    dbMock.projectMember.findFirst.mockResolvedValue(null as never);
+
+    const caller = createMockCaller({ userId: USER, db: dbMock });
+    await expect(
+      caller.matrixRoom.getAssistantLink({ workspaceId: WORKSPACE, projectId: PROJECT }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(dbMock.channelLink.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("shows them to a member of the restricted project", async () => {
+    asWorkspaceRole("member");
+    asRestrictedProject();
+    dbMock.projectMember.findFirst.mockResolvedValue({ role: "viewer" } as never);
+    dbMock.channelLink.findFirst.mockResolvedValue(LINK as never);
+    dbMock.project.findFirst.mockResolvedValue({ name: "Secret" } as never);
+
+    const caller = createMockCaller({ userId: USER, db: dbMock });
+    await expect(
+      caller.matrixRoom.getAssistantLink({ workspaceId: WORKSPACE, projectId: PROJECT }),
+    ).resolves.toEqual({ link: { id: "link-1", roomId: ROOM, name: "Eng" }, scopeName: "Secret" });
+  });
+});

@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { createActionComment } from "~/server/services/actions/comments";
+import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
 import { appendRunEvent } from "./events";
 
 /** What a run needs to ask its question: who assigned it, and whose agent it is. */
@@ -37,7 +38,8 @@ export function mentionLabel(name: string | null, fallback = "there"): string {
  *     that landed meanwhile wins, and then nothing is posted at all;
  *  2. post a comment, as the agent, mentioning the recipient — the Mention
  *     lands it under their Waiting on me;
- *  3. log an `ask-owner` tool call naming the comment and the recipient.
+ *  3. log an `ask-owner` tool call naming the comment and the recipient;
+ *  4. for a Room run, write the question to the Room outbox.
  *
  * `park` adds caller-specific columns to the status write (a local runner's
  * finish carries `finishedAt`, its summary and usage). Returns null when the
@@ -79,5 +81,7 @@ export async function postRunQuestion(
       snippet: input.question.slice(0, 200),
     },
   });
+  // A Room run (Matrix room relay) asks in the thread too.
+  await recordRoomRunChange(db, { runId: input.run.id, kind: "waiting_on_owner", detail: input.question });
   return { commentId: comment.id, recipientId: recipient.id };
 }

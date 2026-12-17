@@ -8,6 +8,8 @@ import {
   IconClock,
 } from "@tabler/icons-react";
 import { api } from "~/trpc/react";
+import type { SetupStatus } from "~/server/services/setup/setupStatus";
+import { SetupStatusCard } from "./SetupStatusCard";
 import { SignUpModeCard } from "./SignUpModeCard";
 
 interface StatCardProps {
@@ -41,8 +43,11 @@ function StatCard({ title, value, icon, isLoading }: StatCardProps) {
   );
 }
 
-export function AdminDashboard() {
+export function AdminDashboard({ setupStatus }: { setupStatus: SetupStatus }) {
   const { data: stats, isLoading } = api.admin.getStats.useQuery();
+  // A new install lands here right after /setup: lead with what's left to set up.
+  const setupCard = <SetupStatusCard status={setupStatus} />;
+  const leadWithSetup = setupStatus.openCount > 0;
 
   return (
     <div className="space-y-6">
@@ -54,6 +59,8 @@ export function AdminDashboard() {
           Overview of your application stats
         </Text>
       </div>
+
+      {leadWithSetup && setupCard}
 
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md">
         <StatCard
@@ -83,6 +90,8 @@ export function AdminDashboard() {
       </SimpleGrid>
 
       <SignUpModeCard />
+
+      {!leadWithSetup && setupCard}
     </div>
   );
 }

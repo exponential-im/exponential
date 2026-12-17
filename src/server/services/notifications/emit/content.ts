@@ -432,6 +432,45 @@ export async function buildContent(
         dedupeKey: `page_shared:${pageId}:${recipientId}`,
       };
     }
+    case NOTIFICATION_CATEGORIES.MEETING_SHARED: {
+      const { sessionId } = input.subject;
+      const [session, actor] = await Promise.all([
+        db.transcriptionSession.findUnique({
+          where: { id: sessionId },
+          select: {
+            title: true,
+            workspace: { select: { id: true, slug: true, name: true } },
+          },
+        }),
+        input.actorUserId
+          ? db.user.findUnique({
+              where: { id: input.actorUserId },
+              select: { name: true, email: true },
+            })
+          : Promise.resolve(null),
+      ]);
+      // Grants need a workspace, so a meeting without one has nobody to tell.
+      if (!session?.workspace) return null;
+
+      const sharerName = actor?.name ?? actor?.email ?? "Someone";
+      return {
+        category: NOTIFICATION_CATEGORIES.MEETING_SHARED,
+        title: `${sharerName} shared a meeting with you`,
+        message: session.title ?? "A meeting",
+        deeplink: `/recording/${sessionId}`,
+        metadata: {
+          sessionId,
+          // Mirrors the notificationDeepLink metadata shape used elsewhere.
+          transcriptionId: sessionId,
+          workspaceId: session.workspace.id,
+          workspaceSlug: session.workspace.slug,
+          workspaceName: session.workspace.name,
+          sharerName,
+        },
+        workspaceId: session.workspace.id,
+        dedupeKey: `meeting_shared:${sessionId}:${recipientId}`,
+      };
+    }
     case NOTIFICATION_CATEGORIES.MEETING_PARTICIPANT_ADDED: {
       const { sessionId } = input.subject;
 

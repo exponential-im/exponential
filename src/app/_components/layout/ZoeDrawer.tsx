@@ -18,7 +18,6 @@ import {
 } from "@tabler/icons-react";
 import {
   useAgentModal,
-  type ChatMessage,
   type DrawerSize,
 } from "~/providers/AgentModalProvider";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
@@ -27,11 +26,17 @@ import { AiNotConfiguredNote } from "~/app/_components/ai/AiNotConfiguredNote";
 import {
   LOCAL_WIKI_AGENT_ID,
   LOCAL_WIKI_AGENT_NAME,
+  LOCAL_WIKI_ON_DEVICE_AGENT_ID,
   isLocalWikiAvailable,
 } from "~/lib/localWiki";
 import { api } from "~/trpc/react";
 import { reportHandledError } from "~/lib/reportHandledError";
 import { resolveChatWorkspaceId } from "~/lib/chat/chatWorkspace";
+import { HOSTED_BRAIN } from "~/lib/chat/chatBrain";
+import { BrainBadge } from "~/app/_components/agent/BrainBadge";
+import { messagesFromHistory } from "~/lib/chat/localConversation";
+import { useChatBrain, useDeviceBrain } from "~/hooks/useChatBrain";
+import { useConversationDevice } from "~/hooks/useConversationDevice";
 import classes from "./ZoeDrawer.module.css";
 import type ManyChatDefault from "../ManyChat";
 
@@ -184,6 +189,24 @@ function ZoeChatDrawer() {
   const { data: customAssistant } = api.assistant.getMine.useQuery(undefined, {
     enabled: isOpen,
   });
+  // The local-wiki librarian is offered only where its tools can actually run —
+  // inside the Tauri shell, which owns the jailed filesystem. It is added here
+  // rather than to `getMastraAgents`' server-side list on purpose: that list
+  // feeds every chat surface, so an entry there would show the librarian on the
+  // web and in Electron, where every turn would fail on the first tool call.
+  //
+  // Resolved after mount because the shell is detected from a global the webview
+  // injects; deciding during SSR would always say "no".
+  const [localWikiAvailable, setLocalWikiAvailable] = useState(false);
+  useEffect(() => setLocalWikiAvailable(isLocalWikiAvailable()), []);
+
+  // Who answers the next message. A specialist is always hosted, and so is the
+  // librarian, unless the person picked the CLI on this device as its brain.
+  const { brain: assistantBrain } = useChatBrain(customAssistant);
+  const wikiBrain = useDeviceBrain(customAssistant, isOpen && localWikiAvailable);
+  const isWikiOnDevice = defaultAgent?.id === LOCAL_WIKI_ON_DEVICE_AGENT_ID;
+  const brain = isWikiOnDevice ? wikiBrain : defaultAgent ? HOSTED_BRAIN : assistantBrain;
+  const isElsewhere = useConversationDevice().place === "elsewhere";
   const { data: agents } = api.mastra.getMastraAgents.useQuery(undefined, {
     enabled: isOpen,
     staleTime: 10 * 60 * 1000,
@@ -205,17 +228,12 @@ function ZoeChatDrawer() {
   // Load selected conversation when fetched
   const { data: conversationHistory } = api.aiInteraction.getConversationHistory.useQuery(
     { conversationId: loadingConversationId! },
-    { enabled: !!loadingConversationId, refetchOnWindowFocus: false },
+    // Not from the cache: the conversation may have gone on since it was read.
+    { enabled: !!loadingConversationId, refetchOnWindowFocus: false, gcTime: 0 },
   );
   useEffect(() => {
     if (conversationHistory && loadingConversationId) {
-      // A voice continuation (zoe speaking again after a tool result) is logged
-      // with an empty userMessage — render only the assistant bubble for it.
-      const msgs: ChatMessage[] = conversationHistory.flatMap((h) => [
-        ...(h.userMessage ? [{ type: "human" as const, content: h.userMessage }] : []),
-        { type: "ai" as const, content: h.aiResponse, agentName: h.agentName ?? undefined },
-      ]);
-      loadConversation(loadingConversationId, msgs);
+      loadConversation(loadingConversationId, messagesFromHistory(conversationHistory));
       setLoadingConversationId(null);
     }
   }, [conversationHistory, loadingConversationId, loadConversation]);
@@ -228,23 +246,8 @@ function ZoeChatDrawer() {
     [setWorkspaceId, setProjectId],
   );
 
-  // The local-wiki librarian is offered only where its tools can actually run —
-  // inside the Tauri shell, which owns the jailed filesystem. It is added here
-  // rather than to `getMastraAgents`' server-side list on purpose: that list
-  // feeds every chat surface, so an entry there would show the librarian on the
-  // web and in Electron, where every turn would fail on the first tool call.
-  //
-  // Resolved after mount because the shell is detected from a global the webview
-  // injects; deciding during SSR would always say "no".
-  const [localWikiAvailable, setLocalWikiAvailable] = useState(false);
-  useEffect(() => setLocalWikiAvailable(isLocalWikiAvailable()), []);
-
   const handleSelectAgent = useCallback(
     (agentName: string) => {
-      if (agentName === LOCAL_WIKI_AGENT_NAME) {
-        setDefaultAgent({ id: LOCAL_WIKI_AGENT_ID, name: LOCAL_WIKI_AGENT_NAME });
-        return;
-      }
       const agent = agents?.find((a) => a.name.toLowerCase() === agentName.toLowerCase());
       if (agent) setDefaultAgent({ id: agent.id, name: agent.name });
     },
@@ -252,6 +255,16 @@ function ZoeChatDrawer() {
   );
 
   const handleSelectDefault = useCallback(() => setDefaultAgent(null), []);
+
+  // The same librarian, with the brain the person picks. Hosted comes first.
+  const librarians = localWikiAvailable
+    ? [
+        { id: LOCAL_WIKI_AGENT_ID, label: LOCAL_WIKI_AGENT_NAME },
+        ...(wikiBrain
+          ? [{ id: LOCAL_WIKI_ON_DEVICE_AGENT_ID, label: `${LOCAL_WIKI_AGENT_NAME} with ${wikiBrain.name}` }]
+          : []),
+      ]
+    : [];
 
   const handleSelectConversation = useCallback(
     (convId: string) => {
@@ -299,9 +312,12 @@ function ZoeChatDrawer() {
                 <span className={classes.zoeHeadAvatar}>
                   <IconSparkles size={13} />
                 </span>
-                <span>
-                  <div className={classes.zoeHeadTitle}>{activeAgentName}</div>
-                  <div className={classes.zoeHeadThread}>
+                <span className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`${classes.zoeHeadTitle} truncate`}>{activeAgentName}</span>
+                    <BrainBadge brain={brain} isReadOnly={isElsewhere} isCompact={drawerSize === "s" && !maximised} />
+                  </div>
+                  <div className={`${classes.zoeHeadThread} truncate`}>
                     {conversationId ? "Resumed thread" : "New thread"}
                     {customAssistant && activeAgentName === customAssistant.name
                       ? " · your assistant"
@@ -350,23 +366,24 @@ function ZoeChatDrawer() {
                   @{agent.name}
                 </Menu.Item>
               ))}
-              {localWikiAvailable && (
+              {librarians.length > 0 && (
                 <>
                   <Menu.Divider />
                   <Menu.Label>On this device</Menu.Label>
-                  <Menu.Item
-                    onClick={() => handleSelectAgent(LOCAL_WIKI_AGENT_NAME)}
-                    leftSection={
-                      <Avatar size="xs" radius="xl">
-                        {getInitials(LOCAL_WIKI_AGENT_NAME)}
-                      </Avatar>
-                    }
-                    className={
-                      activeAgentName === LOCAL_WIKI_AGENT_NAME ? "bg-surface-secondary" : ""
-                    }
-                  >
-                    {LOCAL_WIKI_AGENT_NAME}
-                  </Menu.Item>
+                  {librarians.map(({ id, label }) => (
+                    <Menu.Item
+                      key={id}
+                      onClick={() => setDefaultAgent({ id, name: LOCAL_WIKI_AGENT_NAME })}
+                      leftSection={
+                        <Avatar size="xs" radius="xl">
+                          {getInitials(LOCAL_WIKI_AGENT_NAME)}
+                        </Avatar>
+                      }
+                      className={defaultAgent?.id === id ? "bg-surface-secondary" : ""}
+                    >
+                      {label}
+                    </Menu.Item>
+                  ))}
                 </>
               )}
             </Menu.Dropdown>
@@ -533,6 +550,7 @@ function ZoeChatDrawer() {
                 projectId={projectId ?? undefined}
                 workspaceId={effectiveWorkspaceId ?? undefined}
                 defaultAgentId={defaultAgent?.id}
+                isHidden={!isOpen}
               />
             ) : (
               <ChatLoading failed={loadFailed} />

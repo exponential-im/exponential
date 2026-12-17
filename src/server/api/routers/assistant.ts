@@ -12,6 +12,7 @@ import {
 } from "~/server/services/assistant/resolveAssistant";
 import { canDelegateFromRole } from "~/lib/agentDelegation";
 import { renameAssistantPrincipal } from "~/server/services/assistant/principal";
+import { buildLocalChatPrompt } from "~/server/services/assistant/localChatPrompt";
 import { retireAssistant } from "~/server/services/assistant/retire";
 import { generateExternalAgentKey } from "~/server/utils/external-agent-keys";
 import {
@@ -53,6 +54,8 @@ const ASSISTANT_PRINCIPAL_INCLUDE = {
     select: {
       id: true,
       executor: true,
+      /** The model local runs pass to the CLI (`--model`); null = the CLI's default. */
+      localModel: true,
       shadowUserId: true,
       /** The Assistant's fallback Remit when it holds no Position (ADR-0068 §3). */
       description: true,
@@ -180,6 +183,12 @@ export const assistantRouter = createTRPCRouter({
         /** Which engine runs Agent runs assigned to this Assistant (ADR-0067 §4, Agent PRD V2). */
         executor: z.enum(["MASTRA", "LOCAL_CLI"]).optional(),
         /**
+         * The model local runs ask the CLI for, passed as `--model` without
+         * validation (ADR-0091): the CLI vendor decides which models exist.
+         * Blank or null clears it, and the CLI uses its own default.
+         */
+        localModel: z.string().trim().max(200).nullable().optional(),
+        /**
          * What work should be assigned to this Assistant — its fallback Remit
          * when it holds no Position (ADR-0068 §3). Lives on the principal
          * (`ExternalAgent.description`), like `executor`.
@@ -188,7 +197,7 @@ export const assistantRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const { id, executor, description, ...data } = input;
+      const { id, executor, localModel, description, ...data } = input;
       const userId = ctx.session.user.id;
 
       const existing = await getOwnedAssistantOrThrow(ctx.db, id, userId);
@@ -199,12 +208,13 @@ export const assistantRouter = createTRPCRouter({
         if (renamed) {
           await renameAssistantPrincipal(tx, existing.externalAgentId, data.name!);
         }
-        // The executor and the description live on the principal (the
+        // The executor, the local model and the description live on the principal (the
         // relation is required: `Assistant.externalAgentId` NOT NULL,
         // ADR-0067). A QUEUED run already copied the old executor, so a
         // switch applies to the next assignment.
         const principalData = {
           ...(executor !== undefined && executor !== existing.externalAgent.executor && { executor }),
+          ...(localModel !== undefined && { localModel: blankToNull(localModel) }),
           ...(description !== undefined && { description: blankToNull(description) }),
         };
         if (Object.keys(principalData).length > 0) {
@@ -256,6 +266,29 @@ export const assistantRouter = createTRPCRouter({
       include: ASSISTANT_PRINCIPAL_INCLUDE,
     });
   }),
+
+  /**
+   * The system prompt for one chat turn that runs on the caller's own device
+   * (ADR-0091). The page asks for it before each turn and hands it to the
+   * desktop shell.
+   */
+  getLocalChatPrompt: humanOnlyProcedure
+    .input(
+      z.object({
+        workspaceId: z.string().optional(),
+        projectId: z.string().optional(),
+        timezone: z.string().max(100).optional(),
+      }),
+    )
+    .query(async ({ input, ctx }) => {
+      const userId = ctx.session.user.id;
+      const assistant = await ctx.db.assistant.findFirst({
+        ...activeAssistantQuery(userId),
+        select: { name: true, emoji: true, personality: true, instructions: true, userContext: true },
+      });
+      if (!assistant) throw new TRPCError({ code: "NOT_FOUND", message: "Assistant not found" });
+      return buildLocalChatPrompt(ctx.db, { userId, assistant, ...input });
+    }),
 
   /**
    * Every workspace the calling user belongs to directly, with whether their

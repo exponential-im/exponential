@@ -274,6 +274,35 @@ describe("assistant.update / delete — the principal follows the Assistant (ADR
     ]);
   });
 
+  it("the local model is written to the principal, trimmed (ADR-0091)", async () => {
+    const caller = createMockCaller({ userId: OWNER_ID, db: dbMock });
+
+    await caller.assistant.update({ id: owned.id, localModel: "  claude-sonnet-5-5 " });
+
+    expect(writes).toEqual(["externalAgent.update", "assistant.update"]);
+    expect(dbMock.externalAgent.update.mock.calls[0]?.[0]).toMatchObject({
+      where: { id: AGENT_ID },
+      data: { localModel: "claude-sonnet-5-5" },
+    });
+    expect(dbMock.assistant.update.mock.calls[0]?.[0]).toMatchObject({
+      data: expect.not.objectContaining({ localModel: expect.anything() }),
+    });
+  });
+
+  it("a blank or null local model is stored as null, so no --model reaches the CLI", async () => {
+    const caller = createMockCaller({ userId: OWNER_ID, db: dbMock });
+
+    await caller.assistant.update({ id: owned.id, localModel: "" });
+    await caller.assistant.update({ id: owned.id, localModel: "   " });
+    await caller.assistant.update({ id: owned.id, localModel: null });
+
+    expect(dbMock.externalAgent.update.mock.calls.map((c) => c[0].data)).toEqual([
+      { localModel: null },
+      { localModel: null },
+      { localModel: null },
+    ]);
+  });
+
   it("deleting the Assistant retires it: keys and memberships go, the principal stays (ADR-0072)", async () => {
     dbMock.assistant.findUniqueOrThrow.mockResolvedValue({
       id: owned.id,

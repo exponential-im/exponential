@@ -1,6 +1,4 @@
 import type { Metadata } from "next";
-import { redirect } from "next/navigation";
-import { auth } from "~/server/auth";
 import {
   HeroSection,
   ProofStrip,
@@ -41,13 +39,10 @@ export const metadata: Metadata = {
   },
 };
 
-export default async function Home() {
-  const session = await auth();
-
-  if (session?.user) {
-    redirect("/home");
-  }
-
+// Signed-in visitors are sent to /home by the middleware, not here: reading
+// the session in this component would make Next.js render the page on every
+// request, and the home page is the one page search engines weigh most.
+export default function Home() {
   return (
     <div className="mkt min-h-screen bg-background-primary text-text-primary">
       <MarketingHeader onHomePage />

@@ -108,7 +108,9 @@ needs filling in. Then:
    and find `This install has no admin yet`. Open the `/setup` link it gives
    and enter your email and the setup token: you become the instance admin
    and sign-up turns invite-only. Do this straight away; see
-   [First run: claim the install](#first-run-claim-the-install).
+   [First run: claim the install](#first-run-claim-the-install). You land on
+   the admin dashboard, whose **Setup** card shows what this install has
+   turned on and which variables turn on the rest.
 2. **Sign in again** with a code from the same logs (the template sets
    `AUTH_LOG_SIGN_IN_CODES=true`). Anyone who can read the logs can sign in as
    the admin, so before inviting anyone add SMTP (`SMTP_HOST`, `SMTP_PORT`,

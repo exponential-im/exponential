@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { mockDeep } from "vitest-mock-extended";
-import { describeDriProject, describeDriProjectDates, describeNextAction, driProjectPath, loadDriProjectStates, nextActionLabel, pickNextAction } from "../driProjects";
+import { describeDriProject, describeDriProjectDates, describeNextAction, describeNextStep, describeStaleProject, driProjectPath, loadDriProjectStates, nextActionLabel, pickNextAction } from "../driProjects";
 
 const now = new Date("2026-09-26T08:00:00.000Z");
 
@@ -123,5 +123,32 @@ describe("describeDriProject / driProjectPath", () => {
     expect(describeDriProject({ ...state, overdueActions: 0, reviewDate: null, endDate: new Date("2026-09-20T00:00:00.000Z") }, now)).toBe("40% · 5 open · ended 20 Sept");
     expect(driProjectPath(state)).toBe("/w/acme/projects/gtm-p-1");
     expect(driProjectPath({ ...state, workspaceSlug: null })).toBeNull();
+  });
+});
+
+describe("describeStaleProject / describeNextStep", () => {
+  const now = new Date("2026-12-10T10:00:00.000Z");
+  const calm = { endDate: null, openActions: 5, overdueActions: 1, nextAction: { id: "a", name: "Ship it", when: null } };
+
+  it("is null for a project that has not ended and is mostly on time", () => {
+    expect(describeStaleProject(calm, now)).toBeNull();
+    expect(describeStaleProject({ ...calm, endDate: new Date("2026-12-20T00:00:00.000Z") }, now)).toBeNull();
+    expect(describeNextStep(calm, now)).toBe("next: Ship it");
+  });
+
+  it("names a passed end date", () => {
+    expect(describeStaleProject({ ...calm, endDate: new Date("2026-11-30T00:00:00.000Z") }, now)).toBe("ended 30 Nov");
+  });
+
+  it("needs more overdue than not, and at least three, before calling a project stale for its actions", () => {
+    expect(describeStaleProject({ ...calm, openActions: 1, overdueActions: 1 }, now)).toBeNull();
+    expect(describeStaleProject({ ...calm, openActions: 6, overdueActions: 3 }, now)).toBeNull();
+    expect(describeStaleProject({ ...calm, openActions: 5, overdueActions: 3 }, now)).toBe("3 of 5 actions overdue");
+  });
+
+  it("gives both reasons, and asks close, extend or rewrite in place of the next action", () => {
+    const gtm = { ...calm, endDate: new Date("2026-11-30T00:00:00.000Z"), openActions: 24, overdueActions: 20 };
+    expect(describeStaleProject(gtm, now)).toBe("ended 30 Nov, 20 of 24 actions overdue");
+    expect(describeNextStep(gtm, now)).toBe("close, extend or rewrite? (ended 30 Nov, 20 of 24 actions overdue)");
   });
 });

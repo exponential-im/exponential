@@ -49,6 +49,7 @@ import {
   SummarizationNotConfiguredError,
 } from "~/server/services/TranscriptSummarizerService";
 import {
+  assertTranscriptionAccess,
   assertWorkspaceWriteRole,
   buildTranscriptionAccessWhere,
   buildTranscriptionEditWhere,
@@ -58,9 +59,28 @@ import {
   getProjectAccess,
   getWorkspaceMembership,
   getTranscriptionAccess,
+  TRANSCRIPTION_ACCESS_SELECT,
+  type TranscriptionForAccess,
+  type TranscriptionAccessInfo,
+  canManageTranscriptionAccess,
+  canShareTranscription,
+  listTranscriptionViewers,
+  transcriptionSharedAccess,
+  GRANT_ROLES,
   hasProjectAccess,
   requireProjectAccess,
 } from "~/server/services/access";
+import {
+  GRANT_BATCH_LIMIT,
+  assertCanManageSharing,
+  changeGrantRole,
+  listGrantees,
+  meetingGrantStore,
+  removeGrant,
+  resolveGrantees,
+  shareWith,
+} from "~/server/services/sharing/grants";
+import { describeAudience } from "~/server/services/sharing/audience";
 import { recordActivity } from "~/server/services/activity/recordActivity";
 import { emitNotification } from "~/server/services/notifications/emit/emitNotification";
 import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
@@ -83,12 +103,7 @@ const transcriptionStore: Record<string, string[]> = {};
 async function ensureTranscriptionAccess(
   db: PrismaClient,
   userId: string,
-  session: {
-    id: string;
-    userId: string | null;
-    projectId: string | null;
-    workspaceId: string | null;
-  },
+  session: TranscriptionForAccess,
   permission: "view" | "edit",
 ): Promise<void> {
   const access = await getTranscriptionAccess(db, userId, session);
@@ -113,7 +128,7 @@ async function ensureTranscriptionAccess(
 async function loadTranscriptionForAccess(db: PrismaClient, id: string) {
   const session = await db.transcriptionSession.findUnique({
     where: { id },
-    select: { id: true, userId: true, projectId: true, workspaceId: true },
+    select: TRANSCRIPTION_ACCESS_SELECT,
   });
   if (!session) {
     throw new TRPCError({
@@ -122,6 +137,81 @@ async function loadTranscriptionForAccess(db: PrismaClient, id: string) {
     });
   }
   return session;
+}
+
+const grantRoleSchema = z.enum(GRANT_ROLES);
+
+/** What `transcription.sharing` reads about a Meeting. */
+const MEETING_SHARING_SELECT = {
+  ...TRANSCRIPTION_ACCESS_SELECT,
+  occurrenceId: true,
+  workspace: { select: { name: true } },
+  project: {
+    select: { id: true, name: true, slug: true, isRestricted: true, isPublic: true },
+  },
+} satisfies Prisma.TranscriptionSessionSelect;
+
+/** Said when someone tries to share or restrict a meeting with no workspace. */
+const PERSONAL_MEETING_SHARING_MESSAGE =
+  "A personal meeting is visible only to you. Move it to a workspace to share it.";
+
+/**
+ * Why a Meeting can't be restricted, or null (ADR-0092). A recording a
+ * ceremony occurrence captured belongs to that ceremony: its participants
+ * reach it from the occurrence, so it stays visible to them.
+ */
+function restrictMeetingBlocker(session: { occurrenceId: string | null }): string | null {
+  return session.occurrenceId
+    ? "This meeting is the recording of a ceremony. Detach it from the ceremony before restricting it."
+    : null;
+}
+
+/**
+ * Load a Meeting for a sharing write. The caller must be able to see it, and
+ * it must sit in a workspace: sharing is by workspace membership, so a
+ * personal meeting has none. Who may share is decided by the grant service.
+ */
+async function loadMeetingForSharing(db: PrismaClient, userId: string, id: string) {
+  const session = await db.transcriptionSession.findUnique({
+    where: { id },
+    select: { ...TRANSCRIPTION_ACCESS_SELECT, occurrenceId: true },
+  });
+  if (!session) {
+    throw new TRPCError({ code: "NOT_FOUND", message: "Transcription not found" });
+  }
+  const access = await getTranscriptionAccess(db, userId, session);
+  if (!canViewTranscription(access)) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Not authorized to view this transcription",
+    });
+  }
+  const workspaceId = session.workspaceId;
+  if (!workspaceId) {
+    throw new TRPCError({ code: "BAD_REQUEST", message: PERSONAL_MEETING_SHARING_MESSAGE });
+  }
+  return { session: { ...session, workspaceId }, access };
+}
+
+/** The meeting as the shared grant service reads it (ADR-0092). */
+function meetingGrantContext(
+  db: PrismaClient,
+  callerId: string,
+  session: { id: string; userId: string | null; workspaceId: string },
+  access: TranscriptionAccessInfo,
+) {
+  return {
+    db,
+    store: meetingGrantStore,
+    item: {
+      id: session.id,
+      ownerId: session.userId,
+      workspaceId: session.workspaceId,
+      noun: "meeting",
+    },
+    access: transcriptionSharedAccess(access),
+    callerId,
+  };
 }
 
 /**
@@ -212,21 +302,9 @@ const meetingDetailInclude = {
 async function resolveMeetingViewerAccess(
   db: PrismaClient,
   userId: string,
-  session: {
-    id: string;
-    userId: string | null;
-    projectId: string | null;
-    workspaceId: string | null;
-  },
+  session: TranscriptionForAccess,
 ): Promise<{ isWorkspaceMember: boolean; canLinkFeatures: boolean; canEdit: boolean }> {
-  const [access, projectSessionMembership] = await Promise.all([
-    getTranscriptionAccess(db, userId, session),
-    // A project-less session's access check already resolves workspace
-    // membership; only a project-assigned one needs its own lookup.
-    session.projectId && session.workspaceId
-      ? getWorkspaceMembership(db, userId, session.workspaceId)
-      : null,
-  ]);
+  const access = await getTranscriptionAccess(db, userId, session);
 
   if (!canViewTranscription(access)) {
     throw new TRPCError({
@@ -235,9 +313,9 @@ async function resolveMeetingViewerAccess(
     });
   }
 
-  const isWorkspaceMember = session.projectId
-    ? Boolean(projectSessionMembership)
-    : access.workspaceRole !== null;
+  // Membership is read apart from access: the owner or a grant holder of a
+  // restricted meeting still belongs to the workspace (ADR-0092).
+  const { isWorkspaceMember } = access;
   const canEdit = canEditTranscription(access);
   return {
     isWorkspaceMember,
@@ -699,6 +777,7 @@ export const transcriptionRouter = createTRPCRouter({
           userId: true,
           projectId: true,
           workspaceId: true,
+          isInviteOnly: true,
           transcription: true,
           sentencesJson: true,
         },
@@ -734,6 +813,7 @@ export const transcriptionRouter = createTRPCRouter({
           userId: true,
           projectId: true,
           workspaceId: true,
+          isInviteOnly: true,
           notes: true,
         },
       });
@@ -936,6 +1016,201 @@ export const transcriptionRouter = createTRPCRouter({
       return updated;
     }),
 
+  /**
+   * The Share list for a Meeting (ADR-0092): who can see it, the people it is
+   * shared with, and what the caller may change. Same shape as `page.sharing`
+   * so one Share list renders both. `shareable` is false for a personal
+   * meeting, which only its owner can see.
+   */
+  sharing: protectedProcedure
+    .input(z.object({ id: z.string() }))
+    .query(async ({ ctx, input }) => {
+      const userId = ctx.session.user.id;
+      const session = await ctx.db.transcriptionSession.findUnique({
+        where: { id: input.id },
+        select: MEETING_SHARING_SELECT,
+      });
+      if (!session) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Transcription not found" });
+      }
+      const access = await getTranscriptionAccess(ctx.db, userId, session);
+      if (!canViewTranscription(access)) {
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "Not authorized to view this transcription",
+        });
+      }
+      const shareable = session.workspaceId !== null;
+      const canManage = shareable && canManageTranscriptionAccess(access);
+      const canShare = shareable && canShareTranscription(access);
+
+      const [{ isPublicProject, viewers }, membership] = await Promise.all([
+        listTranscriptionViewers(ctx.db, session),
+        session.workspaceId
+          ? getWorkspaceMembership(ctx.db, userId, session.workspaceId)
+          : null,
+      ]);
+      // Names go to workspace members only; the owner chose these people, so
+      // an owner who has since left the workspace still sees and manages them.
+      const namesVisible = membership !== null || access.isOwner;
+      const { total, people, includesAdminEscapeHatch } = await describeAudience(
+        ctx.db,
+        viewers,
+        { namesVisible },
+      );
+      const invitees = session.workspaceId
+        ? await listGrantees(
+            meetingGrantContext(
+              ctx.db,
+              userId,
+              { ...session, workspaceId: session.workspaceId },
+              access,
+            ),
+            { namesVisible },
+          )
+        : [];
+
+      return {
+        isInviteOnly: session.isInviteOnly,
+        ownerId: session.userId,
+        shareable,
+        canShare,
+        canManage,
+        inviteOnlyBlockedReason: canManage ? restrictMeetingBlocker(session) : null,
+        audience: {
+          workspaceName: session.workspace?.name ?? null,
+          project: session.project,
+          isInviteOnly: session.isInviteOnly,
+          isPublicProject,
+          total,
+          people,
+          includesAdminEscapeHatch,
+        },
+        invitees,
+      };
+    }),
+
+  /**
+   * Restrict a Meeting to its owner and the people it is shared with, or put
+   * it back on project / workspace / attendance visibility (owner only,
+   * ADR-0092). Grants are kept either way, so switching back restores the
+   * list. Restricting also deletes the meeting's past feed events, in every
+   * workspace it has been in: the feed is read by the whole workspace. They
+   * do not come back when the restriction is lifted.
+   */
+  setInviteOnly: protectedProcedure
+    .input(z.object({ id: z.string(), inviteOnly: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const { session, access } = await loadMeetingForSharing(
+        ctx.db,
+        ctx.session.user.id,
+        input.id,
+      );
+      assertCanManageSharing(transcriptionSharedAccess(access), "meeting");
+      if (input.inviteOnly) {
+        const blocker = restrictMeetingBlocker(session);
+        if (blocker) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: blocker });
+        }
+      }
+      const updated = await ctx.db.transcriptionSession.update({
+        where: { id: session.id },
+        data: { isInviteOnly: input.inviteOnly },
+        select: { id: true, isInviteOnly: true },
+      });
+      if (input.inviteOnly) {
+        const decisions = await ctx.db.decision.findMany({
+          where: { transcriptionSessionId: session.id },
+          select: { id: true },
+        });
+        // Not scoped to the current workspace: a meeting that was moved left
+        // events, with its title, in the workspace it came from. A hard
+        // delete on purpose: the feed, the activity page and the weekly
+        // digest all read these rows, and each carries the title.
+        await ctx.db.workspaceActivityEvent.deleteMany({
+          where: {
+            OR: [
+              { entityType: "meeting", entityId: session.id },
+              ...(decisions.length > 0
+                ? [{ entityType: "decision", entityId: { in: decisions.map((d) => d.id) } }]
+                : []),
+            ],
+          },
+        });
+      }
+      return updated;
+    }),
+
+  /**
+   * Share a Meeting with workspace members, in any mode (ADR-0092): on a
+   * restricted meeting the grant is the only way in; elsewhere it adds to
+   * what the project, workspace or attendance already allows. Sharing again
+   * with someone updates their role; only people new to the meeting are
+   * notified.
+   */
+  invite: protectedProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        userIds: z.array(z.string()).min(1).max(GRANT_BATCH_LIMIT),
+        role: grantRoleSchema,
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const userId = ctx.session.user.id;
+      const { session, access } = await loadMeetingForSharing(ctx.db, userId, input.id);
+      const { added, updated, unchanged } = await shareWith(
+        meetingGrantContext(ctx.db, userId, session, access),
+        { userIds: input.userIds, role: input.role },
+      );
+      if (added.length > 0) {
+        emitAfterResponse(
+          "transcription.shared.notification",
+          () =>
+            emitNotification({
+              db: ctx.db,
+              category: NOTIFICATION_CATEGORIES.MEETING_SHARED,
+              actorUserId: userId,
+              subject: { sessionId: session.id, invitedUserIds: added },
+            }),
+          { sessionId: session.id },
+        );
+      }
+      return { added: added.length, updated, unchanged };
+    }),
+
+  /**
+   * Change a grant holder's role. The owner may change anyone's; another
+   * editor only the grants they added, and never to editor for a workspace
+   * Viewer.
+   */
+  updateInvite: protectedProcedure
+    .input(z.object({ id: z.string(), userId: z.string(), role: grantRoleSchema }))
+    .mutation(async ({ ctx, input }) => {
+      const userId = ctx.session.user.id;
+      const { session, access } = await loadMeetingForSharing(ctx.db, userId, input.id);
+      await changeGrantRole(meetingGrantContext(ctx.db, userId, session, access), {
+        userId: input.userId,
+        role: input.role,
+      });
+      return { success: true };
+    }),
+
+  /**
+   * Stop sharing a Meeting with someone. Takes effect at once. The owner may
+   * remove anyone; another editor only the people they added.
+   */
+  removeInvite: protectedProcedure
+    .input(z.object({ id: z.string(), userId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const userId = ctx.session.user.id;
+      const { session, access } = await loadMeetingForSharing(ctx.db, userId, input.id);
+      await removeGrant(meetingGrantContext(ctx.db, userId, session, access), {
+        userId: input.userId,
+      });
+      return { success: true };
+    }),
+
   createManualTranscription: protectedProcedure
     .input(
       z.object({
@@ -965,6 +1240,16 @@ export const transcriptionRouter = createTRPCRouter({
           .string()
           .max(200)
           .regex(/^[a-z][a-z0-9-]*:[A-Za-z0-9._-]+$/, "externalId must look like provider:id")
+          .optional(),
+        // Who can see the meeting (ADR-0092). `isInviteOnly` restricts it to
+        // the creator and the people in `grants`; with no grants that is
+        // "only me". `grants` shares it with named workspace members, in
+        // either mode. Both need a workspace: a personal meeting is already
+        // visible only to its owner.
+        isInviteOnly: z.boolean().optional(),
+        grants: z
+          .array(z.object({ userId: z.string(), role: grantRoleSchema }))
+          .max(GRANT_BATCH_LIMIT)
           .optional(),
       }),
     )
@@ -1034,6 +1319,31 @@ export const transcriptionRouter = createTRPCRouter({
         featureIds,
       });
 
+      // Visibility (ADR-0092). The creator owns the meeting, so they may
+      // restrict it and give any role; the people named must belong to the
+      // meeting's workspace, which the shared grant service checks.
+      const isInviteOnly = input.isInviteOnly ?? false;
+      const requestedGrants = input.grants ?? [];
+      if ((isInviteOnly || requestedGrants.length > 0) && !workspaceId) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: PERSONAL_MEETING_SHARING_MESSAGE });
+      }
+      if (isInviteOnly && input.occurrenceId) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "A ceremony's recording is visible to the ceremony's people and cannot be restricted",
+        });
+      }
+      const granteeIds = workspaceId
+        ? await resolveGrantees(
+            ctx.db,
+            { ownerId: ctx.session.user.id, workspaceId },
+            ctx.session.user.id,
+            requestedGrants.map((g) => g.userId),
+          )
+        : [];
+      // One row per person: the last role named for them wins.
+      const grantRoleByUser = new Map(requestedGrants.map((g) => [g.userId, g.role]));
+
       // A hand-picked occurrence must be one of the meeting's workspace's —
       // the same rule `ceremony.attachMeeting` enforces after the fact.
       let occurrence: {
@@ -1084,6 +1394,18 @@ export const transcriptionRouter = createTRPCRouter({
               workspaceId,
               userId: ctx.session.user.id,
               occurrenceId: occurrence?.id ?? null,
+              isInviteOnly,
+              ...(granteeIds.length > 0
+                ? {
+                    members: {
+                      create: granteeIds.map((userId) => ({
+                        userId,
+                        role: grantRoleByUser.get(userId) ?? "viewer",
+                        invitedById: ctx.session.user.id,
+                      })),
+                    },
+                  }
+                : {}),
               ...(featureIds.length > 0
                 ? {
                     featureLinks: {
@@ -1190,6 +1512,21 @@ export const transcriptionRouter = createTRPCRouter({
         );
       }
 
+      // Tell the people the meeting was shared with (ADR-0092).
+      if (granteeIds.length > 0) {
+        emitAfterResponse(
+          "transcription.shared.notification",
+          () =>
+            emitNotification({
+              db: ctx.db,
+              category: NOTIFICATION_CATEGORIES.MEETING_SHARED,
+              actorUserId: ctx.session.user.id,
+              subject: { sessionId: session.id, invitedUserIds: granteeIds },
+            }),
+          { sessionId: session.id },
+        );
+      }
+
       return session;
     }),
 
@@ -1214,7 +1551,7 @@ export const transcriptionRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const session = await ctx.db.transcriptionSession.findUnique({
         where: { id: input.transcriptionSessionId },
-        select: { id: true, userId: true, projectId: true, workspaceId: true },
+        select: TRANSCRIPTION_ACCESS_SELECT,
       });
       if (!session) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Session not found" });
@@ -1291,6 +1628,7 @@ export const transcriptionRouter = createTRPCRouter({
                 userId: true,
                 projectId: true,
                 workspaceId: true,
+                isInviteOnly: true,
               },
             },
           },
@@ -1326,9 +1664,13 @@ export const transcriptionRouter = createTRPCRouter({
     .use(requireProjectAccess("view"))
     .query(async ({ ctx, input }) => {
       return ctx.db.transcriptionSession.findMany({
+        // Project view is not enough by itself: a restricted meeting in the
+        // project is hidden from its other members (ADR-0092).
         where: {
-          projectId: input.projectId,
-          archivedAt: null,
+          AND: [
+            { projectId: input.projectId, archivedAt: null },
+            buildTranscriptionAccessWhere(ctx.session.user.id),
+          ],
         },
         orderBy: { processedAt: "desc" },
         take: 5,
@@ -1628,6 +1970,11 @@ export const transcriptionRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      // An API key says who is calling, not which meetings are theirs: the
+      // caller must be able to edit this one. Checked outside the try so a
+      // refusal is not reported as a failed upload.
+      await assertTranscriptionAccess(ctx.db, ctx.userId, input.sessionId, "edit");
+
       try {
         // Generate unique filename
         const filename = `screenshots/${input.sessionId}/${input.timestamp.replace(/[/:]/g, "-")}.png`;
@@ -2038,6 +2385,7 @@ export const transcriptionRouter = createTRPCRouter({
           userId: true,
           projectId: true,
           workspaceId: true,
+          isInviteOnly: true,
           transcription: true,
           summary: true,
         },

@@ -130,6 +130,12 @@ export function ExternalAgentsSettings() {
       notifications.show({ title: 'Could not revoke key', message: error.message, color: 'red' }),
   });
 
+  const disconnect = api.oauthConnection.disconnect.useMutation({
+    onSuccess: async () => invalidate(),
+    onError: (error) =>
+      notifications.show({ title: 'Could not disconnect', message: error.message, color: 'red' }),
+  });
+
   const grantWorkspaces = api.externalAgent.grantWorkspaces.useMutation({
     onSuccess: async () => {
       closeGrantModal();
@@ -284,6 +290,11 @@ export function ExternalAgentsSettings() {
                 <Badge variant="light" size="sm">
                   {agent.assistantId ? "assistant" : "agent"}
                 </Badge>
+                {agent.connections.some((connection) => !connection.disconnectedAt) && (
+                  <Badge variant="outline" size="sm">
+                    Connected with OAuth
+                  </Badge>
+                )}
               </Group>
               {agent.assistantId ? (
                 <Tooltip label="Your Assistant's principal — rename or delete it from Settings → Assistant">
@@ -377,6 +388,46 @@ export function ExternalAgentsSettings() {
                 Add
               </Button>
             </Group>
+
+            {agent.connections.length > 0 && (
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>
+                  Connected with OAuth
+                </Text>
+                {agent.connections.map((connection) => (
+                  <Group key={connection.id} justify="space-between" wrap="nowrap" gap="xs">
+                    <Text size="sm" className="min-w-0">
+                      {connection.clientName}{' '}
+                      <Text span size="xs" c="dimmed">
+                        {connection.disconnectedAt
+                          ? `· disconnected ${new Date(connection.disconnectedAt).toLocaleString()}`
+                          : `· connected ${new Date(connection.createdAt).toLocaleDateString()} · last used ${
+                              connection.lastUsedAt ? new Date(connection.lastUsedAt).toLocaleString() : 'never'
+                            }`}
+                      </Text>
+                    </Text>
+                    {!connection.disconnectedAt && (
+                      <Tooltip
+                        label="Signs the app out: its next request fails. The agent and its workspaces stay, and the app can connect again."
+                        multiline
+                        w={280}
+                      >
+                        <Button
+                          size="compact-xs"
+                          variant="subtle"
+                          color="red"
+                          onClick={() => disconnect.mutate({ connectionId: connection.id })}
+                          loading={disconnect.isPending && disconnect.variables?.connectionId === connection.id}
+                          aria-label={`Disconnect ${connection.clientName}`}
+                        >
+                          Disconnect
+                        </Button>
+                      </Tooltip>
+                    )}
+                  </Group>
+                ))}
+              </Stack>
+            )}
 
             <Group justify="space-between">
               <Text size="sm" fw={500}>

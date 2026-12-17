@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
-import { useSession } from "next-auth/react";
 import { Drawer } from "@mantine/core";
 import { IconMenu2, IconSearch } from "@tabler/icons-react";
 import { getCurrentSection } from "~/lib/docs/navigation";
@@ -16,9 +15,7 @@ import { DocsSidebarNav } from "./DocsSidebarNav";
 export function DocsMobileBar() {
   const [opened, setOpened] = useState(false);
   const pathname = usePathname();
-  const { nav, openSearch } = useDocsNav();
-  const { status } = useSession();
-  const isLoggedIn = status === "authenticated";
+  const { nav, openSearch, inApp } = useDocsNav();
   const section = getCurrentSection(nav, pathname);
 
   useEffect(() => {
@@ -29,7 +26,7 @@ export function DocsMobileBar() {
     <>
       <div
         className={`sticky z-20 flex items-center gap-2 border-b border-border-primary bg-background-primary px-4 py-2 lg:hidden ${
-          isLoggedIn ? "top-0 ml-12" : "top-16"
+          inApp ? "top-0 ml-12" : "top-16"
         }`}
       >
         <button

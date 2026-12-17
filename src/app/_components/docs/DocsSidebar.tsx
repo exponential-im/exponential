@@ -1,6 +1,6 @@
 "use client";
 
-import { useSession } from "next-auth/react";
+import { useDocsNav } from "./DocsNavProvider";
 import { DocsSidebarNav } from "./DocsSidebarNav";
 
 /**
@@ -8,8 +8,7 @@ import { DocsSidebarNav } from "./DocsSidebarNav";
  * the same navigation in a drawer.
  */
 export function DocsSidebar() {
-  const { status } = useSession();
-  const isLoggedIn = status === "authenticated";
+  const { inApp } = useDocsNav();
 
   return (
     <nav
@@ -18,7 +17,7 @@ export function DocsSidebar() {
     >
       <div
         className={`sticky overflow-y-auto ${
-          isLoggedIn ? "top-0 h-screen p-4" : "top-16 h-[calc(100vh-4rem)] px-4 pb-4 pt-10"
+          inApp ? "top-0 h-screen p-4" : "top-16 h-[calc(100vh-4rem)] px-4 pb-4 pt-10"
         }`}
       >
         <DocsSidebarNav />

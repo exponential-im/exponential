@@ -8,6 +8,11 @@ import type { StreamFailureKind } from './streamProtocol';
  * surface (the Zoe drawer via ManyChat, the Zoe canvas).
  */
 export function failureCopy(kind: StreamFailureKind, severity: 'error' | 'incomplete'): string {
+  if (kind === 'local-agent') {
+    return severity === 'incomplete'
+      ? `The agent on this device stopped before this finished.`
+      : `The agent on this device could not answer.`;
+  }
   if (severity === 'incomplete') {
     return `The connection dropped before this finished.`;
   }

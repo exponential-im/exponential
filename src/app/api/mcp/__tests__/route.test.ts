@@ -37,6 +37,7 @@ const { db, auth, handleTRPCRequest, checkRateLimit } = vi.hoisted(() => ({
     oAuthToken: { findUnique: vi.fn() },
     oAuthConnection: { update: vi.fn() },
     user: { findUnique: vi.fn() },
+    agentRun: { findFirst: vi.fn() },
   },
   auth: vi.fn(),
   handleTRPCRequest: vi.fn(),
@@ -79,6 +80,35 @@ function resetOAuthTokenRow() {
   };
 }
 resetOAuthTokenRow();
+
+/**
+ * The one Agent run in the database; tests adjust it per case. The mocked
+ * `agentRun.findFirst` applies the route's own `where` to it, so a filter the
+ * route leaves out shows as a run tool that should not be there.
+ */
+const RUNNER = "James’s MacBook Pro";
+let runRow: { id: string; status: string; executor: string; claimedBy: string | null; agent: { shadowUserId: string } };
+function resetRunRow() {
+  runRow = { id: "run-1", status: "RUNNING", executor: "LOCAL_CLI", claimedBy: RUNNER, agent: { shadowUserId: SHADOW.id } };
+}
+resetRunRow();
+
+interface RunWhere {
+  id: string;
+  status: string;
+  executor: string;
+  claimedBy: string;
+  agent: { shadowUserId: string };
+}
+
+/** The two headers a local agent's session sends, percent-encoded as the shell sends them. */
+function runHeaders(overrides: { runId?: string; runnerId?: string } = {}): Record<string, string> {
+  return {
+    authorization: `Bearer ${AGENT_KEY}`,
+    "x-exponential-run-id": encodeURIComponent(overrides.runId ?? "run-1"),
+    "x-exponential-runner-id": encodeURIComponent(overrides.runnerId ?? RUNNER),
+  };
+}
 
 let rpcId = 0;
 function rpc(method: string, params: Record<string, unknown> = {}) {
@@ -127,8 +157,20 @@ const globalFetch = vi.fn();
 beforeEach(() => {
   vi.clearAllMocks();
   envOverrides.MCP_ALLOWED_ORIGINS = undefined;
-  envOverrides.MCP_OAUTH_MODE = undefined;
+  envOverrides.MCP_OAUTH_MODE = "off";
   resetOAuthTokenRow();
+  resetRunRow();
+  db.agentRun.findFirst.mockImplementation(({ where }: { where: RunWhere }) =>
+    Promise.resolve(
+      where.id === runRow.id &&
+        where.status === runRow.status &&
+        where.executor === runRow.executor &&
+        where.claimedBy === runRow.claimedBy &&
+        where.agent.shadowUserId === runRow.agent.shadowUserId
+        ? { id: runRow.id }
+        : null,
+    ),
+  );
   checkRateLimit.mockResolvedValue({ success: true, retryAfterSeconds: 0 });
   vi.stubGlobal("fetch", globalFetch);
   auth.mockResolvedValue({ user: { id: PERSON.id }, expires: "2099-01-01T00:00:00.000Z" });
@@ -203,6 +245,134 @@ describe("POST /api/mcp with an agent key", () => {
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toMatch(/Unknown tool: finish_run/);
     expect(handleTRPCRequest).not.toHaveBeenCalled();
+    // No headers: the run is not even looked up.
+    expect(db.agentRun.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/mcp for an Agent run (ADR-0091)", () => {
+  const FINISH_RUN = () => rpc("tools/call", { name: "finish_run", arguments: { summary: "Booked it.", readyToClose: true } });
+
+  async function listedTools(headers: Record<string, string>): Promise<string[]> {
+    const res = await POST(mcpRequest(rpc("tools/list"), headers));
+    expect(res.status).toBe(200);
+    const { result } = (await res.json()) as { result: { tools: { name: string }[] } };
+    return result.tools.map((t) => t.name);
+  }
+
+  async function expectNoRunTools(headers: Record<string, string>) {
+    const names = await listedTools(headers);
+    for (const runTool of RUN_TOOLS) expect(names).not.toContain(runTool);
+    // The ordinary tools are still there: the session can go on working.
+    expect(names).toContain("get_workspaces");
+
+    const res = await POST(mcpRequest(FINISH_RUN(), headers));
+    const { result } = (await res.json()) as { result: { content: { text: string }[]; isError?: boolean } };
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toMatch(/Unknown tool: finish_run/);
+    expect(handleTRPCRequest).not.toHaveBeenCalled();
+  }
+
+  it("offers the three run tools for the run the headers name", async () => {
+    const names = await listedTools(runHeaders());
+
+    for (const runTool of RUN_TOOLS) expect(names).toContain(runTool);
+    expect(names).toEqual(listTools({ runContext: { runId: "run-1", runnerId: RUNNER } }).map((t) => t.name));
+    expect(db.agentRun.findFirst.mock.calls[0]?.[0]).toMatchObject({
+      where: {
+        id: "run-1",
+        status: "RUNNING",
+        executor: "LOCAL_CLI",
+        claimedBy: RUNNER,
+        agent: { shadowUserId: SHADOW.id },
+      },
+    });
+  });
+
+  it("finish_run finishes that run through agentRun.finish, as the agent and for that runner", async () => {
+    handleTRPCRequest.mockResolvedValue(trpcBatchResponse({ finished: true, status: "SUCCEEDED" }));
+
+    const res = await POST(mcpRequest(FINISH_RUN(), runHeaders()));
+
+    const { result } = (await res.json()) as { result: { content: { text: string }[]; isError?: boolean } };
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(result.content[0]!.text)).toMatchObject({ finished: true });
+    expect(handleTRPCRequest).toHaveBeenCalledTimes(1);
+    const [trpcReq, createContext] = handleTRPCRequest.mock.calls[0] as [Request, () => unknown];
+    expect(new URL(trpcReq.url).pathname).toBe("/api/trpc/agentRun.finish");
+    expect(await trpcReq.text()).toContain("run-1");
+    expect(createContext()).toMatchObject({ session: { user: { id: SHADOW.id } }, tokenType: "agent-key" });
+  });
+
+  it("ask_owner parks that run with the question", async () => {
+    handleTRPCRequest.mockResolvedValue(
+      trpcBatchResponse({ finished: true, status: "WAITING_ON_OWNER", commentId: "c1" }),
+    );
+
+    const res = await POST(
+      mcpRequest(rpc("tools/call", { name: "ask_owner", arguments: { question: "Which city?" } }), runHeaders()),
+    );
+
+    const { result } = (await res.json()) as { result: { content: { text: string }[]; isError?: boolean } };
+    expect(result.isError).toBeUndefined();
+    const [trpcReq] = handleTRPCRequest.mock.calls[0] as [Request];
+    expect(new URL(trpcReq.url).pathname).toBe("/api/trpc/agentRun.finish");
+    const sent = await trpcReq.text();
+    expect(sent).toContain("WAITING_ON_OWNER");
+    expect(sent).toContain("Which city?");
+  });
+
+  it("offers no run tool for a run of another agent", async () => {
+    runRow.agent.shadowUserId = "user-other-shadow";
+    await expectNoRunTools(runHeaders());
+  });
+
+  it("offers no run tool to a runner that did not claim the run", async () => {
+    await expectNoRunTools(runHeaders({ runnerId: "another-mac" }));
+  });
+
+  it("offers no run tool for a run nobody claimed", async () => {
+    runRow.claimedBy = null;
+    await expectNoRunTools(runHeaders());
+  });
+
+  it.each(["QUEUED", "CANCELLED", "SUCCEEDED", "WAITING_ON_OWNER", "TIMED_OUT"])(
+    "offers no run tool once the run is %s",
+    async (status) => {
+      runRow.status = status;
+      await expectNoRunTools(runHeaders());
+    },
+  );
+
+  it("offers no run tool for a hosted run", async () => {
+    runRow.executor = "MASTRA";
+    await expectNoRunTools(runHeaders());
+  });
+
+  it("offers no run tool for a run id that does not exist", async () => {
+    await expectNoRunTools(runHeaders({ runId: "run-404" }));
+  });
+
+  it("needs both headers", async () => {
+    const { "x-exponential-runner-id": _runner, ...withoutRunner } = runHeaders();
+    await expectNoRunTools(withoutRunner);
+    const { "x-exponential-run-id": _run, ...withoutRun } = runHeaders();
+    await expectNoRunTools(withoutRun);
+    expect(db.agentRun.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("ignores a header that is not valid percent-encoding, or is too long", async () => {
+    await expectNoRunTools({ ...runHeaders(), "x-exponential-runner-id": "%E0%A4%A" });
+    await expectNoRunTools({ ...runHeaders(), "x-exponential-runner-id": "a".repeat(101) });
+    expect(db.agentRun.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("never offers a run tool to a person's API token, whatever the headers say", async () => {
+    const token = generateJWT(PERSON, { tokenType: "api-token" });
+    runRow.agent.shadowUserId = PERSON.id;
+
+    await expectNoRunTools({ ...runHeaders(), ...bearer(token) });
+    expect(db.agentRun.findFirst).not.toHaveBeenCalled();
   });
 });
 
@@ -321,7 +491,7 @@ describe("POST /api/mcp protocol edges", () => {
 describe("POST /api/mcp 401 challenge with OAuth on", () => {
   const RESOURCE_METADATA = 'resource_metadata="https://app.example.test/.well-known/oauth-protected-resource/api/mcp"';
 
-  it.each(["admin", "on"] as const)("points a client with no credential at the metadata (MCP_OAUTH_MODE=%s)", async (mode) => {
+  it.each(["admin", "on", undefined] as const)("points a client with no credential at the metadata (MCP_OAUTH_MODE=%s)", async (mode) => {
     envOverrides.MCP_OAUTH_MODE = mode;
 
     const res = await POST(mcpRequest(rpc("tools/list"), {}));
@@ -394,7 +564,7 @@ describe("POST /api/mcp with an OAuth access token", () => {
   });
 
   it("is not accepted at all while MCP_OAUTH_MODE is off", async () => {
-    envOverrides.MCP_OAUTH_MODE = undefined;
+    envOverrides.MCP_OAUTH_MODE = "off";
 
     const res = await POST(mcpRequest(rpc("tools/list"), bearer(OAUTH_TOKEN)));
 

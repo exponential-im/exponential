@@ -244,6 +244,20 @@ describe("channelLink router (mocked)", () => {
       ).resolves.toMatchObject({ id: "cl-1" });
     });
 
+    it("never reads an Assistant link (Matrix room relay) as a summary link", async () => {
+      dbMock.channelLink.findFirst.mockResolvedValue(null);
+
+      await expect(resolveChannelLink(dbMock, "matrix", "!room:example.org")).resolves.toBeNull();
+      expect(dbMock.channelLink.findFirst).toHaveBeenCalledWith({
+        where: {
+          provider: "matrix",
+          externalId: "!room:example.org",
+          direction: "inbound",
+          kind: { not: "assistant" },
+        },
+      });
+    });
+
     it("is blind to an outbound row", async () => {
       dbMock.channelLink.findFirst.mockResolvedValue({
         id: "cl-outbound",

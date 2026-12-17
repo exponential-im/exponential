@@ -25,12 +25,14 @@ import {
   IconCheck,
   IconCopy,
   IconMail,
+  IconRobot,
   IconSearch,
   IconUserPlus,
 } from "@tabler/icons-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { api } from "~/trpc/react";
+import { api, type RouterOutputs } from "~/trpc/react";
+import { Pill } from "~/app/_components/ui";
 
 interface InviteMemberModalProps {
   workspaceId: string;
@@ -59,8 +61,13 @@ interface MatchedUser {
   image: string | null;
 }
 
+type AgentOption =
+  RouterOutputs["externalAgent"]["workspaceGrantOptions"]["agents"][number];
+
 const EMAIL_RE = /^\S+@\S+$/;
 const INVITE_OPTION_VALUE = "__invite__";
+// Agent options share the dropdown with users; the prefix keeps their ids apart.
+const AGENT_OPTION_PREFIX = "agent:";
 
 function initials(label: string): string {
   return label.trim().charAt(0).toUpperCase() || "?";
@@ -75,6 +82,10 @@ export function InviteMemberModal({
   const [result, setResult] = useState<InviteResult | null>(null);
   const [searchValue, setSearchValue] = useState("");
   const [selectedUser, setSelectedUser] = useState<MatchedUser | null>(null);
+  // One of the caller's own agents (ADR-0049). Agents have no email, so
+  // `user.searchByEmail` leaves them out; they are matched here by name and
+  // granted the workspace the way Settings → Agents does.
+  const [selectedAgent, setSelectedAgent] = useState<AgentOption | null>(null);
   const [role, setRole] = useState<"admin" | "member" | "viewer">("member");
   const [error, setError] = useState<string | null>(null);
   const [debouncedSearch] = useDebouncedValue(searchValue, 300);
@@ -86,17 +97,31 @@ export function InviteMemberModal({
   const utils = api.useUtils();
 
   const trimmedDebounced = debouncedSearch.trim();
-  const queryEnabled = trimmedDebounced.length >= 2 && !selectedUser;
+  const hasSelection = !!selectedUser || !!selectedAgent;
+  const queryEnabled = trimmedDebounced.length >= 2 && !hasSelection;
 
   const { data: searchResults, isFetching } = api.user.searchByEmail.useQuery(
     { query: trimmedDebounced, excludeWorkspaceId: workspaceId, limit: 10 },
     { enabled: queryEnabled },
   );
 
+  const { data: agentOptions } = api.externalAgent.workspaceGrantOptions.useQuery(
+    { workspaceId },
+    { enabled: opened },
+  );
+
+  const agentMatches = useMemo(() => {
+    if (!queryEnabled || !agentOptions?.canDelegate) return [] as AgentOption[];
+    const needle = trimmedDebounced.toLowerCase();
+    return agentOptions.agents.filter(
+      (agent) => !agent.inWorkspace && agent.name.toLowerCase().includes(needle),
+    );
+  }, [queryEnabled, agentOptions, trimmedDebounced]);
+
   const trimmedSearch = searchValue.trim();
   const isValidEmail = EMAIL_RE.test(trimmedSearch);
   const showInviteFooter =
-    !selectedUser &&
+    !hasSelection &&
     isValidEmail &&
     !(searchResults ?? []).some(
       (u) => u.email?.toLowerCase() === trimmedSearch.toLowerCase(),
@@ -139,9 +164,33 @@ export function InviteMemberModal({
     },
   });
 
+  const grantAgentMutation = api.externalAgent.grantToWorkspace.useMutation({
+    onSuccess: ({ granted }) => {
+      const name = granted[0]?.name ?? "Agent";
+      setResult({ type: "member_added", memberName: name });
+      notifications.show({
+        title: "Agent added",
+        message: `${name} has been added to the workspace as a member`,
+        color: "green",
+      });
+      void utils.workspace.getBySlug.invalidate();
+      void utils.externalAgent.workspaceGrantOptions.invalidate();
+      void utils.externalAgent.list.invalidate();
+      onSuccess?.();
+    },
+    onError: (err) => {
+      notifications.show({
+        title: "Error",
+        message: err.message,
+        color: "red",
+      });
+    },
+  });
+
   const resetForm = () => {
     setSearchValue("");
     setSelectedUser(null);
+    setSelectedAgent(null);
     setError(null);
     setRole("member");
   };
@@ -155,6 +204,11 @@ export function InviteMemberModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (selectedAgent) {
+      grantAgentMutation.mutate({ workspaceId, agentIds: [selectedAgent.id] });
+      return;
+    }
 
     const email = selectedUser?.email ?? trimmedSearch;
     if (!email || !EMAIL_RE.test(email)) {
@@ -271,6 +325,19 @@ export function InviteMemberModal({
               onOptionSubmit={(value) => {
                 if (value === INVITE_OPTION_VALUE) {
                   setSelectedUser(null);
+                  setSelectedAgent(null);
+                  combobox.closeDropdown();
+                  return;
+                }
+                if (value.startsWith(AGENT_OPTION_PREFIX)) {
+                  const agentId = value.slice(AGENT_OPTION_PREFIX.length);
+                  const agent = agentMatches.find((a) => a.id === agentId);
+                  if (agent) {
+                    setSelectedUser(null);
+                    setSelectedAgent(agent);
+                    setSearchValue(agent.name);
+                    setError(null);
+                  }
                   combobox.closeDropdown();
                   return;
                 }
@@ -278,6 +345,7 @@ export function InviteMemberModal({
                 if (user && !user.email) {
                   setError("This user has no email address and can't be invited.");
                 } else if (user) {
+                  setSelectedAgent(null);
                   setSelectedUser(user);
                   setSearchValue(user.email ?? "");
                   setError(null);
@@ -292,7 +360,11 @@ export function InviteMemberModal({
                   value={searchValue}
                   error={error}
                   leftSection={
-                    selectedUser ? (
+                    selectedAgent ? (
+                      <Avatar src={selectedAgent.image} size="sm" radius="xl">
+                        <IconRobot size={14} />
+                      </Avatar>
+                    ) : selectedUser ? (
                       <Avatar
                         src={selectedUser.image}
                         size="sm"
@@ -309,12 +381,13 @@ export function InviteMemberModal({
                   rightSection={
                     isFetching ? (
                       <Loader size="xs" />
-                    ) : selectedUser || searchValue ? (
+                    ) : hasSelection || searchValue ? (
                       <CloseButton
                         size="sm"
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
                           setSelectedUser(null);
+                          setSelectedAgent(null);
                           setSearchValue("");
                           setError(null);
                           combobox.openDropdown();
@@ -328,14 +401,15 @@ export function InviteMemberModal({
                     setSearchValue(value);
                     setError(null);
                     if (selectedUser) setSelectedUser(null);
+                    if (selectedAgent) setSelectedAgent(null);
                     combobox.openDropdown();
                     combobox.updateSelectedOptionIndex();
                   }}
                   onClick={() => {
-                    if (!selectedUser) combobox.openDropdown();
+                    if (!hasSelection) combobox.openDropdown();
                   }}
                   onFocus={() => {
-                    if (!selectedUser) combobox.openDropdown();
+                    if (!hasSelection) combobox.openDropdown();
                   }}
                   onBlur={() => combobox.closeDropdown()}
                   required
@@ -347,7 +421,7 @@ export function InviteMemberModal({
 
               <Combobox.Dropdown className="border-border-primary bg-surface-secondary">
                 <Combobox.Options>
-                  {trimmedDebounced.length < 2 && !selectedUser ? (
+                  {trimmedDebounced.length < 2 && !hasSelection ? (
                     <Combobox.Empty>
                       <Text size="sm" className="text-text-muted">
                         Type at least 2 characters to search…
@@ -375,7 +449,38 @@ export function InviteMemberModal({
                         </Combobox.Option>
                       ))}
 
+                      {agentMatches.length > 0 && (
+                        <Combobox.Group label="Your agents">
+                          {agentMatches.map((agent) => (
+                            <Combobox.Option
+                              value={`${AGENT_OPTION_PREFIX}${agent.id}`}
+                              key={agent.id}
+                            >
+                              <Group gap="sm" wrap="nowrap">
+                                <Avatar src={agent.image} size="sm" radius="xl">
+                                  <IconRobot size={14} />
+                                </Avatar>
+                                <Stack gap={0} className="min-w-0 flex-1">
+                                  <Group gap="xs" wrap="nowrap">
+                                    <Text size="sm" className="truncate text-text-primary">
+                                      {agent.name}
+                                    </Text>
+                                    <Pill size="xs" tone="brand">
+                                      {agent.isAssistant ? "Assistant" : "Agent"}
+                                    </Pill>
+                                  </Group>
+                                  <Text size="xs" className="text-text-muted">
+                                    Yours · joins as Member
+                                  </Text>
+                                </Stack>
+                              </Group>
+                            </Combobox.Option>
+                          ))}
+                        </Combobox.Group>
+                      )}
+
                       {options.length === 0 &&
+                        agentMatches.length === 0 &&
                         !isFetching &&
                         !showInviteFooter && (
                           <Combobox.Empty>
@@ -413,36 +518,48 @@ export function InviteMemberModal({
               </Combobox.Dropdown>
             </Combobox>
 
-            <Select
-              label="Role"
-              value={role}
-              onChange={(val) =>
-                setRole((val as "admin" | "member" | "viewer") ?? "member")
-              }
-              data={[
-                {
-                  value: "admin",
-                  label: "Admin - Can manage members and settings",
-                },
-                {
-                  value: "member",
-                  label: "Member - Can view and edit content",
-                },
-                { value: "viewer", label: "Viewer - Read-only access" },
-              ]}
-              classNames={{
-                input:
-                  "bg-surface-primary border-border-primary text-text-primary",
-                label: "text-text-secondary",
-                dropdown: "bg-surface-secondary border-border-primary",
-              }}
-            />
+            {selectedAgent ? (
+              <Text size="sm" className="text-text-secondary">
+                Agents always join as <strong>Member</strong>. You can take{" "}
+                {selectedAgent.name} out again from the{" "}
+                <Anchor component={Link} href="/settings/agents" size="sm">
+                  Agents page
+                </Anchor>
+                .
+              </Text>
+            ) : (
+              <Select
+                label="Role"
+                value={role}
+                onChange={(val) =>
+                  setRole((val as "admin" | "member" | "viewer") ?? "member")
+                }
+                data={[
+                  {
+                    value: "admin",
+                    label: "Admin - Can manage members and settings",
+                  },
+                  {
+                    value: "member",
+                    label: "Member - Can view and edit content",
+                  },
+                  { value: "viewer", label: "Viewer - Read-only access" },
+                ]}
+                classNames={{
+                  input:
+                    "bg-surface-primary border-border-primary text-text-primary",
+                  label: "text-text-secondary",
+                  dropdown: "bg-surface-secondary border-border-primary",
+                }}
+              />
+            )}
 
             <Alert color="gray" variant="light">
               <Text size="sm" className="text-text-secondary">
                 Pick an existing user from the dropdown, or type a new email
-                address to send them an invitation link. Assistants and
-                agents get workspace access from the{" "}
+                address to send them an invitation link. Your own agents show
+                up when you type their name. Someone else&apos;s agent is added
+                by its owner, from their{" "}
                 <Anchor component={Link} href="/settings/agents" size="sm">
                   Agents page
                 </Anchor>
@@ -460,11 +577,17 @@ export function InviteMemberModal({
               </Button>
               <Button
                 type="submit"
-                loading={addMemberMutation.isPending}
-                leftSection={<IconUserPlus size={16} />}
-                disabled={!selectedUser && !isValidEmail}
+                loading={addMemberMutation.isPending || grantAgentMutation.isPending}
+                leftSection={
+                  selectedAgent ? <IconRobot size={16} /> : <IconUserPlus size={16} />
+                }
+                disabled={!hasSelection && !isValidEmail}
               >
-                {selectedUser ? "Add Member" : "Send Invitation"}
+                {selectedAgent
+                  ? "Add Agent"
+                  : selectedUser
+                    ? "Add Member"
+                    : "Send Invitation"}
               </Button>
             </Group>
           </Stack>

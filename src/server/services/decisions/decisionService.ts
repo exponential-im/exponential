@@ -30,9 +30,10 @@ import { formatDecisionLabel } from "~/lib/decision-label";
 import { parseEvidence, type DecisionEvidenceTurn } from "~/lib/decision-evidence";
 // Imported from the resolver module rather than the access barrel: the
 // barrel pulls in the Prisma singleton at module load.
-import { canEditDecision, getDecisionAccess } from "~/server/services/access/resolvers/decisionResolver";
+import { canEditDecision, getDecisionAccess, hideDecisionChainOutside } from "~/server/services/access/resolvers/decisionResolver";
 import { buildActionEditWhere } from "~/server/services/access/resolvers/actionResolver";
 import type { Principal } from "~/server/services/access/principal";
+import type { TranscriptionForAccess } from "~/server/services/access/resolvers/transcriptionResolver";
 import { isCompareAndSetMiss } from "~/server/services/revisions/revisionConflict";
 import { decisionGroupLinksSelect } from "~/server/services/decisions/decisionGroupLinks";
 import {
@@ -312,8 +313,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
   // The resolver's view of the meeting, when there is one: a named approver
   // must be able to see the decision, and a meeting-linked one is visible
   // only through its meeting.
-  let meetingSubject: { id: string; userId: string | null; projectId: string | null; workspaceId: string | null } | null =
-    null;
+  let meetingSubject: TranscriptionForAccess | null = null;
 
   await assertScopeInWorkspace(db, input.workspaceId, input);
 
@@ -338,6 +338,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
         // The meeting's owner, for checking a named approver can see it.
         userId: true,
         projectId: true,
+        isInviteOnly: true,
         occurrenceId: true,
         meetingDate: true,
         participants: { select: { userId: true, name: true, email: true } },
@@ -357,6 +358,7 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
       userId: meeting.userId,
       projectId: meeting.projectId,
       workspaceId: meeting.workspaceId,
+      isInviteOnly: meeting.isInviteOnly,
     };
     decidedAt ??= meeting.meetingDate ?? null;
     occurrenceId ??= meeting.occurrenceId ?? null;
@@ -547,6 +549,8 @@ export const decisionListSelect = {
     },
   },
   transcriptionSession: { select: { id: true, title: true } },
+  // Read through `hideDecisionChainOutside`: the successor can sit behind a
+  // different audience than the row (a restricted meeting, ADR-0092).
   supersededBy: { select: { id: true, number: true } },
   // Names who logged an AGENT row: Zoe, or the External agent / Assistant.
   createdBy: { select: { name: true, isAgent: true } },
@@ -647,7 +651,7 @@ export async function listForWorkspace(
     },
     orderBy: [{ decidedAt: { sort: "desc", nulls: "last" } }, { number: "desc" }],
     ...(filter.limit !== undefined ? { take: filter.limit } : {}),
-  });
+  }).then((found) => hideDecisionChainOutside(db, accessWhere, found));
   const waiting = await summariseWaitingOn(db, rows, filter.viewerUserId ?? null);
   return rows.map(({ approvers: _approvers, ...row }) => ({
     ...row,
@@ -1211,7 +1215,7 @@ async function applyDraftResolution(
       projectId: true,
       workspaceId: true,
       reviewState: true,
-      transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true } },
+      transcriptionSession: { select: { id: true, userId: true, projectId: true, workspaceId: true, isInviteOnly: true } },
       ...deciderClaimSelect,
     },
   });
@@ -1694,7 +1698,7 @@ export async function listForFeature(
     },
     select: { ...decisionListSelect, links: decisionGroupLinksSelect },
     orderBy: [{ number: "asc" }],
-  });
+  }).then((found) => hideDecisionChainOutside(db, accessWhere, found));
   return rows.map((row) => ({
     ...row,
     // The scope of this feature the decision is linked to, for the row's tag.
@@ -1755,7 +1759,7 @@ export async function listForAdr(
     where: { AND: [accessWhere, { adrDocumentId }] },
     select: decisionListSelect,
     orderBy: [{ number: "asc" }],
-  });
+  }).then((found) => hideDecisionChainOutside(db, accessWhere, found));
   return rows.map((row) => ({
     ...row,
     tags: row.tags.map((t) => t.tag),

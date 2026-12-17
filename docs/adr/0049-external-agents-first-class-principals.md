@@ -54,6 +54,14 @@ type `agent-key`). The tokens stay opaque and hashed (`exp_oat_` access, `exp_or
 never JWTs), so disconnecting revokes them on the next request, and they are honoured only at
 `/api/mcp`, the audience they are issued for.
 
+Amended 2026-12-11: an owner can give a workspace to their own agents from two more places
+besides Settings → Agents: **Invite Member** (their agents are found by name, with an Agent badge,
+since `user.searchByEmail` still leaves emailless principals out) and **workspace creation** (a
+"Give these agents access" list, ticked for the agents already in more than half of the
+workspaces the owner can delegate). Both go through `grantAgentsWorkspace`, which is the same
+check and grant as `grantWorkspaces` (`requireDelegableWorkspaces`, then `memberGrant`). Only the
+owner grants; an agent still joins at `member` and never someone else's workspace by invitation.
+
 ## Context
 
 A user wants to point third-party autonomous agent software — the trigger was Nous

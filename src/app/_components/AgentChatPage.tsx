@@ -3,10 +3,15 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { ChatSidebar } from './agent/ChatSidebar';
 import ManyChat from './ManyChat';
-import { useAgentModal, type ChatMessage } from '~/providers/AgentModalProvider';
+import { useAgentModal } from '~/providers/AgentModalProvider';
 import { api } from '~/trpc/react';
 import { useWorkspace } from '~/providers/WorkspaceProvider';
 import { useAiCapabilities } from '~/providers/AiCapabilitiesProvider';
+import { useChatBrain } from '~/hooks/useChatBrain';
+import { useConversationDevice } from '~/hooks/useConversationDevice';
+import { HOSTED_BRAIN } from '~/lib/chat/chatBrain';
+import { BrainBadge } from './agent/BrainBadge';
+import { messagesFromHistory } from '~/lib/chat/localConversation';
 import { AiNotConfiguredNote } from '~/app/_components/ai/AiNotConfiguredNote';
 import { Avatar, Menu } from '@mantine/core';
 import { IconChevronDown } from '@tabler/icons-react';
@@ -14,15 +19,21 @@ import { IconChevronDown } from '@tabler/icons-react';
 // Agent header component with dropdown selector
 function AgentHeader({
   activeAgentName,
+  isSpecialist,
   onSelectAgent,
   onSelectDefault,
 }: {
   activeAgentName: string;
+  /** A specialist is picked: those are always hosted. */
+  isSpecialist: boolean;
   onSelectAgent: (name: string) => void;
   onSelectDefault: () => void;
 }) {
   const { data: agents } = api.mastra.getMastraAgents.useQuery();
   const { data: customAssistant } = api.assistant.getMine.useQuery();
+  const { brain: assistantBrain } = useChatBrain(customAssistant);
+  const brain = isSpecialist ? HOSTED_BRAIN : assistantBrain;
+  const isElsewhere = useConversationDevice().place === 'elsewhere';
 
   const getInitials = (name: string) => name.split(' ').map(n => n[0]).join('').toUpperCase();
 
@@ -37,8 +48,9 @@ function AgentHeader({
                 : getInitials(activeAgentName)}
             </Avatar>
             <div className="flex flex-col items-start">
-              <span className="text-sm font-medium text-text-primary">
+              <span className="flex items-center gap-1.5 text-sm font-medium text-text-primary">
                 {activeAgentName}
+                <BrainBadge brain={brain} isReadOnly={isElsewhere} />
               </span>
               <span className="text-xs text-text-muted">Active agent</span>
             </div>
@@ -105,7 +117,7 @@ export function AgentChatPage(props: AgentChatPageProps = {}) {
 function AgentChat({ scopeToWorkspace = false }: AgentChatPageProps) {
   const [defaultAgent, setDefaultAgent] = useState<{ id: string; name: string } | null>(null);
   const [loadingConversationId, setLoadingConversationId] = useState<string | null>(null);
-  const { conversationId, loadConversation, clearChat, messages } = useAgentModal();
+  const { conversationId, loadConversation, clearChat, messages, isOpen: isDrawerOpen } = useAgentModal();
   const { workspaceId } = useWorkspace();
   const sidebarWorkspaceId = scopeToWorkspace ? (workspaceId ?? undefined) : undefined;
 
@@ -132,20 +144,15 @@ function AgentChat({ scopeToWorkspace = false }: AgentChatPageProps) {
     {
       enabled: !!loadingConversationId,
       refetchOnWindowFocus: false,
+      // Not from the cache: the conversation may have gone on since it was read.
+      gcTime: 0,
     }
   );
 
   // Effect to load conversation when history is fetched
   useEffect(() => {
     if (conversationHistory && loadingConversationId) {
-      // Convert to ChatMessage format
-      // A voice continuation (zoe speaking again after a tool result) is logged
-      // with an empty userMessage — render only the assistant bubble for it.
-      const messages: ChatMessage[] = conversationHistory.flatMap(h => [
-        ...(h.userMessage ? [{ type: 'human' as const, content: h.userMessage }] : []),
-        { type: 'ai' as const, content: h.aiResponse, agentName: h.agentName ?? undefined },
-      ]);
-      loadConversation(loadingConversationId, messages);
+      loadConversation(loadingConversationId, messagesFromHistory(conversationHistory));
       setLoadingConversationId(null);
     }
   }, [conversationHistory, loadingConversationId, loadConversation]);
@@ -191,6 +198,7 @@ function AgentChat({ scopeToWorkspace = false }: AgentChatPageProps) {
         {/* Agent Selector Header */}
         <AgentHeader
           activeAgentName={activeAgentName}
+          isSpecialist={!!defaultAgent}
           onSelectAgent={handleSelectAgent}
           onSelectDefault={handleSelectDefault}
         />
@@ -200,7 +208,7 @@ function AgentChat({ scopeToWorkspace = false }: AgentChatPageProps) {
             <div className="text-text-muted">Loading conversation...</div>
           </div>
         )}
-        <ManyChat defaultAgentId={defaultAgent?.id} />
+        <ManyChat defaultAgentId={defaultAgent?.id} isHidden={isDrawerOpen} />
       </div>
     </div>
   );

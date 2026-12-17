@@ -124,14 +124,43 @@ export {
   canEditTranscription,
   buildTranscriptionAccessWhere,
   buildTranscriptionEditWhere,
+  listTranscriptionViewers,
+  transcriptionSharedAccess,
+  canShareTranscription,
+  canGrantTranscriptionRole,
+  canChangeTranscriptionGrant,
+  canManageTranscriptionAccess,
+  assertTranscriptionAccess,
+  hideUnviewableMeetings,
+  TRANSCRIPTION_ACCESS_SELECT,
 } from "./resolvers/transcriptionResolver";
-export type { TranscriptionAccessInfo } from "./resolvers/transcriptionResolver";
+export type {
+  TranscriptionAccessInfo,
+  TranscriptionForAccess,
+} from "./resolvers/transcriptionResolver";
+
+// Shared grant rules (ADR-0092) — one sharing model for Pages and Meetings
+export {
+  GRANT_ROLES,
+  isGrantRole,
+  canViewShared,
+  canEditShared,
+  canShareShared,
+  canManageSharedAccess,
+  canGrantSharedRole,
+  canChangeSharedGrant,
+} from "./sharing/grantRules";
+export type { GrantRole, SharedAccess } from "./sharing/grantRules";
+export { listSharedViewers } from "./sharing/listViewers";
+export type { SharedViewer, SharedItemForViewers } from "./sharing/listViewers";
 export {
   getDecisionAccess,
   canViewDecision,
   canEditDecision,
   buildDecisionAccessWhere,
   buildDecisionAccessWhereAcrossWorkspaces,
+  hideUnreadableDecisionChain,
+  hideDecisionChainOutside,
 } from "./resolvers/decisionResolver";
 export type {
   DecisionAccessInfo,
@@ -148,6 +177,7 @@ export {
   canGrantKnowledgePageRole,
   canChangeKnowledgePageGrant,
   isKnowledgePageInviteRole,
+  knowledgePageSharedAccess,
 } from "./resolvers/knowledgePageResolver";
 export type {
   KnowledgePageAccessInfo,

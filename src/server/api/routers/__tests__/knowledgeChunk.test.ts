@@ -230,6 +230,48 @@ describe("knowledgeChunk router (mocked)", () => {
       expect(mockEmbedTranscription).not.toHaveBeenCalled();
     });
 
+    // ADR-0092 known gap: a workspace write role let anyone re-embed a
+    // meeting they could not open.
+    it("refuses a restricted meeting the caller cannot edit (FORBIDDEN)", async () => {
+      stubMembership(true);
+      dbMock.transcriptionSession.findUnique.mockResolvedValue(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        { id: sessionId, userId: "someone-else", projectId: null, workspaceId, isInviteOnly: true } as any,
+      );
+      dbMock.transcriptionSessionMember.findUnique.mockResolvedValue(null);
+
+      const caller = createMockCaller({ userId: callerId, db: dbMock });
+      await expect(
+        caller.knowledgeChunk.ingestTranscription({
+          transcriptionSessionId: sessionId,
+          workspaceId,
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+      expect(mockEmbedTranscription).not.toHaveBeenCalled();
+    });
+
+    it("lets an editor grant holder re-embed a restricted meeting", async () => {
+      stubMembership(true);
+      dbMock.transcriptionSession.findUnique.mockResolvedValue(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        { id: sessionId, userId: "someone-else", projectId: null, workspaceId, isInviteOnly: true } as any,
+      );
+      dbMock.transcriptionSessionMember.findUnique.mockResolvedValue(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        { role: "editor" } as any,
+      );
+      mockEmbedTranscription.mockResolvedValue(2);
+
+      const caller = createMockCaller({ userId: callerId, db: dbMock });
+      const result = await caller.knowledgeChunk.ingestTranscription({
+        transcriptionSessionId: sessionId,
+        workspaceId,
+      });
+
+      expect(result.chunksCreated).toBe(2);
+    });
+
     it("returns NOT_FOUND if transcript doesn't exist", async () => {
       stubMembership(true);
       dbMock.transcriptionSession.findUnique.mockResolvedValue(null);

@@ -110,6 +110,7 @@ vi.mock("~/server/services/KnowledgeService", () => ({
 
 // ── Imports of code under test (must come AFTER vi.mock calls) ───────
 import { createMockCaller } from "~/test/trpc-helpers";
+import { buildTranscriptionAccessWhere } from "~/server/services/access";
 
 describe("transcriptionSessionParticipant router (mocked)", () => {
   let dbMock: DeepMockProxy<PrismaClient>;
@@ -405,13 +406,18 @@ describe("transcriptionSessionParticipant router (mocked)", () => {
 
     // Must filter on BOTH email and workspaceId — never returns rows from
     // another workspace even if the same email exists there.
+    // And only meetings the caller can see (the transcription resolver):
+    // a person's history must not reveal a restricted meeting.
+    const scoped = expect.objectContaining({
+      email: targetEmail,
+      workspaceId,
+      transcriptionSession: buildTranscriptionAccessWhere(callerId),
+    });
     expect(dbMock.transcriptionSessionParticipant.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { email: targetEmail, workspaceId },
-      }),
+      expect.objectContaining({ where: scoped }),
     );
     expect(dbMock.transcriptionSessionParticipant.count).toHaveBeenCalledWith({
-      where: { email: targetEmail, workspaceId },
+      where: scoped,
     });
 
     // Sanity: the where clause should NOT mention the other workspace.

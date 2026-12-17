@@ -4,6 +4,7 @@ import {
   getProjectAccess,
   canEditProject,
   getTranscriptionAccess,
+  TRANSCRIPTION_ACCESS_SELECT,
   canEditTranscription,
   canEditWorkspaceContent,
   getWorkspaceMembership,
@@ -199,7 +200,7 @@ export async function assignMeetingPlacement(
   } else {
     const sessions = await db.transcriptionSession.findMany({
       where: { id: { in: meetingIds } },
-      select: { id: true, userId: true, projectId: true, workspaceId: true },
+      select: TRANSCRIPTION_ACCESS_SELECT,
     });
     const byId = new Map(sessions.map((s) => [s.id, s]));
     for (const id of meetingIds) {
@@ -270,7 +271,7 @@ export async function moveMeetingToWorkspace(
   const { meetingId, workspaceId } = input;
   const session = await db.transcriptionSession.findUnique({
     where: { id: meetingId },
-    select: { id: true, userId: true, projectId: true, workspaceId: true },
+    select: TRANSCRIPTION_ACCESS_SELECT,
   });
   if (!session) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Meeting not found" });

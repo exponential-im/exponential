@@ -200,6 +200,22 @@ describe("on an install that meters", () => {
     expect(await ledger.used(NOVEMBER)).toBe(0);
   });
 
+  it("records a run on its owner's own plan at zero cost, and leaves the month as it was", async () => {
+    const ledger = createLedger();
+    await recordUsage(ledger.db, { workspaceId: WORKSPACE, source: "CHAT", costMicros: 40_000 }, { env: METER, now: NOVEMBER });
+
+    const written = await recordUsage(
+      ledger.db,
+      { workspaceId: WORKSPACE, source: "AGENT_RUN", costMicros: 0, onOwnKey: true, refId: "run-1" },
+      { env: METER, now: NOVEMBER },
+    );
+
+    expect(written).toBe(true);
+    expect(ledger.events()).toHaveLength(2);
+    expect(ledger.events()[1]).toMatchObject({ source: "AGENT_RUN", onOwnKey: true, costMicros: 0, refId: "run-1", modelId: null });
+    expect(await ledger.used(NOVEMBER)).toBe(40_000);
+  });
+
   it("counts the same in enforce mode", async () => {
     const ledger = createLedger();
 

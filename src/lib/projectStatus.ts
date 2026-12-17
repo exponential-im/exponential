@@ -5,7 +5,7 @@
  * and always right.
  */
 
-import { isSameDay, startOfDay } from "date-fns";
+import { differenceInCalendarDays, isSameDay, startOfDay } from "date-fns";
 
 type DateLike = Date | string;
 
@@ -112,4 +112,79 @@ export function projectProgressPct(
   }
   const done = counted.filter((a) => a.status === "COMPLETED").length;
   return Math.round((done / counted.length) * 100);
+}
+
+export interface MilestoneInput {
+  /** When the Project started: its start date, else when it was created. */
+  projectStart: DateLike;
+  /** The Project's due date (`endDate`). */
+  projectDue?: DateLike | null;
+  goals: readonly { id: string | number; title: string; dueDate?: DateLike | null; health?: string | null }[];
+  now: Date;
+}
+
+export interface Milestone {
+  id: string;
+  kind: "goal" | "project-due";
+  title: string;
+  date: Date;
+  health: string | null;
+  /** Where the milestone sits on the track, 0–100. */
+  pct: number;
+  isPast: boolean;
+}
+
+export interface MilestoneTrack {
+  start: Date;
+  end: Date;
+  /** Where today sits on the track, 0–100. */
+  todayPct: number;
+  /** Oldest first. */
+  milestones: Milestone[];
+}
+
+/**
+ * The Project's dated milestones (its due date and its goals' due dates) on
+ * one track that runs from the Project's start to its last milestone, with
+ * today marked. The track always contains today. Null when nothing is dated.
+ */
+export function buildMilestoneTrack({ projectStart, projectDue, goals, now }: MilestoneInput): MilestoneTrack | null {
+  const raw: Omit<Milestone, "pct" | "isPast">[] = [];
+  if (projectDue) {
+    raw.push({ id: "project-due", kind: "project-due", title: "Project due", date: startOfDay(new Date(projectDue)), health: null });
+  }
+  for (const goal of goals) {
+    if (!goal.dueDate) continue;
+    raw.push({
+      id: `goal-${goal.id}`,
+      kind: "goal",
+      title: goal.title,
+      date: startOfDay(new Date(goal.dueDate)),
+      health: goal.health ?? null,
+    });
+  }
+  if (raw.length === 0) return null;
+
+  const today = startOfDay(now);
+  const times = [startOfDay(new Date(projectStart)).getTime(), today.getTime(), ...raw.map((m) => m.date.getTime())];
+  const start = new Date(Math.min(...times));
+  const end = new Date(Math.max(...times));
+  const span = end.getTime() - start.getTime();
+  const pctOf = (d: Date) => (span === 0 ? 100 : ((d.getTime() - start.getTime()) / span) * 100);
+
+  const milestones = raw
+    .map((m) => ({ ...m, pct: pctOf(m.date), isPast: m.date.getTime() < today.getTime() }))
+    // Same day: the Project's due date before its goals.
+    .sort((a, b) => a.date.getTime() - b.date.getTime() || (a.kind === "project-due" ? -1 : b.kind === "project-due" ? 1 : 0));
+
+  return { start, end, todayPct: pctOf(today), milestones };
+}
+
+/** "Today", "Tomorrow", "in 7 days", "Yesterday", "3 days ago". */
+export function relativeDayLabel(date: DateLike, now: Date): string {
+  const days = differenceInCalendarDays(new Date(date), now);
+  if (days === 0) return "Today";
+  if (days === 1) return "Tomorrow";
+  if (days === -1) return "Yesterday";
+  return days > 0 ? `in ${days} days` : `${-days} days ago`;
 }

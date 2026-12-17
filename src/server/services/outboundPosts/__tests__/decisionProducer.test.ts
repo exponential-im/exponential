@@ -163,7 +163,14 @@ describe("decisionProducer.load", () => {
       mentionUserIds: ["u1"],
     });
     expect(db.decision.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "dec-1", reviewState: "CONFIRMED" } }),
+      expect.objectContaining({
+        where: {
+          id: "dec-1",
+          reviewState: "CONFIRMED",
+          // Never a decision from a restricted meeting (ADR-0092).
+          OR: [{ transcriptionSessionId: null }, { transcriptionSession: { isInviteOnly: false } }],
+        },
+      }),
     );
   });
 

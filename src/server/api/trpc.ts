@@ -19,7 +19,13 @@ import { captureProcedureCall, resolveSurface } from "~/server/analytics/posthog
 import { conflictFromError } from "~/server/services/revisions/revisionConflict";
 import { propertyRejectionFromError } from "~/server/services/databases/values";
 import { alreadyInProjectFromError } from "~/server/services/resources/alreadyInProject";
-import { isPersonCredential, resolvePrincipal, type Principal } from "~/server/services/access/principal";
+import {
+  isPersonCredential,
+  resolvePrincipal,
+  type Principal,
+  type PrincipalContext,
+} from "~/server/services/access/principal";
+import { assertMayCallProcedure } from "~/server/services/access/assistantLimits";
 import { toIntegrationTRPCError } from "~/server/utils/integrationErrors";
 
 /**
@@ -184,6 +190,9 @@ const analyticsMiddleware = t.middleware(async ({ ctx, path, type, next }) => {
  * If you want a query or mutation to ONLY be accessible to logged in users, use this. It verifies
  * the session is valid and guarantees `ctx.session.user` is not null.
  *
+ * An Assistant is refused the procedures that delete a record
+ * (`services/access/assistantLimits.ts`); every other caller is unaffected.
+ *
  * @see https://trpc.io/docs/procedures
  */
 export const protectedProcedure = t.procedure
@@ -199,7 +208,11 @@ export const protectedProcedure = t.procedure
       },
     });
   })
-  .use(analyticsMiddleware);
+  .use(analyticsMiddleware)
+  .use(async ({ ctx, path, next }) => {
+    await assertMayCallProcedure(ctx.db, { path, userId: ctx.session.user.id });
+    return next();
+  });
 
 /**
  * Human-only procedure (ADR-0049, ADR-0070, ADR-0071)
@@ -219,6 +232,17 @@ export const protectedProcedure = t.procedure
  * lookup.
  */
 export const humanOnlyProcedure = protectedProcedure.use(async ({ ctx, next }) => {
+  await assertHumanPrincipal(ctx);
+  return next();
+});
+
+/**
+ * The {@link humanOnlyProcedure} gate, for a procedure that is open to agents
+ * but has one part only a person may do: `workspace.create` lets anyone make
+ * a workspace, but only a person signed in as themselves may give it to
+ * their agents.
+ */
+export async function assertHumanPrincipal(ctx: PrincipalContext): Promise<void> {
   const FORBIDDEN_FOR_AGENTS = new TRPCError({
     code: "FORBIDDEN",
     message: "Only a person can do this, signed in as themselves — agents (including Zoe) cannot",
@@ -240,5 +264,4 @@ export const humanOnlyProcedure = protectedProcedure.use(async ({ ctx, next }) =
   if (principal.kind !== "human") {
     throw FORBIDDEN_FOR_AGENTS;
   }
-  return next();
-});
+}

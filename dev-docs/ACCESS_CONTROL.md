@@ -172,6 +172,11 @@ person's agents (`cascadeOwnerRemovedFromProject`), demoting a person to viewer
 clamps their agents to viewer (`cascadeOwnerProjectRoleChanged`), and losing the workspace
 (`externalAgent.revokeWorkspace`, `cascadeOwnerRemovedFromWorkspace`) drops the
 agent's project memberships there (`revokeAgentProjectMembershipsInWorkspace`).
+An agent joins a **workspace** only when its owner grants it, at role `member`, and the owner
+must hold at least `member` there (`requireDelegableWorkspaces`). The owner can do this from
+Settings → Agents (`externalAgent.grantWorkspaces`), from Invite Member
+(`externalAgent.grantToWorkspace`) or while creating the workspace (`workspace.create`'s
+`agentIds`); the last two share `grantAgentsWorkspace`.
 **Guests** (project-only access): someone with a `ProjectMember` row in a
 project but no workspace or team membership gets the synthesized `guest`
 workspace role (`loadWorkspaceForUser`, `workspace.list`). A guest sees only
@@ -203,6 +208,8 @@ for per-row checks. Never write inline meeting permission logic in routers.
 
 A user can **view** a meeting if ANY of these are true:
 1. They created it (`TranscriptionSession.userId`)
+1a. They hold a grant on it (`TranscriptionSessionMember`) and belong to its
+   workspace — see "Sharing: grants and restriction" below
 2. They are a linked Participant on it (`TranscriptionSessionParticipant.userId`)
    — attendance trumps project restriction: people who were in the meeting can
    always view it, even inside a restricted project they can't otherwise access
@@ -210,12 +217,50 @@ A user can **view** a meeting if ANY of these are true:
    a workspace member without project access is denied)
 4. It has no project and they are a member of its workspace (any role)
 
+Paths 2 to 4 are the meeting's **placement**. A **restricted** meeting
+(`isInviteOnly`) drops all three, attendance included: only paths 1 and 1a
+remain, and there is no workspace-admin escape hatch (ADR-0092).
+
 A user can **edit** a meeting if ANY of these are true:
 1. They created it
+1a. They hold an *editor* grant on it
 2. It is assigned to a project they can edit
 3. It has no project and they hold a non-`viewer` role in its workspace
 
-Attendance (path 2 for view) never grants edit.
+Attendance (path 2 for view) never grants edit. Edit paths 2 and 3 are
+placement too, so a restricted meeting is edited by its owner and its editor
+grant holders only.
+
+Sending a meeting to Slack and extracting draft actions from it need **edit**
+(`TranscriptionProcessingService.verifyUserAccess`).
+
+A write that attaches something to a meeting by id needs **edit** too, checked
+with `assertTranscriptionAccess(db, userId, id, "edit")` (it loads the meeting,
+404s when it is missing and returns the access columns). A workspace role or
+an API key is not enough by itself. It guards `transcription.saveScreenshot`,
+`action.linkActionsToTranscription` and `knowledgeChunk.ingestTranscription`.
+
+**Back-links.** A row that points at a meeting is often visible to more people
+than the meeting: an Action created from it is the common case. Pass such rows
+through `hideUnviewableMeetings(db, userId, rows)` before you return them or
+copy the meeting's title anywhere (`action.findBySource`, the Notion and
+Monday pushes in `workflow.ts`). It nulls `transcriptionSession` on the rows
+whose meeting the caller cannot view, in one query. Never select a meeting's
+title through another entity without it.
+
+A Decision from a meeting is readable exactly when the meeting is
+(`decisionResolver`). Its supersede chain is the one place a Decision carries
+another Decision's statement: pass rows through
+`hideUnreadableDecisionChain(db, userId, workspaceId, rows)` before returning
+`supersededBy` or `supersedes`, as the `decision` router does. A list read
+that was handed the resolver's clause uses `hideDecisionChainOutside(db,
+accessWhere, rows)` with that same clause.
+
+**Links by id.** `/session/[id]` and `/redirect-recording-to-workspace/[id]`
+resolve through `resolveMeetingRedirectPath`
+(`services/meetings/meetingRedirectPath.ts`): signed out, missing and not
+viewable are all "not found", so an id never reveals a workspace or project
+slug. A new page or route that takes a meeting id must do the same.
 
 A user can **create** a meeting where they could then edit it
 (`transcription.createManualTranscription`, and the device recorder's
@@ -224,6 +269,51 @@ A user can **create** a meeting where they could then edit it
    workspace `viewer` and a visitor to a public project are refused
 2. Straight into a workspace, with no project: a non-`viewer` role there
 3. With neither: always, the meeting is their own
+
+### Sharing: grants and restriction (Pages and Meetings)
+
+A Page and a Meeting are shared the same way (ADR-0092, building on ADR-0069
+and ADR-0080). The rules are written once; do not restate them in a resolver
+or a router.
+
+| Piece | Where |
+|-------|-------|
+| The rules (pure): `canViewShared`, `canEditShared`, `canShareShared`, `canManageSharedAccess`, `canGrantSharedRole`, `canChangeSharedGrant` | `services/access/sharing/grantRules.ts` |
+| Who can see an item, for the Share list: `listSharedViewers` | `services/access/sharing/listViewers.ts` |
+| Add, change, remove, list grants: `shareWith`, `changeGrantRole`, `removeGrant`, `listGrantees`, `resolveGrantees`; `pageGrantStore`, `meetingGrantStore` | `services/sharing/grants.ts` |
+| The audience headline: `describeAudience` | `services/sharing/audience.ts` |
+| The Share list UI | `app/_components/sharing/ShareList.tsx` |
+
+- **Placement** is what the item inherits from where it sits (project, or
+  workspace; a meeting adds attendance). Each resolver reduces it to
+  `inheritedView` / `inheritedEdit` in a `SharedAccess`
+  (`knowledgePageSharedAccess`, `transcriptionSharedAccess`).
+- A **grant** (`KnowledgePageMember`, `TranscriptionSessionMember`) names one
+  workspace member as *viewer* or *editor*. It counts in every mode and adds
+  to placement. It counts only while the holder belongs to the workspace.
+- **Restricted** (`isInviteOnly`) drops placement. Owner and grant holders
+  only; no admin escape hatch. No grants means "only me".
+- Anyone who can edit may share. A non-owner changes only the grants they
+  added and may not make a workspace Viewer an editor. Only the owner
+  restricts.
+
+Endpoints have the same names and shapes on both routers: `sharing`,
+`setInviteOnly`, `invite`, `updateInvite`, `removeInvite` (`page.*`,
+`transcription.*`). `transcription.createManualTranscription` also takes
+`isInviteOnly` and `grants`, so the Add Meeting modal sets visibility with
+the create call.
+
+A restricted meeting must stay out of anything a wider audience reads. The
+central guards: `recordActivity` (no feed event for a restricted meeting or
+its decisions), `filterRecipientsByAccess` (meeting notifications),
+`buildWorkspaceAudienceDecisionWhere` (ceremony records), the decision
+outbound-post producer, ceremony auto-attach, and the `retro_actions` agenda
+section. A new surface that lists
+meetings to people other than the caller needs `{ isInviteOnly: false }`.
+
+**To make another resource shareable:** add a grant table and an
+`isInviteOnly` column, a resolver that fills `SharedAccess` and adds the grant
+branch to its `build…AccessWhere`, and a `GrantStore`. Reuse everything else.
 
 ### Resources
 
@@ -511,6 +601,9 @@ archive: protectedProcedure
 | `src/server/services/access/resolvers/teamResolver.ts` | Team membership lookup |
 | `src/server/services/access/resolvers/projectResolver.ts` | Multi-path project access resolution |
 | `src/server/services/access/resolvers/resourceResolver.ts` | Resources shared through a Project: `buildSharedResourceWhere()`, `listSharedResourceProjectIds()` |
+| `src/server/services/access/resolvers/transcriptionResolver.ts` | Meeting access: `getTranscriptionAccess()`, `buildTranscriptionAccessWhere()` / `buildTranscriptionEditWhere()`, `listTranscriptionViewers()`, `assertTranscriptionAccess()`, `hideUnviewableMeetings()` |
+| `src/server/services/access/sharing/grantRules.ts` | The one sharing model for Pages and Meetings (ADR-0092): pure grant and restriction rules |
+| `src/server/services/sharing/grants.ts` | Grant operations over a per-resource `GrantStore` |
 | `src/server/services/access/resolvers/actionResolver.ts` | Action access + `buildActionAccessWhere()` (read) / `buildActionEditWhere()` / `buildActionDeleteWhere()` (write) |
 | `src/server/services/access/resolvers/goalResolver.ts` | Goal and key result write rule: `assertCanEditGoal()`, `assertCanEditKeyResult()`, and their batch forms for ids a write names |
 | `src/server/services/access/assignability.ts` | Who may be named on a row: `assertAssignableUser()`, `assertAssignableDri()`, `canAssignToUnscopedAction()` |

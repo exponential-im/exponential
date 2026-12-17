@@ -1,5 +1,7 @@
 # Matrix DMs ship unencrypted; the bot creates the DM room
 
+Partly amended by [ADR-0094](0094-matrix-room-relay-answers-in-linked-rooms.md): the bot may stay in a multi-user room that has an active Assistant link, and answers `@zoe` mentions there. Encrypted rooms are still refused.
+
 The Matrix gateway MVP (DM chat with `@zoe:syntro.fi` on matrix.syntro.fi; `matrix-gateway.ts` in `../mastra`, matrix-js-sdk, transcribed from the Telegram gateway) deliberately ships **without E2EE**. Element encrypts DMs *it* creates by default, and a crypto-less bot cannot read them — so instead of adding the crypto stack, the gateway sidesteps room creation entirely: on **Gateway pairing** redemption it creates the canonical DM room itself *without* the `m.room.encryption` state event and invites the user. Rooms never auto-upgrade to encrypted, so that DM stays readable forever with zero crypto. Invited to an encrypted room, the bot posts a plaintext "I can't read encrypted rooms yet — DM me" notice and leaves.
 
 Why: matrix-js-sdk's Node E2EE story (rust-wasm crypto store that must survive restarts, cross-signing/device verification for a headless bot) was the single largest cost and risk in the MVP, while the privacy loss is bounded — messages transit only our own homeserver, the same trust level the WhatsApp/Telegram gateways already accept.

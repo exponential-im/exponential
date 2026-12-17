@@ -24,6 +24,10 @@
  * ({@link canShareKnowledgePage}); only the owner restricts it
  * ({@link canManageKnowledgePageAccess}).
  *
+ * The grant and restriction rules are not this file's: they are the shared
+ * grant rules ({@link ../sharing/grantRules}, ADR-0092), which a Meeting uses
+ * too. This resolver only says what a Page's placement allows.
+ *
  * A **Row** of a Database (ADR-0078 §4, `databaseId` set) has no access of
  * its own: every question about it is answered for the page that holds its
  * database, by the same rules. Rows copy their holding page's placement, but
@@ -41,17 +45,24 @@ import {
 import {
   getWorkspaceMembership,
   buildWorkspaceAccessWhere,
-  filterWorkspaceMembers,
 } from "./workspaceResolver";
+import {
+  canChangeSharedGrant,
+  canEditShared,
+  canGrantSharedRole,
+  canManageSharedAccess,
+  canShareShared,
+  canViewShared,
+  isGrantRole,
+  type GrantRole,
+  type SharedAccess,
+} from "../sharing/grantRules";
+import { listSharedViewers, type SharedViewer } from "../sharing/listViewers";
 
-/** A grantee's role on a Page (ADR-0069, ADR-0080). */
-export type KnowledgePageInviteRole = "viewer" | "editor";
+/** A grantee's role on a Page (ADR-0069, ADR-0080) — the shared {@link GrantRole}. */
+export type KnowledgePageInviteRole = GrantRole;
 
-export function isKnowledgePageInviteRole(
-  role: string,
-): role is KnowledgePageInviteRole {
-  return role === "viewer" || role === "editor";
-}
+export const isKnowledgePageInviteRole = isGrantRole;
 
 export interface KnowledgePageAccessInfo {
   isOwner: boolean;
@@ -171,22 +182,28 @@ export async function getKnowledgePageAccess(
   };
 }
 
+/**
+ * A page's access in the shape the shared grant rules read (ADR-0092): the
+ * two placement answers, plus ownership, restriction and the grant.
+ */
+export function knowledgePageSharedAccess(access: KnowledgePageAccessInfo): SharedAccess {
+  return {
+    isOwner: access.isOwner,
+    isInviteOnly: access.isInviteOnly,
+    inviteRole: access.inviteRole,
+    inheritedView: inheritedView(access),
+    inheritedEdit: inheritedEdit(access),
+  };
+}
+
 /** Check if user can view this page. */
 export function canViewKnowledgePage(access: KnowledgePageAccessInfo): boolean {
-  if (access.isOwner) return true;
-  // A grant admits in every mode (ADR-0080).
-  if (access.inviteRole !== null) return true;
-  // Restricted: the grant is the only way in (no admin escape hatch).
-  if (access.isInviteOnly) return false;
-  return inheritedView(access);
+  return canViewShared(knowledgePageSharedAccess(access));
 }
 
 /** Check if user can edit this page. */
 export function canEditKnowledgePage(access: KnowledgePageAccessInfo): boolean {
-  if (access.isOwner) return true;
-  if (access.inviteRole === "editor") return true;
-  if (access.isInviteOnly) return false;
-  return inheritedEdit(access);
+  return canEditShared(knowledgePageSharedAccess(access));
 }
 
 /** View through placement alone: the page's project, or its workspace. */
@@ -211,7 +228,7 @@ function inheritedEdit(access: KnowledgePageAccessInfo): boolean {
  * {@link canChangeKnowledgePageGrant}.
  */
 export function canShareKnowledgePage(access: KnowledgePageAccessInfo): boolean {
-  return canEditKnowledgePage(access);
+  return canShareShared(knowledgePageSharedAccess(access));
 }
 
 /**
@@ -227,9 +244,7 @@ export function canGrantKnowledgePageRole(
   role: KnowledgePageInviteRole,
   granteeWorkspaceRole: WorkspaceRole | null,
 ): boolean {
-  if (canManageKnowledgePageAccess(access)) return true;
-  if (!canShareKnowledgePage(access)) return false;
-  return !(role === "editor" && granteeWorkspaceRole === "viewer");
+  return canGrantSharedRole(knowledgePageSharedAccess(access), role, granteeWorkspaceRole);
 }
 
 /**
@@ -242,8 +257,7 @@ export function canChangeKnowledgePageGrant(
   callerId: string,
   grant: { invitedById: string | null },
 ): boolean {
-  if (canManageKnowledgePageAccess(access)) return true;
-  return canShareKnowledgePage(access) && grant.invitedById === callerId;
+  return canChangeSharedGrant(knowledgePageSharedAccess(access), callerId, grant);
 }
 
 /**
@@ -255,7 +269,7 @@ export function canChangeKnowledgePageGrant(
 export function canManageKnowledgePageAccess(
   access: KnowledgePageAccessInfo,
 ): boolean {
-  return access.isOwner;
+  return canManageSharedAccess(access);
 }
 
 /**
@@ -316,24 +330,13 @@ function ownPageAccessWhere(userId: string): Prisma.KnowledgePageWhereInput {
 }
 
 /** One person who can view a Page, as {@link listKnowledgePageViewers} finds them. */
-export interface KnowledgePageViewer {
-  userId: string;
-  /**
-   * True when their only route in is the workspace owner/admin escape hatch on
-   * a restricted project — the share popover calls this out, because people
-   * expect "restricted" to mean "members only".
-   */
-  viaAdminEscapeHatch: boolean;
-}
+export type KnowledgePageViewer = SharedViewer;
 
 /**
  * Everyone who can view a Page — the inverse of {@link getKnowledgePageAccess}.
- *
- * Loads every membership row that could grant access in a handful of batch
- * queries (not one resolver call per person), then runs each candidate through
- * the same decision functions the per-user resolver uses (`hasProjectAccess`,
- * `canViewKnowledgePage`), so the two cannot disagree on the rules — only on
- * data loading, which the parity test covers.
+ * A Row answers for its holding page; the listing itself is the shared
+ * {@link listSharedViewers} (ADR-0092), which runs each candidate through the
+ * same decision functions the per-user resolver uses.
  *
  * Returns `isPublicProject: true` with no viewers for a page in a public
  * project: every signed-in user can view it, so there is no list to show.
@@ -348,180 +351,15 @@ export async function listKnowledgePageViewers(
       ? listKnowledgePageViewers(db, holder)
       : { isPublicProject: false, viewers: [] };
   }
-  if (page.isInviteOnly) {
-    return {
-      isPublicProject: false,
-      viewers: await listInviteOnlyViewers(db, page),
-    };
-  }
-
-  const project = page.projectId
-    ? await db.project.findUnique({
-        where: { id: page.projectId },
-        select: {
-          createdById: true,
-          teamId: true,
-          workspaceId: true,
-          isPublic: true,
-          isRestricted: true,
-        },
-      })
-    : null;
-  if (project?.isPublic) return { isPublicProject: true, viewers: [] };
-
-  // Project-access workspace is the project's own (as in getProjectAccess);
-  // a project-less page uses its own workspace.
-  const workspaceId = page.projectId ? project?.workspaceId : page.workspaceId;
-
-  const [
-    workspaceUsers,
-    workspaceTeamUsers,
-    projectMembers,
-    projectTeamUsers,
-    grants,
-  ] = await Promise.all([
-      workspaceId
-        ? db.workspaceUser.findMany({
-            where: { workspaceId },
-            select: { userId: true, role: true },
-          })
-        : [],
-      workspaceId
-        ? db.teamUser.findMany({
-            where: { team: { workspaceId } },
-            select: { userId: true },
-          })
-        : [],
-      page.projectId
-        ? db.projectMember.findMany({
-            where: { projectId: page.projectId },
-            select: { userId: true },
-          })
-        : [],
-      project?.teamId
-        ? db.teamUser.findMany({
-            where: { teamId: project.teamId },
-            select: { userId: true },
-          })
-        : [],
-      db.knowledgePageMember.findMany({
-        where: { pageId: page.id },
-        select: { userId: true, role: true },
-      }),
-    ]);
-  // A grant counts only while the grantee belongs to the page's workspace —
-  // the same membership test the per-user resolver runs.
-  const grantMembers = await filterWorkspaceMembers(
-    db,
-    page.workspaceId,
-    grants.map((g) => g.userId),
-  );
-  const grantRoles = new Map<string, KnowledgePageInviteRole>();
-  for (const { userId, role } of grants) {
-    if (grantMembers.has(userId) && isKnowledgePageInviteRole(role)) {
-      grantRoles.set(userId, role);
-    }
-  }
-
-  // Workspace role per user: a direct WorkspaceUser row wins; otherwise a team
-  // linked to the workspace grants "member" (getWorkspaceMembership's fallback).
-  const workspaceRoles = new Map<string, WorkspaceRole>();
-  for (const { userId } of workspaceTeamUsers) {
-    workspaceRoles.set(userId, "member");
-  }
-  for (const { userId, role } of workspaceUsers) {
-    workspaceRoles.set(userId, role as WorkspaceRole);
-  }
-  const projectMemberIds = new Set(projectMembers.map((m) => m.userId));
-  const projectTeamIds = new Set(projectTeamUsers.map((m) => m.userId));
-
-  const candidates = new Set<string>([
-    page.createdById,
-    ...workspaceRoles.keys(),
-    ...projectMemberIds,
-    ...projectTeamIds,
-    ...grantRoles.keys(),
-  ]);
-  if (project) candidates.add(project.createdById);
-
-  const viewers: KnowledgePageViewer[] = [];
-  for (const userId of candidates) {
-    const workspaceRole = workspaceRoles.get(userId) ?? null;
-    const projectAccess = page.projectId
-      ? {
-          isCreator: project?.createdById === userId,
-          isMember: projectMemberIds.has(userId),
-          isTeamMember: projectTeamIds.has(userId),
-          isWorkspaceMember: workspaceRole !== null,
-          isPublic: false,
-          isRestricted: project?.isRestricted ?? false,
-          workspaceRole: workspaceRole ?? undefined,
-        }
-      : null;
-    const access: KnowledgePageAccessInfo = {
-      isOwner: page.createdById === userId,
-      isInviteOnly: false,
-      inviteRole: grantRoles.get(userId) ?? null,
-      hasProject: !!page.projectId,
-      hasProjectAccess: projectAccess ? hasProjectAccess(projectAccess) : false,
-      // View-only question; edit rights don't affect who is in the audience.
-      canEditProject: false,
-      workspaceRole: page.projectId ? null : workspaceRole,
-    };
-    if (!canViewKnowledgePage(access)) continue;
-    viewers.push({
-      userId,
-      viaAdminEscapeHatch:
-        !!projectAccess?.isRestricted &&
-        !access.isOwner &&
-        access.inviteRole === null &&
-        !projectAccess.isCreator &&
-        !projectAccess.isMember,
-    });
-  }
-
-  return { isPublicProject: false, viewers };
-}
-
-/**
- * Viewers of an invite-only page: the owner plus invitees who still belong to
- * the page's workspace (direct or via a workspace-linked team) — the same test
- * `getKnowledgePageAccess` applies per user, batch-loaded.
- */
-async function listInviteOnlyViewers(
-  db: PrismaClient,
-  page: { id: string; createdById: string; workspaceId: string },
-): Promise<KnowledgePageViewer[]> {
-  const invites = await db.knowledgePageMember.findMany({
+  const grants = await db.knowledgePageMember.findMany({
     where: { pageId: page.id },
     select: { userId: true, role: true },
   });
-  const stillMembers = await filterWorkspaceMembers(
-    db,
-    page.workspaceId,
-    invites.map((i) => i.userId),
-  );
-
-  const viewers: KnowledgePageViewer[] = [
-    { userId: page.createdById, viaAdminEscapeHatch: false },
-  ];
-  for (const invite of invites) {
-    if (invite.userId === page.createdById) continue;
-    const access: KnowledgePageAccessInfo = {
-      isOwner: false,
-      isInviteOnly: true,
-      inviteRole:
-        stillMembers.has(invite.userId) && isKnowledgePageInviteRole(invite.role)
-          ? invite.role
-          : null,
-      hasProject: false,
-      hasProjectAccess: false,
-      canEditProject: false,
-      workspaceRole: null,
-    };
-    if (canViewKnowledgePage(access)) {
-      viewers.push({ userId: invite.userId, viaAdminEscapeHatch: false });
-    }
-  }
-  return viewers;
+  return listSharedViewers(db, {
+    ownerId: page.createdById,
+    projectId: page.projectId,
+    workspaceId: page.workspaceId,
+    isInviteOnly: page.isInviteOnly,
+    grants,
+  });
 }
