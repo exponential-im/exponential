@@ -4,6 +4,7 @@ import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/co
 import { recordActivity } from "~/server/services/activity/recordActivity";
 import { AGENT_RUN_SOURCE } from "~/server/services/timeEntry/dayReport";
 import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
+import { startRoomFollowUpRun } from "~/server/services/matrixRoomRelay/followUpRun";
 import { FINAL_OUTBOX_KIND } from "~/server/services/matrixRoomRelay/constants";
 
 /**
@@ -23,7 +24,8 @@ import { FINAL_OUTBOX_KIND } from "~/server/services/matrixRoomRelay/constants";
  * (or the failure) reaches the Matrix thread whichever path finished it: the
  * runner, the hosted dispatcher, the sweep or a cancel. The cancels that skip
  * this hook (unassign, retiring an Assistant) get theirs from
- * `recordMissedFinals` on the gateway's next outbox read.
+ * `recordMissedFinals` on the gateway's next outbox read. Then the mentions
+ * its owner wrote while it worked start one follow-up run.
  */
 export async function onRunFinished(db: PrismaClient, runId: string): Promise<void> {
   const run = await db.agentRun.findUnique({
@@ -43,6 +45,7 @@ export async function onRunFinished(db: PrismaClient, runId: string): Promise<vo
   if (run.status === "QUEUED" || run.status === "RUNNING" || run.status === "WAITING_ON_OWNER") return;
 
   await recordRoomRunChange(db, { runId: run.id, kind: FINAL_OUTBOX_KIND[run.status] });
+  await startRoomFollowUpRun(db, run.id);
 
   const outcome = run.status === "SUCCEEDED" ? "finished" : "stopped";
   const workspaceId = run.action.workspaceId ?? run.action.project?.workspaceId ?? null;

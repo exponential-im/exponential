@@ -35,7 +35,7 @@ export function newContentMarker(): string {
   return `ROOM-${randomBytes(6).toString("hex")}`;
 }
 
-function cap(text: string, limit: number): string {
+export function cap(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 }
 

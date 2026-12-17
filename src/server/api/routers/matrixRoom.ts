@@ -30,7 +30,7 @@ import {
 } from "~/server/services/access";
 import { OUTBOUND } from "~/server/services/channelLinkService";
 import { DEFAULT_OUTBOUND_KIND, OUTBOUND_KINDS } from "~/server/services/outboundPosts/types";
-import { MATRIX_CHANNEL_PROVIDER } from "~/server/services/matrix/constants";
+import { MATRIX_CHANNEL_PROVIDER, MATRIX_ROOM_ID_PATTERN } from "~/server/services/matrix/constants";
 import { resolveMatrixDestination } from "~/server/services/matrix/resolveMatrixDestination";
 import { getMatrixClientForServer } from "~/server/services/matrix/matrixServer";
 import { lookupMemberMxids } from "~/server/services/matrix/memberMxids";
@@ -467,7 +467,7 @@ export const matrixRoomRouter = createTRPCRouter({
       z.object({
         workspaceId: z.string(),
         projectId: z.string().nullable().optional(),
-        roomId: z.string().regex(/^!\S+:\S+$/, "Choose a Matrix room"),
+        roomId: z.string().regex(MATRIX_ROOM_ID_PATTERN, "Choose a Matrix room"),
         roomName: z.string().max(200).nullable().optional(),
       }),
     )

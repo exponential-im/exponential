@@ -7,6 +7,11 @@ describe("roomActionSourceId", () => {
     expect(parseRoomActionSourceId(roomActionSourceId(key))).toEqual(key);
   });
 
+  it("reads its parts back for a room id with no server in it (room version 12)", () => {
+    const key = { roomId: "!31hneApxJ_1o-63DmFrpeq", threadRootEventId: "$root", assistantId: "asst-1", scopeId: "proj-1" };
+    expect(parseRoomActionSourceId(roomActionSourceId(key))).toEqual(key);
+  });
+
   it("reads nothing from another kind of source id", () => {
     expect(parseRoomActionSourceId("abc")).toBeNull();
     expect(parseRoomActionSourceId("a:b:c:d")).toBeNull();

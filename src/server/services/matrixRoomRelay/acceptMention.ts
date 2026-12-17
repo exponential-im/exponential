@@ -4,9 +4,11 @@ import { z } from "zod";
 import { createAction } from "~/server/services/actions/createAction";
 import { enqueueAgentRunsForAssignees } from "~/server/services/agentRuns/enqueue";
 import { ensureAssistantForUser } from "~/server/services/assistant/ensureAssistant";
-import { MATRIX_CHANNEL_PROVIDER } from "~/server/services/matrix/constants";
+import { MATRIX_CHANNEL_PROVIDER, MATRIX_ROOM_ID_PATTERN } from "~/server/services/matrix/constants";
 import { SHARED_MATRIX_INTEGRATION_WHERE } from "~/server/utils/matrixGatewayIntegration";
 import { ASSISTANT_LINK_KIND, ROOM_ACTION_SOURCE, ROOM_ACTION_SOURCE_TYPE } from "./constants";
+import { addFollowUpMention } from "./followUpMention";
+import { stripBotMention } from "./mentionComment";
 import { recordRoomRunChange, roomActionUrl } from "./outbox";
 import { roomActionSourceId } from "./sourceId";
 import { formatThreadContent, newContentMarker, roomMessageSchema, threadWithMention } from "./threadContent";
@@ -16,7 +18,7 @@ const EVENT_ID = z.string().regex(/^\$\S+$/, "a Matrix event ID");
 
 /** What the gateway sends for one `@zoe` mention in a room. */
 export const roomMentionSchema = z.object({
-  roomId: z.string().regex(/^!\S+:\S+$/, "a Matrix room ID"),
+  roomId: z.string().regex(MATRIX_ROOM_ID_PATTERN, "a Matrix room ID"),
   /** The mention's own event. */
   eventId: EVENT_ID,
   /** The root of the thread the mention is in; absent when the mention starts the thread. */
@@ -37,15 +39,21 @@ export type RoomMentionRefusal = "assistant_not_member" | "forbidden" | "no_assi
 
 /**
  * What became of one mention. The gateway answers in the thread for every
- * status but `queued` (the reactions show that one): `unpaired` with its
- * pairing instructions, `refused` with `message`, once per thread.
+ * status but `queued` and `joined` (the reactions show those): `unpaired`
+ * with its pairing instructions, `refused` with `message`, once per thread.
+ * `joined`: the mention is saved, and a run that is already there, or the one
+ * after it, takes it. The gateway puts `reaction` on the mention.
  */
 export type RoomMentionResult =
   | { status: "not_linked" }
   | { status: "unpaired" }
   | { status: "refused"; reason: RoomMentionRefusal; message: string }
   | { status: "already_open"; actionId: string; actionUrl: string }
+  | { status: "joined"; actionId: string; actionUrl: string; reaction?: typeof WAITING_REACTION }
   | { status: "queued"; actionId: string; actionUrl: string; runIds: string[]; dispatchHosted: boolean };
+
+/** "I have this, and it waits": what the gateway shows for a queued run too. */
+const WAITING_REACTION = "⏳";
 
 /** The active Assistant link of a room: the relay works there only while one exists. */
 export async function findAssistantLink(db: PrismaClient, roomId: string) {
@@ -121,8 +129,7 @@ function refusalFor(
 
 /** The Room Action's name: the question without the mention, on one line. */
 export function roomActionName(body: string): string {
-  const firstLine = body
-    .replace(/^\s*@zoe(:\S+)?[:,]?\s*/i, "")
+  const firstLine = stripBotMention(body)
     .split("\n")
     .map((line) => line.trim())
     .find((line) => line.length > 0);
@@ -138,6 +145,9 @@ export function roomActionName(body: string): string {
  * sender, in the link's workspace and project, assigned to the Assistant, so
  * the ordinary assignment path queues the run. Each queued run gets its first
  * Room outbox row, which places every later row in the thread.
+ *
+ * A further mention in a thread that has a Room Action is a follow-up (V2):
+ * see `addFollowUpMention`.
  *
  * The caller kicks the hosted dispatcher when `dispatchHosted` is true.
  */
@@ -185,20 +195,58 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
     scopeId: link.projectId ?? link.workspaceId,
   });
 
+  const place = { roomId: mention.roomId, threadRootEventId, mentionEventId: mention.eventId };
   const queueRun = async (actionId: string) => {
     const runs = await enqueueAgentRunsForAssignees(db, {
       actionId,
       userIds: [principal.shadowUserId],
       requestedById: senderId,
     });
-    const place = { roomId: mention.roomId, threadRootEventId, mentionEventId: mention.eventId };
     for (const run of runs) {
       await recordRoomRunChange(db, { runId: run.id, kind: "queued", place });
     }
     return { runIds: runs.map((r) => r.id), dispatchHosted: runs.some((r) => r.executor === "MASTRA") };
   };
 
+  // A further mention in the thread of a Room Action (V2).
+  const followUp = async (open: { actionId: string; actionUrl: string }): Promise<RoomMentionResult> => {
+    const outcome = await addFollowUpMention(db, {
+      actionId: open.actionId,
+      agentId: assistant.externalAgentId,
+      senderId,
+      place,
+      body: mention.body,
+      threadMessages: mention.threadMessages ?? [],
+    });
+    switch (outcome.kind) {
+      case "forbidden":
+        return {
+          status: "refused",
+          reason: "forbidden",
+          message: "You can no longer see the Action where this thread is saved, so I cannot take your question.",
+        };
+      case "taken":
+        return { status: "joined", ...open };
+      case "joined":
+        return { status: "joined", ...open, reaction: WAITING_REACTION };
+      case "started":
+        return {
+          status: "queued",
+          ...open,
+          runIds: outcome.runs.map((r) => r.id),
+          dispatchHosted: outcome.runs.some((r) => r.executor === "MASTRA"),
+        };
+      case "no_run": {
+        const first = await queueRun(open.actionId);
+        return first.runIds.length ? { status: "queued", ...open, ...first } : { status: "already_open", ...open };
+      }
+    }
+  };
+  // The mention that starts a thread can only come back as a repeat of itself.
+  const startsThread = threadRootEventId === mention.eventId;
+
   const existing = await findRoomAction(db, sourceId);
+  if (existing && !startsThread) return followUp(existing.open);
   if (existing) {
     // An earlier mention made the Room Action and failed before its run was
     // queued: the gateway's retry queues it here, or nothing ever would.
@@ -238,7 +286,7 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
     // Two mentions at once: the partial unique index lets one Room Action in.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       const winner = await findRoomAction(db, sourceId);
-      if (winner) return { status: "already_open", ...winner.open };
+      if (winner) return startsThread ? { status: "already_open", ...winner.open } : followUp(winner.open);
     }
     throw err;
   }

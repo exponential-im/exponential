@@ -27,6 +27,10 @@ run (queued, claimed, not claimed after 60 seconds, waiting on owner, succeeded,
 cancelled). The gateway reads unposted rows every 5 seconds and marks each one posted. The app never
 calls the gateway.
 
+A further mention in the same thread becomes a comment on the Room Action and continues the work: it
+starts a run from the last one, answers a run that waits on its owner, or joins a queued run. Mentions
+that arrive while a run works get one follow-up run when it ends.
+
 A Room run gets no local wiki on the desktop runner, and its brief says that the whole room reads the
 answer.
 
