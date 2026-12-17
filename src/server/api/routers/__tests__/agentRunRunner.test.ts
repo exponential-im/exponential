@@ -63,7 +63,7 @@ vi.mock("~/server/db", () => {
 import { createMockCaller } from "~/test/trpc-helpers";
 
 const SHADOW = "shadow-1";
-const AGENT = { id: "agent-1", ownerId: "owner-1", shadowUserId: SHADOW, executor: "LOCAL_CLI" };
+const AGENT = { id: "agent-1", ownerId: "owner-1", shadowUserId: SHADOW, executor: "LOCAL_CLI", localModel: null };
 const RUN = "run-1";
 const ACTION = "action-1";
 const RUNNER = "james-mbp";
@@ -177,6 +177,23 @@ describe("agentRun.claim", () => {
     const run = await runner(db).agentRun.claim({ runnerId: RUNNER });
 
     expect(run?.nextSeq).toBe(5);
+  });
+
+  it("returns the owner's model override as `model`, and null when there is none", async () => {
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN } as never);
+    db.agentRun.findUniqueOrThrow.mockResolvedValue(briefRow as never);
+
+    const plain = await runner(db).agentRun.claim({ runnerId: RUNNER });
+    expect(plain).toMatchObject({ model: null });
+
+    db.externalAgent.findUnique.mockResolvedValue({ ...AGENT, localModel: "claude-sonnet-5-5" } as never);
+    const overridden = await runner(db).agentRun.claim({ runnerId: RUNNER });
+    expect(overridden).toMatchObject({ model: "claude-sonnet-5-5" });
+    // Read from the caller's own principal, never from client input.
+    expect(db.externalAgent.findUnique.mock.calls.at(-1)?.[0]).toMatchObject({
+      where: { shadowUserId: SHADOW },
+      select: expect.objectContaining({ localModel: true }),
+    });
   });
 
   it("a second runner racing for the same row gets nothing", async () => {

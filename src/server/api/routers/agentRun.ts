@@ -274,6 +274,13 @@ export const agentRunRouter = createTRPCRouter({
            * that numbers from 1 loses its first events.
            */
           nextSeq: claimedEvent.seq + 1,
+          /**
+           * The model the owner chose in Settings → Assistant → Delegation, or
+           * null for the CLI's own default. Read at claim time, so a change
+           * applies to the next run a runner claims. The runner passes it on
+           * without validation (ADR-0091); the CLI refuses a name it does not know.
+           */
+          model: agent.localModel,
           action: {
             id: run.action.id,
             name: run.action.name,

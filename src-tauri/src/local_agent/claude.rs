@@ -328,6 +328,13 @@ fn allowed_tools(request: &TurnRequest) -> String {
 ///   * `--disable-slash-commands`: no skills.
 ///   * `--no-session-persistence`: the session leaves no transcript in the
 ///     user's own session list.
+///
+/// The owner's model, when there is one, goes last as ONE argument,
+/// `--model=<name>`. The name is free text from Settings: as two arguments, a
+/// name that starts with `-` could be read as another flag. In the `=` form
+/// Claude Code reads all of it as the model name (checked on 2.1.218 with
+/// `--model=--dangerously-skip-permissions` and `--model=-h`). No `--model`
+/// at all when there is no override, so the CLI uses its own default.
 pub(super) fn build_args(request: &TurnRequest, mcp_config_path: &Path, system_prompt_path: &Path) -> Vec<String> {
     [
         "-p",
@@ -350,8 +357,17 @@ pub(super) fn build_args(request: &TurnRequest, mcp_config_path: &Path, system_p
     ]
     .iter()
     .map(|arg| (*arg).to_owned())
+    .chain(request.model.as_deref().map(|model| format!("--model={model}")))
     .collect()
 }
+
+/// What Claude Code says on an assistant line when the API does not know the
+/// model, or the account cannot use it. The `result` line that follows has the
+/// CLI's own sentence ("There's an issue with the selected model …").
+const MODEL_NOT_FOUND: &str = "model_not_found";
+
+/// Added to the CLI's own sentence, so the owner knows where the name came from.
+const MODEL_REFUSED_HINT: &str = "Check the Model field in Settings \u{2192} Assistant \u{2192} Delegation, or clear it to use Claude Code's default model.";
 
 /// Turns `stream-json` lines into `AgentEvent`s.
 #[derive(Default)]
@@ -364,6 +380,8 @@ pub(super) struct StreamParser {
     pub(super) saw_done: bool,
     /// The session cannot do its work and must be stopped now.
     pub(super) must_stop: bool,
+    /// The CLI said it cannot use the model it was asked for.
+    model_refused: bool,
 }
 
 impl StreamParser {
@@ -399,7 +417,12 @@ impl StreamParser {
                     None => Vec::new(),
                 }
             }
-            Some("assistant") => assistant_events(&parsed),
+            Some("assistant") => {
+                if parsed.get("error").and_then(Value::as_str) == Some(MODEL_NOT_FOUND) {
+                    self.model_refused = true;
+                }
+                assistant_events(&parsed)
+            }
             Some("user") => tool_result_events(&parsed),
             Some("result") => self.result_events(&parsed),
             _ => Vec::new(),
@@ -436,6 +459,8 @@ impl StreamParser {
             let message = string_at(parsed, "error")
                 .or_else(|| result.clone())
                 .unwrap_or_else(|| if subtype.is_empty() { "error".to_owned() } else { subtype.to_owned() });
+            let message =
+                if self.model_refused { format!("{} {MODEL_REFUSED_HINT}", message.trim_end()) } else { message };
             events.push(AgentEvent::Error(message));
         }
         events.push(AgentEvent::Done {
@@ -715,6 +740,9 @@ pub(super) mod fixtures {
     pub const PLAIN_ANSWER: &str = include_str!("fixtures/claude_plain_answer.jsonl");
     /// A claimed run that adds a comment through the Exponential MCP server.
     pub const MCP_TOOL_CALL: &str = include_str!("fixtures/claude_mcp_tool_call.jsonl");
+    /// A run with `--model=no-such-model-xyz` (Claude Code 2.1.218): the API
+    /// answers 404, no tokens are spent, and the turn ends as an error.
+    pub const MODEL_REFUSED: &str = include_str!("fixtures/claude_model_refused.jsonl");
 
     pub fn events_of(fixture: &str) -> Vec<AgentEvent> {
         let mut parser = StreamParser::default();
@@ -724,7 +752,7 @@ pub(super) mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use super::fixtures::{events_of, MCP_TOOL_CALL, PLAIN_ANSWER};
+    use super::fixtures::{events_of, MCP_TOOL_CALL, MODEL_REFUSED, PLAIN_ANSWER};
     use super::*;
 
     fn request() -> TurnRequest {
@@ -741,6 +769,7 @@ mod tests {
             }],
             cwd: PathBuf::from("/tmp/run/scratch"),
             private_dir: PathBuf::from("/tmp/run"),
+            model: None,
         }
     }
 
@@ -939,6 +968,60 @@ mod tests {
     }
 
     #[test]
+    fn with_no_model_override_there_is_no_model_argument() {
+        let args = build_args(&request(), Path::new("/tmp/run/mcp.json"), Path::new("/tmp/run/system-prompt.md"));
+        assert!(!args.iter().any(|arg| arg.starts_with("--model")));
+    }
+
+    #[test]
+    fn the_owners_model_goes_last_as_one_argument() {
+        let with_model = TurnRequest { model: Some("sonnet".to_owned()), ..request() };
+        let args = build_args(&with_model, Path::new("/tmp/run/mcp.json"), Path::new("/tmp/run/system-prompt.md"));
+        assert_eq!(args.last().map(String::as_str), Some("--model=sonnet"));
+        assert_eq!(args.iter().filter(|arg| arg.starts_with("--model")).count(), 1);
+        // Everything before it is the locked-down list, unchanged.
+        let plain = build_args(&request(), Path::new("/tmp/run/mcp.json"), Path::new("/tmp/run/system-prompt.md"));
+        assert_eq!(args[..args.len() - 1], plain[..]);
+    }
+
+    #[test]
+    fn a_model_name_that_looks_like_a_flag_stays_the_model_name() {
+        for name in ["--dangerously-skip-permissions", "-h", "--tools=Bash"] {
+            let request = TurnRequest { model: Some(name.to_owned()), ..request() };
+            let args = build_args(&request, Path::new("/tmp/run/mcp.json"), Path::new("/tmp/run/system-prompt.md"));
+            assert_eq!(args.last(), Some(&format!("--model={name}")));
+            // Never a separate argument the CLI could read as a flag.
+            assert!(!args.iter().any(|arg| arg == name), "{name} reached the argument list on its own");
+        }
+    }
+
+    #[test]
+    fn a_refused_model_ends_the_turn_as_an_error_the_owner_can_act_on() {
+        let events = events_of(MODEL_REFUSED);
+        let error = events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::Error(message) => Some(message.clone()),
+                _ => None,
+            })
+            .expect("a refused model is an error");
+        assert!(error.starts_with("There's an issue with the selected model (no-such-model-xyz)."), "{error}");
+        assert!(error.ends_with(MODEL_REFUSED_HINT), "{error}");
+        let Some(AgentEvent::Done { result, usage, .. }) = events.last() else {
+            panic!("the turn still ends with a Done");
+        };
+        assert_eq!(result, &None);
+        assert_eq!(usage.output_tokens, Some(0));
+    }
+
+    #[test]
+    fn an_error_that_is_not_about_the_model_gets_no_model_hint() {
+        let mut parser = StreamParser::default();
+        let events = parser.feed(r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#);
+        assert_eq!(events[0], AgentEvent::Error("boom".to_owned()));
+    }
+
+    #[test]
     fn the_session_runs_in_the_scratch_directory_with_its_tools_loaded_up_front() {
         use std::ffi::OsStr;
         let located = Located {
@@ -987,6 +1070,45 @@ mod tests {
     #[ignore = "runs the CLI that is installed on this machine"]
     fn live_detect_reports_this_machine() {
         println!("driver state: {:?}", ClaudeCode::default().detect());
+    }
+
+    /// The real CLI with a model it does not know. It costs nothing: the API
+    /// answers 404 before any tokens are spent. Needs no app and no key.
+    ///
+    /// ```sh
+    /// cargo test live_refused_model -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "runs the CLI that is installed on this machine"]
+    fn live_refused_model_is_an_error_with_the_hint() {
+        let root = std::env::temp_dir().join(format!("local-agent-live-model-{}", std::process::id()));
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let request = TurnRequest {
+            system_prompt: "Answer in one word.".to_owned(),
+            prompt: "Say hi.".to_owned(),
+            mcp_servers: Vec::new(),
+            cwd: scratch,
+            private_dir: root.clone(),
+            model: Some("--no-such-model-xyz".to_owned()),
+        };
+        let mut session = ClaudeCode::default().run_turn(request).expect("the CLI starts");
+        let mut events = Vec::new();
+        while let Next::Event(event) = session.next(Duration::from_secs(60)) {
+            println!("{event:?}");
+            events.push(event);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let error = events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::Error(message) => Some(message.clone()),
+                _ => None,
+            })
+            .expect("a refused model is an error");
+        // The `-`-leading name reached the CLI as the model, not as a flag.
+        assert!(error.contains("(--no-such-model-xyz)"), "{error}");
+        assert!(error.ends_with(MODEL_REFUSED_HINT), "{error}");
     }
 
     #[test]

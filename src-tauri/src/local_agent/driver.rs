@@ -89,6 +89,10 @@ pub struct TurnRequest {
     /// A directory the session does not work in, for files only the driver
     /// reads (the MCP config, which holds the runner key).
     pub private_dir: PathBuf,
+    /// The model the owner asked for, as they typed it. `None` lets the CLI
+    /// pick its own default. Nothing checks the name: the CLI refuses one it
+    /// does not know, and the driver reports that as an `Error`.
+    pub model: Option<String>,
 }
 
 /// Token counts the CLI reported for the turn. All optional: a CLI may not

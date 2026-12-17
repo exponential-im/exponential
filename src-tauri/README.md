@@ -96,6 +96,30 @@ How it works, from the owner's side:
    wiki server goes on.
 5. The pill on the Action shows the tool count. Cancel there stops the process.
 
+### Which model a run uses
+
+The owner can type a model name in Settings → Assistant → Delegation → "Model"
+(for example `sonnet` or `opus`). The app stores it on the Assistant's External
+agent (`localModel`) and `agentRun.claim` returns it as `model`. The shell reads
+no setting of its own: the runner copies `model` into `TurnRequest.model`, and
+`claude.rs` adds it as one argument, `--model=<name>`.
+
+- No name (empty or blank): no `--model` argument. Claude Code uses its own
+  default.
+- Nothing checks the name. The CLI vendor decides which models exist.
+- One argument, never two: a name that starts with `-` stays the model name and
+  cannot become another flag.
+- A name that Claude Code refuses ends the run as FAILED, with the CLI's own
+  sentence ("There's an issue with the selected model …") and a pointer to the
+  Model field. The API refuses before any tokens are spent.
+- It applies to assigned runs. A change applies to the next run a runner claims.
+
+Check the refusal against the CLI on this machine (no app and no key needed):
+
+```bash
+cargo test live_refused_model -- --ignored --nocapture
+```
+
 Three rules the code keeps:
 
 - The shell never reads, copies or stores the Claude Code credential, never

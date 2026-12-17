@@ -49,7 +49,7 @@ export async function requireAgentKeyPrincipal(
   }
   const agent = await db.externalAgent.findUnique({
     where: { shadowUserId: ctx.userId },
-    select: { id: true, ownerId: true, shadowUserId: true, executor: true },
+    select: { id: true, ownerId: true, shadowUserId: true, executor: true, localModel: true },
   });
   if (!agent) {
     throw new TRPCError({ code: "NOT_FOUND", message: "Agent not found" });

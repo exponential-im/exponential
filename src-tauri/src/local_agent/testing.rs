@@ -23,6 +23,7 @@ pub fn claimed_run(id: &str) -> ClaimedRun {
         ],
         // The app's own claim event took seq 1.
         next_seq: Some(2),
+        model: None,
     }
 }
 
