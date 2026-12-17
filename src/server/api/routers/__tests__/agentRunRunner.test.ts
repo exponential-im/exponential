@@ -7,7 +7,7 @@
  * claim → appendEvents → finish, after which `listForAction` carries the
  * tool count and summary the pill renders. Mocked Prisma.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
 
@@ -152,8 +152,10 @@ describe("agentRun.claim", () => {
 
     const claimed = await runner(db).agentRun.claim({ runnerId: RUNNER });
 
+    // Guarded on LOCAL_CLI too: a run the owner sent to the hosted Assistant
+    // after the read is never claimed (agentRun.sendToHosted).
     expect(db.agentRun.updateMany.mock.calls[0]?.[0]).toMatchObject({
-      where: { id: RUN, status: "QUEUED" },
+      where: { id: RUN, status: "QUEUED", executor: "LOCAL_CLI" },
       data: { status: "RUNNING", claimedBy: RUNNER, startedAt: expect.any(Date), lastEventAt: expect.any(Date) },
     });
     expect(claimed).toMatchObject({ id: RUN, actionId: ACTION, claimedBy: RUNNER, owner: { id: "owner-1" } });
@@ -163,6 +165,18 @@ describe("agentRun.claim", () => {
     expect(db.agentRunEvent.create.mock.calls[0]?.[0]).toMatchObject({
       data: { runId: RUN, kind: "status", payload: { status: "RUNNING", claimedBy: RUNNER } },
     });
+  });
+
+  it("tells the runner the first seq it may use, after the app's own events", async () => {
+    // The run already holds three events (a requeued run, say); the claim's
+    // status event is the fourth.
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN } as never);
+    db.agentRun.findUniqueOrThrow.mockResolvedValue(briefRow as never);
+    db.agentRunEvent.create.mockResolvedValue({ id: "ev", seq: 4 } as never);
+
+    const run = await runner(db).agentRun.claim({ runnerId: RUNNER });
+
+    expect(run?.nextSeq).toBe(5);
   });
 
   it("a second runner racing for the same row gets nothing", async () => {
@@ -198,18 +212,37 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
     await expect(runner(db).agentRun.heartbeat({ runId: "theirs" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(db.agentRun.findFirst.mock.calls[0]?.[0]).toMatchObject({ where: { id: "theirs", agentId: AGENT.id } });
 
-    db.agentRun.findFirst.mockResolvedValueOnce({ id: RUN, status: "CANCELLED", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 0 } as never);
+    db.agentRun.findFirst.mockResolvedValueOnce({ id: RUN, status: "CANCELLED", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 0 } as never);
     await expect(runner(db).agentRun.heartbeat({ runId: RUN })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(db.agentRun.updateMany).not.toHaveBeenCalled();
   });
 
   it("a run claimed by another runner is FORBIDDEN to this one", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: "other", toolCallCount: 0 } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: "other", toolCallCount: 0 } as never);
     await expect(runner(db).agentRun.heartbeat({ runId: RUN, runnerId: RUNNER })).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
+  it("a run the hosted Assistant works is FORBIDDEN to the runner that lost it", async () => {
+    // The runner went silent, the run returned to the queue, its owner sent it
+    // to the hosted Assistant, and then the laptop woke up.
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "MASTRA", actionId: ACTION, claimedBy: null, toolCallCount: 0 } as never);
+    const key = runner(db);
+
+    await expect(key.agentRun.heartbeat({ runId: RUN, runnerId: RUNNER })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      key.agentRun.appendEvents({ runId: RUN, runnerId: RUNNER, events: [{ seq: 9, kind: "text", payload: { text: "late" } }] }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      key.agentRun.finish({ runId: RUN, runnerId: RUNNER, status: "SUCCEEDED", summary: "late" }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    expect(db.agentRun.updateMany).not.toHaveBeenCalled();
+    expect(db.agentRunEvent.createMany).not.toHaveBeenCalled();
+    expect(finishMock).not.toHaveBeenCalled();
+  });
+
   it("heartbeat touches lastEventAt, guarded on RUNNING", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 0 } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 0 } as never);
     const result = await runner(db).agentRun.heartbeat({ runId: RUN, runnerId: RUNNER });
     expect(result.ok).toBe(true);
     expect(db.agentRun.updateMany.mock.calls[0]?.[0]).toMatchObject({
@@ -219,14 +252,14 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
   });
 
   it("heartbeat reports ok: false when the run left RUNNING between the read and the write", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 0 } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 0 } as never);
     db.agentRun.updateMany.mockResolvedValue({ count: 0 } as never);
     const result = await runner(db).agentRun.heartbeat({ runId: RUN, runnerId: RUNNER });
     expect(result.ok).toBe(false);
   });
 
   it("appendEvents is idempotent on seq and counts only new tool_calls", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 2 } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 2 } as never);
     db.agentRunEvent.findMany.mockResolvedValue([{ seq: 3 }] as never);
 
     const result = await runner(db).agentRun.appendEvents({
@@ -253,7 +286,7 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
   });
 
   it("finish SUCCEEDED: guarded write from RUNNING, status event, finish hook", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 3 } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 3 } as never);
     const result = await runner(db).agentRun.finish({
       runId: RUN,
       status: "SUCCEEDED",
@@ -271,7 +304,7 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
   });
 
   it("finish FAILED after a cancel landed: nothing matched, so no finish hook (the cancel ran it)", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 0 } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 0 } as never);
     db.agentRun.updateMany.mockResolvedValue({ count: 0 } as never);
     const result = await runner(db).agentRun.finish({ runId: RUN, status: "FAILED", error: "model quota" });
     expect(result).toEqual({ finished: false, status: "FAILED" });
@@ -280,7 +313,7 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
   });
 
   it("finish WAITING_ON_OWNER posts the mention comment like ask-owner and parks the row without the finish hook", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 1 } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 1 } as never);
     db.user.findUniqueOrThrow.mockResolvedValue({ id: "owner-1", name: "James [Ops]" } as never);
     db.actionComment.create.mockResolvedValue({ id: "c1", author: { id: SHADOW, name: "Aria", image: null } } as never);
     db.action.findUnique.mockResolvedValue({ workspaceId: "ws-1", project: null } as never);
@@ -305,7 +338,7 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
   });
 
   it("finish WAITING_ON_OWNER asks whoever assigned the Action, with the same markup as ask-owner", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 1, requestedById: "assigner-1" } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 1, requestedById: "assigner-1" } as never);
     db.user.findUniqueOrThrow.mockResolvedValue({ id: "assigner-1", name: "Ana" } as never);
     db.actionComment.create.mockResolvedValue({ id: "c1", author: { id: SHADOW, name: "Aria", image: null } } as never);
     db.action.findUnique.mockResolvedValue({ workspaceId: "ws-1", project: null } as never);
@@ -318,7 +351,7 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
   });
 
   it("finish WAITING_ON_OWNER after a cancel landed posts no mention and no transcript entry", async () => {
-    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 1 } as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 1 } as never);
     db.agentRun.updateMany.mockResolvedValue({ count: 0 } as never);
     const result = await runner(db).agentRun.finish({ runId: RUN, status: "WAITING_ON_OWNER", question: "12 or 19 Nov?" });
     expect(result).toEqual({ finished: false, status: "WAITING_ON_OWNER", commentId: null });
@@ -331,6 +364,76 @@ describe("agentRun.heartbeat / appendEvents / finish resolve the run through the
     await expect(runner(db).agentRun.finish({ runId: RUN, status: "WAITING_ON_OWNER" }))
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(db.agentRun.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("agentRun.finish records the usage of a local run (ADR-0091)", () => {
+  const LOCAL_RUN = { executor: "LOCAL_CLI", action: { workspaceId: "ws-1", project: null } };
+  const OWN_KEY_EVENT = {
+    data: { workspaceId: "ws-1", source: "AGENT_RUN", modelId: "claude-sonnet-5-5", costMicros: 0, onOwnKey: true, refId: RUN },
+  };
+  const USAGE = { model: "claude-sonnet-5-5", inputTokens: 1200, outputTokens: 300 };
+
+  beforeEach(() => {
+    vi.stubEnv("BILLING_MODE", "meter");
+    // The ledger writes with the array form of $transaction.
+    db.$transaction.mockImplementation(((arg: unknown) =>
+      Array.isArray(arg) ? Promise.all(arg) : (arg as (tx: unknown) => unknown)(db)) as never);
+    db.agentRun.findFirst.mockResolvedValue({ id: RUN, status: "RUNNING", executor: "LOCAL_CLI", actionId: ACTION, claimedBy: RUNNER, toolCallCount: 1 } as never);
+    db.agentRun.findUnique.mockResolvedValue(LOCAL_RUN as never);
+    db.user.findUniqueOrThrow.mockResolvedValue({ id: "owner-1", name: "James" } as never);
+    db.actionComment.create.mockResolvedValue({ id: "c1", author: { id: SHADOW, name: "Aria", image: null } } as never);
+    db.action.findUnique.mockResolvedValue({ workspaceId: "ws-1", project: null } as never);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(["SUCCEEDED", "FAILED"] as const)("finish %s writes exactly one own-key, zero-cost event", async (status) => {
+    await runner(db).agentRun.finish({ runId: RUN, status, summary: "Done.", usage: USAGE });
+
+    expect(db.usageEvent.create).toHaveBeenCalledTimes(1);
+    expect(db.usageEvent.create.mock.calls[0]?.[0]).toEqual(OWN_KEY_EVENT);
+    expect(db.workspaceUsagePeriod.upsert).not.toHaveBeenCalled();
+  });
+
+  it("finish WAITING_ON_OWNER writes exactly one own-key, zero-cost event", async () => {
+    const result = await runner(db).agentRun.finish({ runId: RUN, status: "WAITING_ON_OWNER", question: "12 or 19 Nov?", usage: USAGE });
+
+    expect(result).toMatchObject({ finished: true, status: "WAITING_ON_OWNER" });
+    expect(db.usageEvent.create).toHaveBeenCalledTimes(1);
+    expect(db.usageEvent.create.mock.calls[0]?.[0]).toEqual(OWN_KEY_EVENT);
+    expect(db.workspaceUsagePeriod.upsert).not.toHaveBeenCalled();
+  });
+
+  it("records the run without a model when the runner sent no usage", async () => {
+    await runner(db).agentRun.finish({ runId: RUN, status: "SUCCEEDED" });
+
+    expect(db.usageEvent.create.mock.calls[0]?.[0]).toMatchObject({ data: { modelId: null, costMicros: 0, onOwnKey: true, refId: RUN } });
+  });
+
+  it.each([
+    ["SUCCEEDED", {}],
+    ["FAILED", { error: "model quota" }],
+    ["WAITING_ON_OWNER", { question: "12 or 19 Nov?" }],
+  ] as const)("finish %s that lost to a cancel writes no event", async (status, extra) => {
+    db.agentRun.updateMany.mockResolvedValue({ count: 0 } as never);
+
+    const result = await runner(db).agentRun.finish({ runId: RUN, status, usage: USAGE, ...extra });
+
+    expect(result).toMatchObject({ finished: false });
+    expect(db.usageEvent.create).not.toHaveBeenCalled();
+    expect(db.agentRun.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("writes no event, and still finishes the run, on an install that does not meter", async () => {
+    vi.stubEnv("BILLING_MODE", "off");
+
+    const result = await runner(db).agentRun.finish({ runId: RUN, status: "SUCCEEDED", usage: USAGE });
+
+    expect(result).toEqual({ finished: true, status: "SUCCEEDED" });
+    expect(db.usageEvent.create).not.toHaveBeenCalled();
+    expect(finishMock).toHaveBeenCalledWith(expect.anything(), RUN);
   });
 });
 

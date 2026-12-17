@@ -8,6 +8,10 @@
  *
  * Per request, in order: the Origin check, the credential, the rate limit,
  * then serving.
+ *
+ * A local agent's session (ADR-0091) also names its Agent run with two
+ * headers; for that run only, the request gets the three run tools. See
+ * `~/server/mcp/runContext`.
  */
 
 import { after } from "next/server";
@@ -19,6 +23,7 @@ import { createInProcessClient } from "~/server/mcp/inProcessClient";
 import { isMcpOAuthEnabled, mcpResource } from "~/server/mcp/oauth/metadata";
 import { checkOrigin, corsHeaders, PREFLIGHT_HEADERS, withHeaders } from "~/server/mcp/origin";
 import { forbiddenOrigin, methodNotAllowed, tooManyRequests, unauthorized } from "~/server/mcp/responses";
+import { resolveRunContext } from "~/server/mcp/runContext";
 import { serveMcpRequest } from "~/server/mcp/serve";
 import { checkRateLimit } from "~/server/utils/rateLimit";
 
@@ -66,8 +71,13 @@ export async function POST(req: Request): Promise<Response> {
   // the response is out, as the tRPC route does.
   after(flushAnalytics);
 
+  const runContext = await resolveRunContext(db, {
+    headers: req.headers,
+    tokenType: resolved.tokenType,
+    userId: resolved.session.user.id,
+  });
   const client = createInProcessClient({ db, ...resolved, headers: req.headers });
-  return withHeaders(await serveMcpRequest(req, client), cors);
+  return withHeaders(await serveMcpRequest(req, client, { runContext }), cors);
 }
 
 /** CORS preflight: answered only for an allowed origin. */

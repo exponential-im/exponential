@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Button, Group, Loader, Text, Tooltip } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
 import { IconRobot } from "@tabler/icons-react";
 import { api, type RouterOutputs } from "~/trpc/react";
 import { AgentRunTranscript } from "./AgentRunTranscript";
@@ -63,6 +64,18 @@ export function AgentRunPill({
     onSuccess: () => {
       void utils.agentRun.listForAction.invalidate({ actionId });
       void utils.action.getById.invalidate({ id: actionId });
+    },
+  });
+  // "Run it in the cloud instead": the owner sends a run that no runner has
+  // claimed to the hosted Assistant (ADR-0091). The server decides who sees
+  // the button (`canSendToHosted`); it refuses if a runner claimed the run first.
+  const sendToHosted = api.agentRun.sendToHosted.useMutation({
+    onSuccess: () => {
+      void utils.agentRun.listForAction.invalidate({ actionId });
+    },
+    onError: (error) => {
+      notifications.show({ color: "red", title: "Could not send the run to the cloud", message: error.message });
+      void utils.agentRun.listForAction.invalidate({ actionId });
     },
   });
   // Catch-up polling: the action query may know about a live run this query
@@ -147,6 +160,17 @@ export function AgentRunPill({
         <Text size="sm" className="text-text-primary">
           {copy}
         </Text>
+        {latest.canSendToHosted && (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            loading={sendToHosted.isPending}
+            onClick={() => sendToHosted.mutate({ runId: latest.id })}
+            data-testid="agent-run-send-to-hosted"
+          >
+            Run it in the cloud instead
+          </Button>
+        )}
         {live && (
           <Button
             size="compact-xs"

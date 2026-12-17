@@ -46,6 +46,30 @@ describe("appendRunEvent", () => {
     expect(second.data).not.toHaveProperty("toolCallCount");
     expect(second.data.lastEventAt).toBeInstanceOf(Date);
   });
+
+  it("an event that is not a heartbeat is stored and leaves lastEventAt alone", async () => {
+    db.agentRunEvent.aggregate.mockResolvedValue({ _max: { seq: 6 } } as never);
+
+    const ev = await appendRunEvent(db, {
+      runId: "run-1",
+      kind: "status",
+      payload: { status: "QUEUED", requeued: true },
+      isHeartbeat: false,
+    });
+
+    expect(ev.seq).toBe(7);
+    expect(db.agentRunEvent.create).toHaveBeenCalledTimes(1);
+    expect(db.agentRun.update).not.toHaveBeenCalled();
+  });
+
+  it("a tool_call that is not a heartbeat still bumps toolCallCount", async () => {
+    db.agentRunEvent.aggregate.mockResolvedValue({ _max: { seq: 0 } } as never);
+
+    await appendRunEvent(db, { runId: "run-1", kind: "tool_call", payload: { tool: "x" }, isHeartbeat: false });
+
+    const update = db.agentRun.update.mock.calls[0]?.[0] as { data: Record<string, unknown> };
+    expect(update.data).toEqual({ toolCallCount: { increment: 1 } });
+  });
 });
 
 describe("appendRunEvents (local runner batches)", () => {
