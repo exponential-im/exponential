@@ -484,7 +484,7 @@ interface ManyChatProps {
   workspaceId?: string;
   initialInput?: string;
   defaultAgentId?: string | null;
-  /** The chat is mounted but not on screen: the drawer is closed. */
+  /** The chat is mounted but not in use: its drawer is closed, or the drawer covers the full page. */
   isHidden?: boolean;
 }
 
@@ -853,7 +853,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   // deliberate end — voice.stop() also clears any "tap to resume" prompt.
   // The same when another device goes on with the conversation: it is then
   // read-only here, and the controls that would end the session are gone.
-  // Not `isOpen`: that is the drawer's, and always false on the full page.
+  // Not `isOpen`: that is the drawer's, and means the opposite on the full page.
   const stopVoice = voice.stop;
   const isReadOnly = conversationDevice.place === 'elsewhere';
   const hasNoControls = isHidden || isReadOnly;
