@@ -109,9 +109,26 @@ export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceP
     }
   }, [assistantId, revokeRunnerKey, utils]);
 
+  const handleRetry = useCallback(async () => {
+    const bridge = getLocalAgentBridge();
+    if (!bridge) return;
+    setIsWorking(true);
+    setError(null);
+    try {
+      await bridge.retryKey();
+      const next = await bridge.status();
+      setStatus(next);
+      if (next.keyRefused) setError('macOS still does not let this app read its key.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsWorking(false);
+    }
+  }, []);
+
   if (!status) return null;
 
-  const { driver, deviceName, hasKey } = status;
+  const { driver, deviceName, hasKey, keyRefused } = status;
   const isReady = driver.state === 'ready';
 
   return (
@@ -122,7 +139,7 @@ export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceP
             This Mac
           </Text>
           <Text size="xs" c="dimmed">
-            {describe({ hasKey, isReady, deviceName, assistantName, cliName: driver.displayName })}
+            {describe({ hasKey, keyRefused, isReady, deviceName, assistantName, cliName: driver.displayName })}
           </Text>
         </div>
         {hasKey ? (
@@ -135,6 +152,17 @@ export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceP
             data-testid="assistant-stop-on-this-device-button"
           >
             Stop running on this Mac
+          </Button>
+        ) : keyRefused ? (
+          <Button
+            size="xs"
+            variant="light"
+            className="shrink-0"
+            loading={isWorking}
+            onClick={() => void handleRetry()}
+            data-testid="assistant-retry-key-button"
+          >
+            Try again
           </Button>
         ) : (
           <Button
@@ -186,12 +214,16 @@ export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceP
 
 function describe(input: {
   hasKey: boolean;
+  keyRefused: boolean;
   isReady: boolean;
   deviceName: string;
   assistantName: string;
   cliName: string;
 }): string {
-  const { hasKey, isReady, deviceName, assistantName, cliName } = input;
+  const { hasKey, keyRefused, isReady, deviceName, assistantName, cliName } = input;
+  if (keyRefused) {
+    return `macOS did not let this app read its key in the Keychain, so ${assistantName}'s runs wait. Try again, and choose Always Allow when macOS asks.`;
+  }
   if (!hasKey) {
     return `Let this app work ${assistantName}'s runs with your own ${cliName}, on ${deviceName}.`;
   }

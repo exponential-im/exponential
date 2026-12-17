@@ -29,6 +29,8 @@ impl std::fmt::Debug for StoredKey {
 }
 
 pub trait KeyStore: Send + Sync {
+    /// The key, or `None` when this device was never set up. `Err` is a
+    /// keychain that has an entry, or may have one, and did not give it.
     fn load(&self) -> Result<Option<StoredKey>, String>;
     fn store(&self, key: &StoredKey) -> Result<(), String>;
     /// Remove the key. Removing a key that is not there is not an error.
@@ -54,9 +56,11 @@ impl OsKeychain {
 impl KeyStore for OsKeychain {
     fn load(&self) -> Result<Option<StoredKey>, String> {
         match self.entry()?.get_password() {
-            Ok(stored) => serde_json::from_str(&stored)
-                .map(Some)
-                .map_err(|_| "the keychain entry for the runner key is not readable".to_owned()),
+            // An entry this build cannot read is as good as no key: setting
+            // the device up again replaces it, and asking again cannot help.
+            Ok(stored) => Ok(serde_json::from_str(&stored)
+                .inspect_err(|_| eprintln!("[local-agent] the keychain entry is not a runner key"))
+                .ok()),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(format!("could not read the keychain: {e}")),
         }
@@ -96,6 +100,50 @@ impl KeyStore for MemoryKeyStore {
     fn forget(&self) -> Result<(), String> {
         *self.0.lock().unwrap() = None;
         Ok(())
+    }
+}
+
+/// A key store whose owner can refuse to let the key be read, for tests.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub struct RefusableKeyStore(std::sync::Arc<Refusable>);
+
+#[cfg(test)]
+#[derive(Default)]
+struct Refusable {
+    keys: MemoryKeyStore,
+    refused: std::sync::atomic::AtomicBool,
+    loads: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl RefusableKeyStore {
+    pub fn refuse(&self, refused: bool) {
+        self.0.refused.store(refused, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How often the key was asked for.
+    pub fn loads(&self) -> usize {
+        self.0.loads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl KeyStore for RefusableKeyStore {
+    fn load(&self) -> Result<Option<StoredKey>, String> {
+        self.0.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.0.refused.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("could not read the keychain: refused".to_owned());
+        }
+        self.0.keys.load()
+    }
+
+    fn store(&self, key: &StoredKey) -> Result<(), String> {
+        self.0.keys.store(key)
+    }
+
+    fn forget(&self) -> Result<(), String> {
+        self.0.keys.forget()
     }
 }
 

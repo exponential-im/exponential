@@ -29,6 +29,11 @@ export interface LocalAgentStatus {
   };
   /** This device holds a runner key for this instance. */
   hasKey: boolean;
+  /**
+   * The system did not let the shell read its key, so runs wait until
+   * `retryKey`. False from a shell build that does not report it.
+   */
+  keyRefused: boolean;
   deviceName: string;
 }
 
@@ -36,6 +41,8 @@ export interface LocalAgentBridge {
   status: () => Promise<LocalAgentStatus>;
   /** Hand a new runner key to the shell's keychain. The shell never hands it back. */
   storeKey: (key: { keyId: string; secret: string }) => Promise<void>;
+  /** Ask the system for the key again after it refused. Resolves once the owner answered. */
+  retryKey: () => Promise<void>;
   /**
    * Take the runner key off this device. Returns the key's id, so the caller
    * can revoke it, or null when the device held no key. Never the secret.
@@ -82,6 +89,7 @@ function asStatus(value: unknown): LocalAgentStatus {
       signInHint: driver.signInHint,
     },
     hasKey: status.hasKey,
+    keyRefused: status.keyRefused === true,
     deviceName: status.deviceName,
   };
 }
@@ -100,6 +108,9 @@ export function getLocalAgentBridge(): LocalAgentBridge | null {
     status: async () => asStatus(await invoke("local_agent_status")),
     storeKey: async ({ keyId, secret }) => {
       await invoke("local_agent_store_key", { keyId, secret });
+    },
+    retryKey: async () => {
+      await invoke("local_agent_retry_key");
     },
     forgetKey: async () => {
       const forgotten = (await invoke("local_agent_forget_key")) as { keyId?: unknown } | null;

@@ -84,7 +84,10 @@ How it works, from the owner's side:
    whether Claude Code is installed and signed in.
 2. "Run on this Mac" makes a runner key and hands it to the shell once. The
    shell keeps it in the macOS Keychain, bound to the shell's own origin. The
-   page never gets the secret back.
+   page never gets the secret back. If macOS is told not to let the app read
+   the key, the app sends a notification and the row "This Mac" offers "Try
+   again". Until then, runs wait in the queue. macOS asks again after each new
+   build, because these builds have no Apple developer signature.
 3. While the app is open, a thread asks the app for a queued run every 15
    seconds and works one run at a time. A notification names the Action it
    picked up.

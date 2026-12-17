@@ -1,7 +1,7 @@
 //! What the local agent tells the owner with a native notification, and how.
 //!
-//! Two things, each once: a run was picked up, and this device can no longer
-//! work runs. Everything else the owner reads on the Action itself.
+//! Two things, each once: a run was picked up, and this device cannot work
+//! runs. Everything else the owner reads on the Action itself.
 
 use tauri_plugin_notification::NotificationExt;
 
@@ -35,6 +35,15 @@ pub fn run_picked_up(action_name: &str) -> Notice {
     Notice {
         title: "Your Assistant started work on this Mac".to_owned(),
         body: action_name.trim().to_owned(),
+    }
+}
+
+/// The OS did not let the app read its runner key, so it takes no runs.
+pub fn key_refused() -> Notice {
+    Notice {
+        title: "Your Assistant cannot work on this Mac".to_owned(),
+        body: "This app was not allowed to read its key in the Keychain. Open Settings → AI assistant and click Try again."
+            .to_owned(),
     }
 }
 
