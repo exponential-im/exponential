@@ -284,6 +284,11 @@ export function ExternalAgentsSettings() {
                 <Badge variant="light" size="sm">
                   {agent.assistantId ? "assistant" : "agent"}
                 </Badge>
+                {agent.connections.some((connection) => !connection.disconnectedAt) && (
+                  <Badge variant="outline" size="sm">
+                    Connected with OAuth
+                  </Badge>
+                )}
               </Group>
               {agent.assistantId ? (
                 <Tooltip label="Your Assistant's principal — rename or delete it from Settings → Assistant">
@@ -377,6 +382,28 @@ export function ExternalAgentsSettings() {
                 Add
               </Button>
             </Group>
+
+            {agent.connections.length > 0 && (
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>
+                  Connected with OAuth
+                </Text>
+                {agent.connections.map((connection) => (
+                  <Group key={connection.id} justify="space-between" wrap="nowrap" gap="xs">
+                    <Text size="sm" className="min-w-0">
+                      {connection.clientName}{' '}
+                      <Text span size="xs" c="dimmed">
+                        {connection.disconnectedAt
+                          ? `· disconnected ${new Date(connection.disconnectedAt).toLocaleString()}`
+                          : `· connected ${new Date(connection.createdAt).toLocaleDateString()} · last used ${
+                              connection.lastUsedAt ? new Date(connection.lastUsedAt).toLocaleString() : 'never'
+                            }`}
+                      </Text>
+                    </Text>
+                  </Group>
+                ))}
+              </Stack>
+            )}
 
             <Group justify="space-between">
               <Text size="sm" fw={500}>

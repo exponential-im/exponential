@@ -101,6 +101,10 @@ test.describe("Connect an MCP client with OAuth", () => {
     await expect(card).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
     await expect(card.getByText(fixture.otherWorkspaceName, { exact: true })).toBeVisible();
     await expect(card.getByText(fixture.workspaceName, { exact: true })).toHaveCount(0);
+    // Labelled as connected with OAuth: the badge, and the app with its times.
+    await expect(card.getByText("Connected with OAuth")).toHaveCount(2);
+    await expect(card.getByText(/· connected .* · last used /)).toBeVisible();
+    await card.screenshot({ path: test.info().outputPath("agent-card-connected.png") });
     await card.getByRole("button", { name: /Delete agent/ }).click();
     await expect(page.getByText(clientName)).toHaveCount(0);
   });
