@@ -99,7 +99,7 @@ export interface SeenTurn {
   conversationId: string;
   message: string;
   systemPrompt: string;
-  history: { role: string; content: string }[];
+  history: { role: string; content: string; known: boolean }[];
   model: string | null;
 }
 

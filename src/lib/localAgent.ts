@@ -45,7 +45,12 @@ export interface LocalAgentChatTurn {
   message: string;
   systemPrompt: string;
   /** What was said before this message, oldest first. */
-  history: { role: "user" | "assistant"; content: string }[];
+  history: {
+    role: "user" | "assistant";
+    content: string;
+    /** This conversation's CLI session already holds it, so a resumed turn leaves it out. */
+    known: boolean;
+  }[];
   /** The model the owner named for their Assistant, or null for the CLI's own. */
   model: string | null;
 }

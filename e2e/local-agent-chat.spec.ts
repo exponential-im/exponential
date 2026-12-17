@@ -135,6 +135,16 @@ test("a turn is answered on this device, and the header says so", async ({ page 
   // The trusted part of the prompt comes from the server, as for a hosted turn.
   expect(turn?.systemPrompt).toContain("Pip is brief.");
   expect(turn?.systemPrompt).toContain(fixture.workspaceName);
+
+  // The next turn marks what the CLI's session already holds.
+  await say(page, "Thank you");
+  await expect.poll(async () => (await turnsAskedOf(page)).length).toBe(2);
+  const [first, second] = await turnsAskedOf(page);
+  expect(second?.conversationId).toBe(first?.conversationId);
+  expect(second?.history.map(({ role, known }) => ({ role, known }))).toEqual([
+    { role: "user", known: true },
+    { role: "assistant", known: true },
+  ]);
 });
 
 test("what the CLI says went wrong is shown, and nothing is sent to the hosted agent", async ({ page }) => {

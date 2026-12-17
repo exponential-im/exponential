@@ -9,7 +9,8 @@
 //!   * `keychain` holds the runner key, bound to this shell's own origin. The
 //!     page hands the secret in once and never gets it back.
 //!   * `runner` works one claimed run; `events` is the transcript it sends.
-//!   * `chat` works one turn of a conversation the owner drives.
+//!   * `chat` works one turn of a conversation the owner drives; `sessions`
+//!     remembers which session of the CLI has each conversation.
 //!   * `notify` is the two things the owner is told with a notification.
 //!
 //! This file is the wiring: the IPC commands the page calls, and the thread
@@ -26,6 +27,7 @@ mod keychain;
 mod notify;
 mod run_api;
 mod runner;
+mod sessions;
 #[cfg(test)]
 mod testing;
 
@@ -43,6 +45,7 @@ use keychain::{KeyStore, OsKeychain, StoredKey};
 use notify::{NativeNotifier, Notifier};
 use run_api::{ApiError, HttpRunApi, RunApi};
 use runner::{ActiveSession, RunContext, SystemClock};
+use sessions::ChatSessions;
 
 use crate::wiki::{self, WikiRoot};
 use crate::wiki_mcp::WikiServer;
@@ -117,6 +120,11 @@ struct Shared {
     active: ActiveSession,
     /// The conversation turns in progress, each with a CLI process of its own.
     chats: ActiveChats,
+    /// The session of the CLI that has each conversation.
+    chat_sessions: ChatSessions,
+    /// Where every conversation's session works: one empty directory that
+    /// stays, because the CLI finds a session by where it ran.
+    chat_dir: PathBuf,
     /// A run is being worked right now.
     working: Mutex<bool>,
     work_done: Condvar,
@@ -269,6 +277,8 @@ impl Shared {
                 clock: &SystemClock,
                 quitting: &|| shared.is_quitting(),
                 active: &shared.chats,
+                sessions: &shared.chat_sessions,
+                chat_dir: &shared.chat_dir,
             };
             chat::work_turn(shared.driver.as_ref(), &context, &turn, &|event| {
                 // Free again before the page hears of the end, so its next
@@ -382,6 +392,13 @@ pub fn start(app: &tauri::AppHandle) {
         .unwrap_or_else(|_| std::env::temp_dir().join("im.exponential.beta"))
         .join("local-agent");
     runner::clear_leftover_runs(&work_root);
+    // Not in the cache directory: macOS may clear that, and the conversations
+    // would lose their sessions.
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("im.exponential.beta"))
+        .join("local-agent");
     // The CLI starts this same binary again to serve the wiki.
     let wiki = match std::env::current_exe() {
         Ok(binary) => Some(WikiServer { binary, root: wiki::current_root(&app.state::<WikiRoot>()) }),
@@ -400,6 +417,8 @@ pub fn start(app: &tauri::AppHandle) {
         quitting: AtomicBool::new(false),
         active: ActiveSession::default(),
         chats: ActiveChats::default(),
+        chat_sessions: ChatSessions::open(data_dir.join("chat-sessions.json")),
+        chat_dir: data_dir.join("chat"),
         working: Mutex::new(false),
         work_done: Condvar::new(),
         driver_state: Mutex::new(None),
@@ -577,6 +596,8 @@ mod tests {
             quitting: AtomicBool::new(false),
             active: ActiveSession::default(),
             chats: ActiveChats::default(),
+            chat_sessions: ChatSessions::open(std::env::temp_dir().join("no-such-directory/chat-sessions.json")),
+            chat_dir: std::env::temp_dir().join("chat"),
             working: Mutex::new(false),
             work_done: Condvar::new(),
             driver_state: Mutex::new(None),
@@ -663,6 +684,8 @@ mod tests {
             let mut shared =
                 wired(Arc::clone(&driver), MemoryKeyStore::default(), Arc::clone(&api), Arc::clone(&notifier));
             shared.work_root = root.path().to_owned();
+            shared.chat_sessions = ChatSessions::open(root.path().join("data/chat-sessions.json"));
+            shared.chat_dir = root.path().join("data/chat");
             shared
                 .store_key(StoredKey { key_id: "key_1".to_owned(), secret: "exp_agent_test".to_owned() })
                 .unwrap();

@@ -30,6 +30,11 @@ export interface ChatMessage {
    * turns without tool calls and for threads restored from history.
    */
   answerOffset?: number;
+  /**
+   * Said in a turn that a local agent worked, on this device or another
+   * (ADR-0091). Its CLI session already holds this message.
+   */
+  onDevice?: boolean;
   /** 'voice' when this turn was spoken via voice mode (renders the 🎙 marker). */
   marker?: 'voice';
   /**

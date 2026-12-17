@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::driver::{AgentEvent, Driver, McpServer, McpTransport, Next, Session, Stopper, TurnRequest, Usage};
+use super::driver::{AgentEvent, Driver, McpServer, McpTransport, Memory, Next, Session, Stopper, TurnRequest, Usage};
 use super::events::{EventLog, RunTool};
 use super::notify::{self, Notifier};
 use super::run_api::{
@@ -242,6 +242,8 @@ impl Turn {
         match event {
             AgentEvent::Text(text) => self.last_text = Some(text),
             AgentEvent::Error(message) => self.error = Some(message),
+            // A run resumes nothing, so this says the driver is broken.
+            AgentEvent::SessionGone => self.error = Some("the CLI did not start a session".to_owned()),
             AgentEvent::Done { model, result, usage, .. } => {
                 self.result = result;
                 self.usage = Some(usage_payload(model.as_deref(), &usage));
@@ -488,6 +490,7 @@ fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &WorkDirs) -> 
         cwd: dirs.scratch.clone(),
         private_dir: dirs.root.clone(),
         model: named_model(run.model.as_deref()),
+        memory: Memory::OneTurn,
     }
 }
 

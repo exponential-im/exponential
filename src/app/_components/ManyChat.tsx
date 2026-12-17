@@ -40,7 +40,8 @@ import { reportHandledError } from '~/lib/reportHandledError';
 import { cardFromToolCalls } from '~/lib/chat/cardFromToolCalls';
 import { streamChatResponse, type ChatStreamUpdate } from '~/lib/chat/streamChatResponse';
 import { createLocalWikiStreamer, streamLocalWikiChat } from '~/lib/chat/streamLocalWikiChat';
-import { localTurnFrom, streamLocalAgentChat } from '~/lib/chat/streamLocalAgentChat';
+import { localTurnFrom, streamLocalAgentChat, type LocalTurnMessage } from '~/lib/chat/streamLocalAgentChat';
+import { markTurnOnDevice } from '~/lib/chat/localConversation';
 import { HOSTED_BRAIN } from '~/lib/chat/chatBrain';
 import { useChatBrain } from '~/hooks/useChatBrain';
 import { getLocalAgentBridge } from '~/lib/localAgent';
@@ -1296,7 +1297,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       setIsStreaming(true);
 
       // Build full conversation history so the agent has context from prior messages
-      const coreMessages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [];
+      const coreMessages: LocalTurnMessage[] = [];
 
       const systemContent = messages.find(m => m.type === 'system')?.content;
       if (systemContent) {
@@ -1306,11 +1307,11 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // Include all prior user/assistant messages (skip system, skip the empty AI placeholder we just added)
       for (const msg of messages) {
         if (msg.type === 'human') {
-          coreMessages.push({ role: 'user', content: msg.content });
+          coreMessages.push({ role: 'user', content: msg.content, onDevice: msg.onDevice });
         } else if (msg.type === 'ai' && msg.content && !msg.failure) {
           // Skip failed/incomplete assistant bubbles — on a retry the trailing
           // one is still in state, but its partial text isn't a real prior turn.
-          coreMessages.push({ role: 'assistant', content: msg.content });
+          coreMessages.push({ role: 'assistant', content: msg.content, onDevice: msg.onDevice });
         }
       }
 
@@ -1341,8 +1342,9 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
         coreMessages.unshift({ role: 'system', content: extraContext.trim() });
       }
 
+      const hostedMessages = coreMessages.map(({ role, content }) => ({ role, content }));
       const streamPayload = {
-        messages: coreMessages,
+        messages: hostedMessages,
         agentId: targetAgentId,
         assistantId: assistant?.id,
         workspaceId,
@@ -1430,7 +1432,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
             const { token, mastraUrl } = await mintAgentToken.mutateAsync();
             return streamLocalWikiChat(
               createLocalWikiStreamer(mastraUrl, token),
-              coreMessages,
+              hostedMessages,
               buildWikiClientTools(wikiBridge),
               {
                 onUpdate: renderUpdate,
@@ -1448,6 +1450,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       const interactionId = streamResult.interactionId;
 
       setIsStreaming(false);
+      if (brain.kind === 'local') setMessages(markTurnOnDevice);
 
       // Agent writes leave sibling views (each with its own React Query cache)
       // stale until reload. The rule registry maps the tools that just ran to the

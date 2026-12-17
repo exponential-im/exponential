@@ -118,7 +118,7 @@ describe('localTurnFrom', () => {
         { role: 'system', content: 'They are on the Goals page.' },
         { role: 'assistant', content: "Hey! I'm Aria." },
         { role: 'user', content: 'I like tea.' },
-        { role: 'assistant', content: 'Noted.' },
+        { role: 'assistant', content: 'Noted.', onDevice: true },
         { role: 'user', content: 'What do I like?' },
       ],
       'You are Aria.',
@@ -127,8 +127,8 @@ describe('localTurnFrom', () => {
     expect(turn.message).toBe('What do I like?');
     // The greeting is the page's, not something that was said.
     expect(turn.history).toEqual([
-      { role: 'user', content: 'I like tea.' },
-      { role: 'assistant', content: 'Noted.' },
+      { role: 'user', content: 'I like tea.', known: false },
+      { role: 'assistant', content: 'Noted.', known: true },
     ]);
     expect(turn.systemPrompt.startsWith('You are Aria.\n\n[CLIENT CONTEXT')).toBe(true);
     expect(turn.systemPrompt).toContain('They are on the Goals page.');

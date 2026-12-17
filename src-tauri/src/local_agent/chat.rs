@@ -23,8 +23,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::driver::{AgentEvent, Driver, DriverInfo, DriverState, Next, Stopper, TurnRequest};
+use super::driver::{AgentEvent, Driver, DriverInfo, DriverState, Memory, Next, Stopper, TurnRequest};
 use super::runner::{app_server, named_model, wiki_server, Clock, WorkDirs};
+use super::sessions::ChatSessions;
 use crate::wiki_mcp::WikiServer;
 
 /// The Tauri event that carries every turn's events. A page reads only the
@@ -89,6 +90,10 @@ pub enum Speaker {
 pub struct Said {
     pub role: Speaker,
     pub content: String,
+    /// Said in a turn this conversation's session worked. False for what
+    /// another agent answered in between, or was said by voice.
+    #[serde(default)]
+    pub known: bool,
 }
 
 impl ChatTurn {
@@ -163,6 +168,7 @@ impl ChatEvent {
                 output_tokens: usage.output_tokens,
             },
             AgentEvent::Error(message) => Self::Error { message },
+            AgentEvent::SessionGone => Self::Error { message: "the session did not start".to_owned() },
         }
     }
 }
@@ -227,6 +233,9 @@ pub struct ChatContext<'a> {
     pub wiki: Option<&'a WikiServer>,
     /// Where a turn's private files go. Cleared when the app starts.
     pub work_root: &'a Path,
+    pub sessions: &'a ChatSessions,
+    /// Where the sessions work. Empty, and the same for every turn.
+    pub chat_dir: &'a Path,
     pub clock: &'a dyn Clock,
     /// True once the app is quitting.
     pub quitting: &'a dyn Fn() -> bool,
@@ -255,17 +264,48 @@ pub fn work_turn(driver: &dyn Driver, context: &ChatContext<'_>, turn: &ChatTurn
     emit(ChatEvent::Closed);
 }
 
+/// Go on in the session that has the conversation. Where there is none, or the
+/// CLI no longer has it, start one with everything that was said so far.
 fn watch_turn(
     driver: &dyn Driver,
     context: &ChatContext<'_>,
     turn: &ChatTurn,
     emit: &dyn Fn(ChatEvent),
 ) -> Result<(), String> {
+    std::fs::create_dir_all(context.chat_dir)
+        .map_err(|e| format!("could not make a directory for conversations: {e}"))?;
+    if let Some(session_id) = context.sessions.session_of(&turn.conversation_id) {
+        match watch_session(driver, context, turn, Memory::Resume(session_id), emit)? {
+            Ended::ByItself => return Ok(()),
+            Ended::NeverStarted => context.sessions.forget(&turn.conversation_id),
+        }
+    }
+    match watch_session(driver, context, turn, Memory::Keep, emit)? {
+        Ended::ByItself => Ok(()),
+        Ended::NeverStarted => Err(format!("{} did not start a session", driver.info().display_name)),
+    }
+}
+
+/// How a session ended that nobody stopped.
+enum Ended {
+    ByItself,
+    /// The CLI does not have the session it was to resume. Nothing happened.
+    NeverStarted,
+}
+
+fn watch_session(
+    driver: &dyn Driver,
+    context: &ChatContext<'_>,
+    turn: &ChatTurn,
+    memory: Memory,
+    emit: &dyn Fn(ChatEvent),
+) -> Result<Ended, String> {
     let dirs = WorkDirs::create(context.work_root, "chat", &turn.turn_id)
-        .map_err(|e| format!("could not make a scratch directory: {e}"))?;
-    let mut session = driver.run_turn(turn_request(context, turn, &dirs))?;
+        .map_err(|e| format!("could not make a private directory: {e}"))?;
+    let mut session = driver.run_turn(turn_request(context, turn, &dirs, memory))?;
     context.active.hold(&turn.conversation_id, session.stopper());
 
+    let mut failed = false;
     let mut last_sign_of_life = context.clock.now();
     loop {
         // Asked after `hold`, so a quit cannot fall between the two.
@@ -274,9 +314,18 @@ fn watch_turn(
             return Err("the desktop app is closing".to_owned());
         }
         match session.next(EVENT_WAIT) {
-            Next::Closed => return Ok(()),
+            Next::Closed => return Ok(Ended::ByItself),
+            Next::Event(AgentEvent::SessionGone) => return Ok(Ended::NeverStarted),
             Next::Event(event) => {
                 last_sign_of_life = context.clock.now();
+                match &event {
+                    AgentEvent::Error(_) => failed = true,
+                    // A first turn that failed leaves nothing worth resuming.
+                    AgentEvent::Done { session_id: Some(session_id), .. } if !failed => {
+                        context.sessions.remember(&turn.conversation_id, session_id);
+                    }
+                    _ => {}
+                }
                 emit(ChatEvent::of(event, context.key_id));
             }
             Next::Idle if context.clock.now().duration_since(last_sign_of_life) >= SILENCE_LIMIT => {
@@ -289,7 +338,9 @@ fn watch_turn(
     }
 }
 
-fn turn_request(context: &ChatContext<'_>, turn: &ChatTurn, dirs: &WorkDirs) -> TurnRequest {
+fn turn_request(context: &ChatContext<'_>, turn: &ChatTurn, dirs: &WorkDirs, memory: Memory) -> TurnRequest {
+    let goes_on = matches!(memory, Memory::Resume(_));
+    let unheard = turn.history.iter().filter(|said| !(goes_on && said.known));
     // No run headers: the app then offers its ordinary tools and none of the
     // tools that end a run.
     let mut mcp_servers = vec![app_server(context.instance_url, context.runner_key, Vec::new())];
@@ -300,18 +351,18 @@ fn turn_request(context: &ChatContext<'_>, turn: &ChatTurn, dirs: &WorkDirs) -> 
     }
     TurnRequest {
         system_prompt,
-        prompt: prompt_for(&turn.history, &turn.message),
+        prompt: prompt_for(unheard, &turn.message),
         mcp_servers,
-        cwd: dirs.scratch.clone(),
+        memory,
+        cwd: context.chat_dir.to_owned(),
         private_dir: dirs.root.clone(),
         model: named_model(turn.model.as_deref()),
     }
 }
 
 /// The message, after what the session does not know was said before it.
-fn prompt_for(unheard: &[Said], message: &str) -> String {
+fn prompt_for<'a>(unheard: impl Iterator<Item = &'a Said>, message: &str) -> String {
     let said: Vec<String> = unheard
-        .iter()
         .filter(|said| !said.content.trim().is_empty())
         .map(|said| {
             let who = match said.role {
@@ -325,7 +376,7 @@ fn prompt_for(unheard: &[Said], message: &str) -> String {
         return message.to_owned();
     }
     format!(
-        "This conversation started earlier. What was said so far, for context:\n\n<earlier_conversation>\n{}\n\
+        "This was said earlier in this conversation, and you have not seen it yet:\n\n<earlier_conversation>\n{}\n\
          </earlier_conversation>\n\nYour owner now says:\n\n{message}",
         said.join("\n\n")
     )
@@ -355,13 +406,16 @@ mod tests {
         root: TestRoot,
         clock: Arc<FakeClock>,
         active: ActiveChats,
+        sessions: ChatSessions,
         wiki: Option<WikiServer>,
     }
 
     impl Rig {
         fn new(name: &str) -> Self {
+            let root = TestRoot::new(&format!("chat-{name}"));
             Self {
-                root: TestRoot::new(&format!("chat-{name}")),
+                sessions: ChatSessions::open(root.path().join("data/chat-sessions.json")),
+                root,
                 clock: FakeClock::new(),
                 active: ActiveChats::default(),
                 wiki: None,
@@ -378,7 +432,9 @@ mod tests {
                 key_id: "key_1",
                 runner_key: "exp_agent_test",
                 wiki: self.wiki.as_ref(),
-                work_root: self.root.path(),
+                work_root: &self.root.path().join("work"),
+                sessions: &self.sessions,
+                chat_dir: &self.root.path().join("data/chat"),
                 clock: self.clock.as_ref(),
                 quitting,
                 active: &self.active,
@@ -440,10 +496,10 @@ mod tests {
         rig.work(&driver, &ChatTurn { turn_id: "../../turn 1".to_owned(), ..turn("Hi") });
 
         let seen = driver.requests().remove(0);
-        assert_eq!(seen.request.private_dir, rig.root.path().join("chat-turn1"));
+        assert_eq!(seen.request.private_dir, rig.root.path().join("work/chat-turn1"));
         assert_eq!(seen.cwd_entries, Some(0), "the session starts in an empty directory");
         assert_eq!(seen.private_dir_mode, Some(0o700));
-        assert!(std::fs::read_dir(rig.root.path()).unwrap().next().is_none());
+        assert!(std::fs::read_dir(rig.root.path().join("work")).unwrap().next().is_none());
     }
 
     #[test]
@@ -502,15 +558,103 @@ mod tests {
 
     #[test]
     fn earlier_messages_come_before_the_new_one() {
-        let said = |role, content: &str| Said { role, content: content.to_owned() };
-        let history = [said(Speaker::User, "I like tea."), said(Speaker::Assistant, "Noted."), said(Speaker::User, " ")];
+        let history = [said("I like tea."), answered("Noted."), said(" ")];
 
-        let prompt = prompt_for(&history, "What do I like?");
+        let prompt = prompt_for(history.iter(), "What do I like?");
 
         assert!(prompt.contains("<earlier_conversation>\nYour owner: I like tea.\n\nYou: Noted.\n</earlier_conversation>"));
         assert!(prompt.ends_with("Your owner now says:\n\nWhat do I like?"));
         // A conversation that starts here is only its message.
-        assert_eq!(prompt_for(&[], "Hi"), "Hi");
+        assert_eq!(prompt_for([].iter(), "Hi"), "Hi");
+    }
+
+    fn said(content: &str) -> Said {
+        Said { role: Speaker::User, content: content.to_owned(), known: false }
+    }
+
+    fn answered(content: &str) -> Said {
+        Said { role: Speaker::Assistant, ..said(content) }
+    }
+
+    /// A session that answers, under the id the CLI gave it.
+    fn answering(session_id: &str) -> Vec<AgentEvent> {
+        vec![
+            AgentEvent::Text("Yes.".to_owned()),
+            AgentEvent::Done {
+                session_id: Some(session_id.to_owned()),
+                model: None,
+                result: Some("Yes.".to_owned()),
+                usage: Usage::default(),
+            },
+        ]
+    }
+
+    #[test]
+    fn the_next_turn_goes_on_in_the_same_session() {
+        let rig = Rig::new("resume");
+        let driver = FakeDriver::replaying(vec![answering("s_1"), answering("s_1"), answering("s_9")]);
+
+        rig.work(&driver, &ChatTurn { history: vec![said("Before.")], ..turn("One") });
+        let known = |said: Said| Said { known: true, ..said };
+        let history = vec![
+            said("Before."),
+            known(said("One")),
+            known(answered("Yes.")),
+            // Another agent, or voice, in between.
+            said("And you, @Paddy?"),
+            answered("No."),
+        ];
+        rig.work(&driver, &ChatTurn { turn_id: "turn_2".to_owned(), history, ..turn("Two") });
+        rig.work(&driver, &ChatTurn { conversation_id: "conv_2".to_owned(), ..turn("Else") });
+
+        let requests: Vec<TurnRequest> = driver.requests().into_iter().map(|seen| seen.request).collect();
+        assert_eq!(requests[0].memory, Memory::Keep);
+        assert!(requests[0].prompt.contains("Your owner: Before."));
+        assert_eq!(requests[1].memory, Memory::Resume("s_1".to_owned()));
+        assert!(requests[1].prompt.contains("Your owner: And you, @Paddy?\n\nYou: No."));
+        assert!(!requests[1].prompt.contains("Yes."), "the session has its own answers");
+        assert!(requests[1].prompt.ends_with("Two"));
+        assert_eq!(requests[2].memory, Memory::Keep, "another conversation has its own session");
+        // The CLI finds a session by where it ran.
+        assert_eq!(requests[0].cwd, requests[1].cwd);
+        assert!(requests[0].cwd.is_dir(), "it outlives the turn");
+        assert_ne!(requests[0].private_dir, requests[1].private_dir);
+    }
+
+    #[test]
+    fn a_session_the_cli_lost_is_replaced_by_one_that_knows_the_conversation() {
+        let rig = Rig::new("gone");
+        rig.sessions.remember("conv_1", "s_1");
+        let driver = FakeDriver::replaying(vec![vec![AgentEvent::SessionGone], answering("s_2")]);
+        let history = vec![Said { known: true, ..said("I like tea.") }];
+
+        let events = rig.work(&driver, &ChatTurn { history, ..turn("What do I like?") });
+
+        // The page sees one turn that answered.
+        assert_eq!(events[0], ChatEvent::Text { text: "Yes.".to_owned() });
+        assert_eq!(events.len(), 3);
+        let requests = driver.requests();
+        assert_eq!(requests[0].request.memory, Memory::Resume("s_1".to_owned()));
+        assert_eq!(requests[1].request.memory, Memory::Keep);
+        assert!(requests[1].request.prompt.contains("Your owner: I like tea."));
+        assert_eq!(rig.sessions.session_of("conv_1").as_deref(), Some("s_2"));
+    }
+
+    #[test]
+    fn a_turn_that_failed_does_not_change_which_session_has_the_conversation() {
+        let rig = Rig::new("failed");
+        let failing = |session_id: &str| {
+            let mut events = answering(session_id);
+            events[0] = AgentEvent::Error("out of quota".to_owned());
+            events
+        };
+        let driver = FakeDriver::replaying(vec![failing("s_1"), answering("s_2"), failing("s_2")]);
+
+        rig.work(&driver, &turn("Hi"));
+        assert_eq!(rig.sessions.session_of("conv_1"), None);
+        rig.work(&driver, &turn("Hi"));
+        rig.work(&driver, &turn("Hi"));
+        assert_eq!(rig.sessions.session_of("conv_1").as_deref(), Some("s_2"));
     }
 
     #[test]
@@ -651,7 +795,7 @@ mod tests {
             "history": [{ "role": "user", "content": "Before" }],
         }))
         .unwrap();
-        assert_eq!(turn.history, [Said { role: Speaker::User, content: "Before".to_owned() }]);
+        assert_eq!(turn.history, [said("Before")]);
         assert_eq!((turn.system_prompt.as_str(), turn.model), ("", None));
     }
 }
