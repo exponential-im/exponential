@@ -41,6 +41,9 @@ use notify::{NativeNotifier, Notifier};
 use run_api::{ApiError, HttpRunApi, RunApi};
 use runner::{ActiveSession, RunContext, SystemClock};
 
+use crate::wiki::{self, WikiRoot};
+use crate::wiki_mcp::WikiServer;
+
 /// How often the runner asks the app for a queued run.
 const POLL_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -119,6 +122,8 @@ struct Shared {
     /// The URL this shell is configured to load. Runs are only ever claimed
     /// from it.
     configured_url: String,
+    /// The local wiki, which a run can read.
+    wiki: Option<WikiServer>,
     work_root: PathBuf,
 }
 
@@ -277,7 +282,7 @@ pub fn local_agent_forget_key(agent: tauri::State<'_, LocalAgent>) -> Result<For
 }
 
 /// Start the local agent: register its state and start polling for runs.
-/// Called once, from the app's setup.
+/// Called once, from the app's setup, after the wiki root is settled.
 pub fn start(app: &tauri::AppHandle) {
     let configured_url = crate::app_base_url().to_owned();
     let work_root = app
@@ -286,6 +291,14 @@ pub fn start(app: &tauri::AppHandle) {
         .unwrap_or_else(|_| std::env::temp_dir().join("im.exponential.beta"))
         .join("local-agent");
     runner::clear_leftover_runs(&work_root);
+    // The CLI starts this same binary again to serve the wiki.
+    let wiki = match std::env::current_exe() {
+        Ok(binary) => Some(WikiServer { binary, root: wiki::current_root(&app.state::<WikiRoot>()) }),
+        Err(e) => {
+            eprintln!("[local-agent] runs cannot read the wiki: {e}");
+            None
+        }
+    };
     let shared = Arc::new(Shared {
         driver: Arc::new(claude::ClaudeCode::default()),
         api_for: Box::new(|url, secret| {
@@ -304,6 +317,7 @@ pub fn start(app: &tauri::AppHandle) {
         wake_signal: Condvar::new(),
         device_name: device_name(),
         configured_url,
+        wiki,
         work_root,
     });
     app.manage(LocalAgent(Arc::clone(&shared)));
@@ -384,6 +398,7 @@ fn claim_and_work(shared: &Shared, key: &StoredKey, instance_url: &mut String) -
         runner_id: &shared.device_name,
         instance_url,
         runner_key: &key.secret,
+        wiki: shared.wiki.as_ref(),
         work_root: &shared.work_root,
         clock: &SystemClock,
         notifier: shared.notifier.as_ref(),
@@ -478,6 +493,7 @@ mod tests {
             wake_signal: Condvar::new(),
             device_name: "Test Mac".to_owned(),
             configured_url: "https://exponential.im".to_owned(),
+            wiki: None,
             work_root: std::env::temp_dir(),
         }
     }
@@ -755,6 +771,9 @@ mod tests {
     /// LOCAL_AGENT_SMOKE_KEY_FILE=/path/to/runner-key.txt \
     ///   cargo test live_smoke -- --ignored --nocapture
     /// ```
+    ///
+    /// Add `LOCAL_AGENT_SMOKE_WIKI=/path/to/wiki` to let the runs read that
+    /// wiki. The shell binary must be built first (`cargo build`).
     #[test]
     #[ignore = "needs a running app, a runner key in a file and a signed-in CLI"]
     fn live_smoke_works_the_queued_runs() {
@@ -765,10 +784,18 @@ mod tests {
         let driver = claude::ClaudeCode::default();
         assert!(driver.detect().is_ready(), "the CLI is not ready: {:?}", driver.detect());
         let api = HttpRunApi::new(&url, secret.trim()).unwrap();
+        let wiki = std::env::var_os("LOCAL_AGENT_SMOKE_WIKI").map(|root| {
+            // The test binary is in `target/debug/deps`, the shell one level up.
+            let test_binary = std::env::current_exe().unwrap();
+            let binary = test_binary.parent().unwrap().parent().unwrap().join("exponential-beta");
+            assert!(binary.is_file(), "build the shell first: cargo build");
+            WikiServer { binary, root: root.into() }
+        });
         let context = RunContext {
             runner_id: "live-smoke",
             instance_url: url.trim_end_matches('/'),
             runner_key: secret.trim(),
+            wiki: wiki.as_ref(),
             work_root: root.path(),
             clock: &SystemClock,
             notifier: &testing::FakeNotifier::default(),

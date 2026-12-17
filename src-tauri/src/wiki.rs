@@ -86,7 +86,7 @@ pub fn resolve_root_for_launch(stored: Option<String>) -> RootChoice {
     RootChoice { root, persist: true }
 }
 
-fn current_root(state: &WikiRoot) -> PathBuf {
+pub fn current_root(state: &WikiRoot) -> PathBuf {
     state
         .0
         .lock()
@@ -324,6 +324,20 @@ pub fn list_pages(root: &Path) -> WikiResult<Vec<WikiPage>> {
     Ok(pages)
 }
 
+/// Whether an existing path is a page, or a folder that can hold pages, once
+/// every link in it is followed. A link out of the wiki is not, and neither is
+/// one to a hidden file: `.git/config` can hold a credential, and a link named
+/// `alias.md` would otherwise open it.
+pub fn leads_to_wiki_content(root: &Path, rel: &str) -> bool {
+    let (Ok(path), Ok(root)) = (resolve(root, rel), root.canonicalize()) else { return false };
+    let Ok(real) = path.canonicalize() else { return false };
+    let Ok(inside) = real.strip_prefix(&root) else { return false };
+    let hidden = inside
+        .components()
+        .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.')));
+    !hidden && (real.is_dir() || real.extension().is_some_and(|e| e == "md"))
+}
+
 fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -339,14 +353,20 @@ fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult
         if name.starts_with('.') {
             continue;
         }
-        if path.is_dir() {
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|_| WikiError::OutsideWiki)?
+            .to_string_lossy()
+            .into_owned();
+        // A link is judged by what it leads to, not by its own name.
+        if !leads_to_wiki_content(root, &rel) {
+            continue;
+        }
+        // A link to a folder is not walked. Its pages are listed where they
+        // are, and a link back up the tree would list them again and again.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             collect_pages(root, &path, out)?;
         } else if path.extension().is_some_and(|e| e == "md") {
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|_| WikiError::OutsideWiki)?
-                .to_string_lossy()
-                .into_owned();
             let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
             out.push(WikiPage { path: rel, bytes });
         }
@@ -607,7 +627,7 @@ fn prune_empty_parent(root: &Path, page: &Path) {
 }
 
 /// `people/ada` → `people/ada.md`, leaving an existing extension alone.
-fn with_md_extension(rel: &str) -> String {
+pub fn with_md_extension(rel: &str) -> String {
     let trimmed = rel.trim();
     if trimmed.ends_with(".md") {
         trimmed.to_string()
