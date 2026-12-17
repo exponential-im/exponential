@@ -37,13 +37,18 @@ beforeEach(() => {
   envOverrides.MCP_OAUTH_MODE = undefined;
 });
 
-describe("with MCP_OAUTH_MODE unset or off", () => {
+describe("with MCP_OAUTH_MODE=off", () => {
   it.each(ROUTES)("%s is 404", async (_path, route) => {
-    for (const mode of [undefined, "off"] as const) {
-      envOverrides.MCP_OAUTH_MODE = mode;
-      expect((await route.GET()).status).toBe(404);
-      expect((await route.OPTIONS()).status).toBe(404);
-    }
+    envOverrides.MCP_OAUTH_MODE = "off";
+    expect((await route.GET()).status).toBe(404);
+    expect((await route.OPTIONS()).status).toBe(404);
+  });
+});
+
+describe("with MCP_OAUTH_MODE unset", () => {
+  it.each(ROUTES)("%s is served: unset means on", async (_path, route) => {
+    envOverrides.MCP_OAUTH_MODE = undefined;
+    expect((await route.GET()).status).toBe(200);
   });
 });
 

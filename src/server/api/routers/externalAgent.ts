@@ -92,6 +92,11 @@ export const externalAgentRouter = createTRPCRouter({
         // Assistant; the list labels it rather than hiding it, so the owner can
         // still see its keys and memberships here.
         assistant: { select: { id: true } },
+        // Apps connected with OAuth that act as this agent (hosted MCP, D11).
+        oauthConnections: {
+          orderBy: { createdAt: "asc" },
+          select: { id: true, clientName: true, createdAt: true, lastUsedAt: true, disconnectedAt: true },
+        },
       },
     });
 
@@ -104,6 +109,7 @@ export const externalAgentRouter = createTRPCRouter({
       assistantId: agent.assistant?.id ?? null,
       avatarUrl: agent.shadowUser.image,
       keys: agent.keys,
+      connections: agent.oauthConnections,
       workspaces: agent.shadowUser.workspaceMemberships.map((m) => ({
         id: m.workspace.id,
         name: m.workspace.name,

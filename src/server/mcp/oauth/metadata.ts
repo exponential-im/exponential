@@ -15,12 +15,13 @@ import { getPublicBaseUrlFromEnv } from "~/lib/urls";
 export type McpOAuthMode = "off" | "admin" | "on";
 
 /**
- * `MCP_OAUTH_MODE`; unset means `off`. `off`: the documents and OAuth routes
+ * `MCP_OAUTH_MODE`; unset means `on` (Agent PRD, D9: `off` in V2, `on` from
+ * V3). `off`: the documents and OAuth routes
  * 404 and only keys authenticate `/api/mcp`. `admin`: published, but only app
  * admins can approve a connection. `on`: open to everyone.
  */
 export function mcpOAuthMode(): McpOAuthMode {
-  return env.MCP_OAUTH_MODE ?? "off";
+  return env.MCP_OAUTH_MODE ?? "on";
 }
 
 export function isMcpOAuthEnabled(): boolean {

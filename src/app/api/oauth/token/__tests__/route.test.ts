@@ -181,8 +181,8 @@ describe("POST /api/oauth/token", () => {
     expect((await OPTIONS()).status).toBe(204);
   });
 
-  it.each([undefined, "off"] as const)("is 404 with MCP_OAUTH_MODE=%s", async (mode) => {
-    envOverrides.MCP_OAUTH_MODE = mode;
+  it("is 404 with MCP_OAUTH_MODE=off", async () => {
+    envOverrides.MCP_OAUTH_MODE = "off";
 
     expect((await POST(tokenRequest(form(GRANT)))).status).toBe(404);
     expect(redeemAuthorizationCode).not.toHaveBeenCalled();

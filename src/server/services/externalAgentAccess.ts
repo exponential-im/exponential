@@ -254,6 +254,30 @@ export async function revokeAgentWorkspace(
 }
 
 /**
+ * Make an agent's workspaces exactly `workspaceIds`: `memberGrant` for the
+ * missing ones, `revokeAgentWorkspace` for the rest (Agent PRD, D11, used when
+ * an OAuth client reconnects). Callers check the set with
+ * {@link requireDelegableWorkspaces} first. Returns what changed.
+ */
+export async function setAgentWorkspaces(
+  db: Db,
+  shadowUserId: string,
+  workspaceIds: string[],
+): Promise<{ granted: string[]; revoked: string[] }> {
+  const wanted = new Set(workspaceIds);
+  const current = await db.workspaceUser.findMany({
+    where: { userId: shadowUserId },
+    select: { workspaceId: true },
+  });
+  const held = new Set(current.map((membership) => membership.workspaceId));
+  const granted = [...wanted].filter((id) => !held.has(id));
+  const revoked = [...held].filter((id) => !wanted.has(id));
+  for (const workspaceId of granted) await memberGrant(db, shadowUserId, workspaceId);
+  for (const workspaceId of revoked) await revokeAgentWorkspace(db, shadowUserId, workspaceId);
+  return { granted, revoked };
+}
+
+/**
  * Delegation invariant (ADR-0049): an External agent's workspace access never
  * exceeds or outlives its owner's. Enforced structurally — the workspace
  * membership mutation paths call these hooks, so the agent's `WorkspaceUser`
