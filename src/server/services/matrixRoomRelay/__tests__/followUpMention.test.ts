@@ -124,6 +124,29 @@ describe("a mention after the last run finished", () => {
   });
 });
 
+describe("a mention while the run waits on its owner", () => {
+  beforeEach(() => {
+    lastRun("WAITING_ON_OWNER");
+    db.agentRun.findMany.mockResolvedValue([{ agentId: "agent-1" }] as never);
+    db.externalAgent.findMany.mockResolvedValue([{ id: "agent-1", ownerId: "ada", executor: "MASTRA" }] as never);
+  });
+
+  it("resumes it through the reply path: the mention is the answer", async () => {
+    const result = await acceptRoomMention(db, { ...SECOND, body: "@zoe the Lisbon one" });
+
+    // `resumeWaitingRunsOnReply`'s own query: only a run its author may answer.
+    expect(db.agentRun.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ actionId: "action-1", status: "WAITING_ON_OWNER" }),
+    }));
+    expect(db.agentRun.create).toHaveBeenCalledTimes(1);
+    expect(db.agentRun.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ predecessorId: "run-1", wakeCommentId: "c-2", requestedById: "ada" }),
+    }));
+    expect(recordMock).toHaveBeenCalledWith(db, { runId: "run-2", kind: "queued", place: PLACE });
+    expect(result).toMatchObject({ status: "queued", runIds: ["run-2"], dispatchHosted: true });
+  });
+});
+
 describe("a mention the gateway sends again", () => {
   const held = { id: "c-2", createdAt: at(10), content: formatMentionComment({ ...SECOND, newMessages: [] }) };
 

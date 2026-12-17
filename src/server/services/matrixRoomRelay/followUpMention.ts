@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { canViewAction, getActionAccess } from "~/server/services/access";
 import { createActionComment } from "~/server/services/actions/comments";
-import { startSuccessorRun, type QueuedRun } from "~/server/services/agentRuns/enqueue";
+import { resumeWaitingRunsOnReply, startSuccessorRun, type QueuedRun } from "~/server/services/agentRuns/enqueue";
 import {
   formatMentionComment,
   MENTION_COMMENT_PREFIX,
@@ -90,14 +90,20 @@ export async function addFollowUpMention(
   // A run made after the comment has read it, and has ended.
   if (latest.createdAt > comment.createdAt) return { kind: "taken" };
 
-  const run = await startSuccessorRun(db, {
-    actionId,
-    agentId,
-    requestedById: senderId,
-    predecessorId: latest.id,
-    wakeCommentId: comment.id,
-  });
-  const runs = run ? [run] : [];
+  let runs: QueuedRun[];
+  if (latest.status === "WAITING_ON_OWNER") {
+    // The mention answers the run's question, as a comment in the app does.
+    runs = await resumeWaitingRunsOnReply(db, { actionId, authorId: senderId, commentId: comment.id });
+  } else {
+    const run = await startSuccessorRun(db, {
+      actionId,
+      agentId,
+      requestedById: senderId,
+      predecessorId: latest.id,
+      wakeCommentId: comment.id,
+    });
+    runs = run ? [run] : [];
+  }
   if (runs.length === 0) return { kind: "joined" };
   for (const { id } of runs) await recordRoomRunChange(db, { runId: id, kind: "queued", place });
   return { kind: "started", runs };
