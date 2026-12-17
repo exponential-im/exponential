@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { TRPCError } from "@trpc/server";
 
 const createActionMock = vi.fn();
 vi.mock("~/server/services/actions/createAction", () => ({
@@ -15,6 +16,10 @@ vi.mock("~/server/services/actions/createAction", () => ({
 const enqueueMock = vi.fn();
 vi.mock("~/server/services/agentRuns/enqueue", () => ({
   enqueueAgentRunsForAssignees: (...args: unknown[]) => enqueueMock(...args),
+}));
+const ensureMock = vi.fn();
+vi.mock("~/server/services/assistant/ensureAssistant", () => ({
+  ensureAssistantForUser: (...args: unknown[]) => ensureMock(...args),
 }));
 const recordMock = vi.fn().mockResolvedValue("row-1");
 vi.mock("../outbox", async (importOriginal) => ({
@@ -46,7 +51,9 @@ beforeEach(() => {
   recordMock.mockClear();
   db.channelLink.findFirst.mockResolvedValue(LINK as never);
   db.integrationUserMapping.findFirst.mockResolvedValue({ userId: "ada" } as never);
-  db.assistant.findFirst.mockResolvedValue(ASSISTANT as never);
+  ensureMock.mockReset();
+  ensureMock.mockResolvedValue({ assistant: ASSISTANT, created: false });
+  db.workspace.findUnique.mockResolvedValue({ name: "Acme", members: [{ userId: "shadow-aria" }] } as never);
   db.externalAgent.findUniqueOrThrow.mockResolvedValue({ shadowUserId: "shadow-aria" } as never);
   db.action.findFirst.mockResolvedValue(null);
   db.action.findUniqueOrThrow.mockResolvedValue(SLUGS as never);
@@ -134,6 +141,41 @@ describe("acceptRoomMention", () => {
     db.integrationUserMapping.findFirst.mockResolvedValue(null);
     expect(await acceptRoomMention(db, MENTION)).toEqual({ status: "unpaired" });
     expect(createActionMock).not.toHaveBeenCalled();
+  });
+
+  it("makes the sender's Assistant first when they have none, then proceeds", async () => {
+    ensureMock.mockResolvedValue({ assistant: ASSISTANT, created: true });
+    const result = await acceptRoomMention(db, MENTION);
+    expect(ensureMock).toHaveBeenCalledWith(db, "ada");
+    expect(result).toMatchObject({ status: "queued" });
+    expect(ensureMock.mock.invocationCallOrder[0]).toBeLessThan(createActionMock.mock.invocationCallOrder[0]!);
+  });
+
+  it("refuses, with the reason, when the sender's Assistant cannot be made", async () => {
+    ensureMock.mockRejectedValue(new TRPCError({ code: "PRECONDITION_FAILED", message: "Your Personal workspace isn't set up yet." }));
+    expect(await acceptRoomMention(db, MENTION)).toEqual({
+      status: "refused", reason: "no_assistant", message: "Your Personal workspace isn't set up yet.",
+    });
+    expect(createActionMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the sender's Assistant is not a member of the link's workspace, and says how to add it", async () => {
+    db.workspace.findUnique.mockResolvedValue({ name: "Acme", members: [] } as never);
+    const result = await acceptRoomMention(db, MENTION);
+    expect(result).toMatchObject({ status: "refused", reason: "assistant_not_member" });
+    expect((result as { message: string }).message).toContain("Aria is not a member of the workspace \"Acme\"");
+    expect(createActionMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the sender cannot write where the room saves its threads", async () => {
+    createActionMock.mockRejectedValue(new TRPCError({ code: "FORBIDDEN", message: "no" }));
+    expect(await acceptRoomMention(db, MENTION)).toMatchObject({ status: "refused", reason: "forbidden" });
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the project is closed to the sender's Assistant", async () => {
+    createActionMock.mockRejectedValue(new TRPCError({ code: "NOT_FOUND", message: "Assignee not found in this project" }));
+    expect(await acceptRoomMention(db, MENTION)).toMatchObject({ status: "refused", reason: "assistant_not_member" });
   });
 
   it("finds the thread's Room Action rather than making a second one", async () => {

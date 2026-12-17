@@ -1,8 +1,9 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { createAction } from "~/server/services/actions/createAction";
 import { enqueueAgentRunsForAssignees } from "~/server/services/agentRuns/enqueue";
-import { resolveAssistantForUser } from "~/server/services/assistant/resolveAssistant";
+import { ensureAssistantForUser } from "~/server/services/assistant/ensureAssistant";
 import { MATRIX_CHANNEL_PROVIDER } from "~/server/services/matrix/constants";
 import { SHARED_MATRIX_INTEGRATION_WHERE } from "~/server/utils/matrixGatewayIntegration";
 import { ASSISTANT_LINK_KIND, ROOM_ACTION_SOURCE, ROOM_ACTION_SOURCE_TYPE } from "./constants";
@@ -31,14 +32,18 @@ export const roomMentionSchema = z.object({
 });
 export type RoomMention = z.input<typeof roomMentionSchema>;
 
+/** Why a paired sender's mention made no Room Action. */
+export type RoomMentionRefusal = "assistant_not_member" | "forbidden" | "no_assistant";
+
 /**
  * What became of one mention. The gateway answers in the thread for every
- * status but `queued` (the reactions show that one).
+ * status but `queued` (the reactions show that one): `unpaired` with its
+ * pairing instructions, `refused` with `message`, once per thread.
  */
 export type RoomMentionResult =
   | { status: "not_linked" }
   | { status: "unpaired" }
-  | { status: "no_assistant" }
+  | { status: "refused"; reason: RoomMentionRefusal; message: string }
   | { status: "already_open"; actionId: string; actionUrl: string }
   | { status: "queued"; actionId: string; actionUrl: string; runIds: string[]; dispatchHosted: boolean };
 
@@ -79,6 +84,37 @@ async function findRoomAction(db: PrismaClient, sourceId: string) {
   return action ? { actionId: action.id, actionUrl: roomActionUrl({ actionId: action.id, action }) } : null;
 }
 
+/**
+ * The refusals `createAction` raises, worded for the room: the sender may not
+ * add Actions to the link's scope (FORBIDDEN), or the Assistant may not be
+ * assigned there (the project is closed to it: NOT_FOUND "Assignee …").
+ */
+function refusalFor(
+  err: unknown,
+  names: { assistantName: string; scopeName: string },
+): Extract<RoomMentionResult, { status: "refused" }> | null {
+  if (!(err instanceof TRPCError)) return null;
+  if (err.code === "FORBIDDEN") {
+    return {
+      status: "refused",
+      reason: "forbidden",
+      message:
+        `You cannot add Actions where this room saves its threads ("${names.scopeName}"), so I cannot take your ` +
+        "question. Ask an admin there for access.",
+    };
+  }
+  if (err.code === "NOT_FOUND" && err.message.startsWith("Assignee not found")) {
+    return {
+      status: "refused",
+      reason: "assistant_not_member",
+      message:
+        `Your Assistant ${names.assistantName} cannot be assigned where this room saves its threads. ` +
+        "Add it to that project, then ask again.",
+    };
+  }
+  return null;
+}
+
 /** The Room Action's name: the question without the mention, on one line. */
 export function roomActionName(body: string): string {
   const firstLine = body
@@ -108,12 +144,34 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
   const senderId = await findPairedUserId(db, mention.senderMxid);
   if (!senderId) return { status: "unpaired" };
 
-  const assistant = await resolveAssistantForUser(db, senderId);
-  if (!assistant) return { status: "no_assistant" };
+  // A sender with no Assistant yet gets one, as chat does (ADR-0072).
+  let assistant: Awaited<ReturnType<typeof ensureAssistantForUser>>["assistant"];
+  try {
+    ({ assistant } = await ensureAssistantForUser(db, senderId));
+  } catch (err) {
+    if (err instanceof TRPCError) return { status: "refused", reason: "no_assistant", message: err.message };
+    throw err;
+  }
   const principal = await db.externalAgent.findUniqueOrThrow({
     where: { id: assistant.externalAgentId },
     select: { shadowUserId: true },
   });
+
+  // The Assistant works only where it is a member (ADR-0072): no Room Action
+  // it could not be assigned.
+  const workspace = await db.workspace.findUnique({
+    where: { id: link.workspaceId },
+    select: { name: true, members: { where: { userId: principal.shadowUserId }, select: { userId: true } } },
+  });
+  if (!workspace?.members.length) {
+    return {
+      status: "refused",
+      reason: "assistant_not_member",
+      message:
+        `Your Assistant ${assistant.name} is not a member of the workspace "${workspace?.name ?? "this room uses"}", ` +
+        "where this room saves its threads. Add it in that workspace's members settings, then ask again.",
+    };
+  }
 
   const threadRootEventId = mention.threadRootEventId ?? mention.eventId;
   const sourceId = roomActionSourceId({ roomId: mention.roomId, threadRootEventId, assistantId: assistant.id });
@@ -147,6 +205,8 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
     );
     actionId = created.id;
   } catch (err) {
+    const refusal = refusalFor(err, { assistantName: assistant.name, scopeName: workspace.name });
+    if (refusal) return refusal;
     // Two mentions at once: the partial unique index lets one Room Action in.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       const winner = await findRoomAction(db, sourceId);
