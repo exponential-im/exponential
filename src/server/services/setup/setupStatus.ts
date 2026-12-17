@@ -12,7 +12,11 @@
  */
 
 import { AI_SETUP_OPTIONS, resolveAiCapabilities, type AiEnv } from "~/server/services/ai/capabilities";
-import { resolveSignInMethods } from "~/server/auth/signInMethods";
+import { MICROSOFT_LOGIN_ENABLED, resolveSignInMethods } from "~/server/auth/signInMethods";
+import {
+  isYouTubeSummaryConfiguredByKeys,
+  youTubeSummaryKeysFromEnv,
+} from "~/server/services/youtubeSummary/configured";
 
 /** `on`: configured. `off`: optional and not configured. `attention`: configured in a way the admin should fix. */
 export type SetupItemState = "on" | "off" | "attention";
@@ -47,10 +51,26 @@ function isSet(value: string | undefined): boolean {
 }
 
 const EMAIL_VARIABLE_SETS = [["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_FROM"], ["AUTH_POSTMARK_KEY"]];
-const OAUTH_VARIABLE_SETS = [
-  ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
-  ["AUTH_DISCORD_ID", "AUTH_DISCORD_SECRET"],
+/**
+ * The OAuth providers /signin offers, with their variables. Microsoft is
+ * listed only while its kill switch (`MICROSOFT_LOGIN_ENABLED`) is on, the
+ * same switch `resolveSignInMethods` reads. The switch is a constant in the
+ * code, not an environment variable, so evaluating it at module load keeps
+ * this resolver a pure function of its `env` argument.
+ */
+const OAUTH_PROVIDERS: ReadonlyArray<{ name: string; variables: string[] }> = [
+  { name: "Google", variables: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
+  { name: "Discord", variables: ["AUTH_DISCORD_ID", "AUTH_DISCORD_SECRET"] },
+  ...(MICROSOFT_LOGIN_ENABLED
+    ? [{ name: "Microsoft", variables: ["MICROSOFT_ENTRA_ID_CLIENT_ID", "MICROSOFT_ENTRA_ID_CLIENT_SECRET"] }]
+    : []),
 ];
+
+/** "Google", "Google or Discord", "Google, Discord or Microsoft". */
+function orList(names: string[]): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
 
 function emailItem(env: AiEnv, hasOAuth: boolean): SetupItem {
   const { emailDelivery } = resolveSignInMethods(env);
@@ -90,11 +110,20 @@ function oauthItem(env: AiEnv): SetupItem {
   const providers = [methods.google && "Google", methods.discord && "Discord", methods.microsoft && "Microsoft"].filter(
     (name): name is string => typeof name === "string",
   );
-  const base = { id: "oauth" as const, label: "Sign in with Google or Discord", turnsOn: "one-click sign-in with an OAuth app you create" };
+  const base = {
+    id: "oauth" as const,
+    label: `Sign in with ${orList(OAUTH_PROVIDERS.map((provider) => provider.name))}`,
+    turnsOn: "one-click sign-in with an OAuth app you create",
+  };
   if (providers.length > 0) {
     return { ...base, state: "on", summary: `People can sign in with ${providers.join(" and ")}.`, variableSets: [] };
   }
-  return { ...base, state: "off", summary: "Not set up. Optional when email is set up.", variableSets: OAUTH_VARIABLE_SETS };
+  return {
+    ...base,
+    state: "off",
+    summary: "Not set up. Optional when email is set up.",
+    variableSets: OAUTH_PROVIDERS.map((provider) => provider.variables),
+  };
 }
 
 function aiItems(env: AiEnv): SetupItem[] {
@@ -134,9 +163,9 @@ function aiItems(env: AiEnv): SetupItem[] {
   });
 }
 
-/** Mirrors `isYouTubeSummaryConfigured` (src/server/services/youtubeSummary/youtubeSummary.ts), read from env. */
+/** The same rule the YouTube articles cron and save-time enrichment use. */
 function youtubeItem(env: AiEnv): SetupItem {
-  const on = (isSet(env.ANTHROPIC_API_KEY) && isSet(env.SUPADATA_API_KEY)) || isSet(env.GEMINI_API_KEY);
+  const on = isYouTubeSummaryConfiguredByKeys(youTubeSummaryKeysFromEnv(env));
   return {
     id: "youtube",
     label: "YouTube articles",
