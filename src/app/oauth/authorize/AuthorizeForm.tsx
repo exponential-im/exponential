@@ -5,12 +5,6 @@ import { PRODUCT_NAME } from "~/lib/brand";
 import type { AuthorizeParams } from "~/server/mcp/oauth/authorizeRequest";
 import { api } from "~/trpc/react";
 
-export interface ConsentAgent {
-  id: string;
-  name: string;
-  workspaces: string[];
-}
-
 /** A workspace the person may give a new agent (they hold at least `member` there). */
 export interface ConsentWorkspace {
   id: string;
@@ -24,7 +18,6 @@ interface AuthorizeFormProps {
   clientName: string;
   /** Where approving sends the person, as the server describes the redirect URI. */
   returnTo: string;
-  agents: ConsentAgent[];
   workspaces: ConsentWorkspace[];
   /** False while `MCP_OAUTH_MODE` is `admin` and the person is not an admin. */
   canApprove: boolean;
@@ -33,12 +26,11 @@ interface AuthorizeFormProps {
 }
 
 /**
- * `choose`: pick one of your agents and approve. `setup` then `review`: the
- * two steps that set up a new agent, which is where someone with no agent
- * starts. Nothing is written until Approve, which creates the agent and the
- * connection together.
+ * Two steps: `setup` names the agent the app acts as and picks its
+ * workspaces, `review` says what approving does. Nothing is written until
+ * Approve, which creates the agent and the connection together.
  */
-type Step = "choose" | "setup" | "review";
+type Step = "setup" | "review";
 
 const NAME_MAX = 100;
 
@@ -46,13 +38,11 @@ export function AuthorizeForm({
   request,
   clientName,
   returnTo,
-  agents,
   workspaces,
   canApprove,
   denyHref,
 }: AuthorizeFormProps) {
-  const [step, setStep] = useState<Step>(agents.length > 0 ? "choose" : "setup");
-  const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
+  const [step, setStep] = useState<Step>("setup");
   const [newName, setNewName] = useState(clientName.slice(0, NAME_MAX));
   // A lone workspace is the only possible answer, so it starts ticked.
   const [workspaceIds, setWorkspaceIds] = useState<string[]>(
@@ -97,63 +87,6 @@ export function AuthorizeForm({
     );
   }
 
-  if (step === "choose") {
-    return (
-      <form
-        className="verify-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          setError(null);
-          approve.mutate({ request, agentId });
-        }}
-      >
-        <p className="consent-intro">
-          {clientName} wants to work in {PRODUCT_NAME}. Choose which of your agents it acts as: it can do what
-          that agent can, in that agent&apos;s workspaces, and everything it does is labelled with that
-          agent&apos;s name.
-        </p>
-        {errorBox}
-
-        <fieldset className="consent-agents">
-          <legend className="field__label">Act as</legend>
-          {agents.map((agent) => (
-            <label key={agent.id} className="consent-agent">
-              <input
-                type="radio"
-                name="agent"
-                value={agent.id}
-                checked={agentId === agent.id}
-                onChange={() => setAgentId(agent.id)}
-              />
-              <span className="consent-agent__text">
-                <span className="consent-agent__name">{agent.name}</span>
-                <span className="consent-agent__desc">
-                  {agent.workspaces.length > 0 ? agent.workspaces.join(", ") : "No workspaces yet"}
-                </span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-        <button
-          type="button"
-          className="consent-back"
-          onClick={() => {
-            setError(null);
-            setStep("setup");
-          }}
-        >
-          Or set up a new agent for {clientName}
-        </button>
-
-        {returnNote}
-        <button type="submit" className="btn-primary" disabled={isBusy || !agentId}>
-          {isBusy ? "Connecting…" : `Approve ${clientName}`}
-        </button>
-        {deny}
-      </form>
-    );
-  }
-
   if (workspaces.length === 0) {
     return (
       <div className="verify-form">
@@ -168,11 +101,6 @@ export function AuthorizeForm({
 
   const chosen = workspaces.filter((workspace) => workspaceIds.includes(workspace.id));
   const name = newName.trim();
-  const backToAgents = agents.length > 0 && (
-    <button type="button" className="consent-back" onClick={() => setStep("choose")}>
-      Back to my agents
-    </button>
-  );
 
   if (step === "setup") {
     return (
@@ -232,7 +160,6 @@ export function AuthorizeForm({
         <button type="submit" className="btn-primary" disabled={!name || chosen.length === 0}>
           Continue
         </button>
-        {backToAgents}
         {deny}
       </form>
     );
@@ -244,7 +171,7 @@ export function AuthorizeForm({
       onSubmit={(event) => {
         event.preventDefault();
         setError(null);
-        approve.mutate({ request, newAgent: { name, workspaceIds: chosen.map((workspace) => workspace.id) } });
+        approve.mutate({ request, agentName: name, workspaceIds: chosen.map((workspace) => workspace.id) });
       }}
     >
       <p className="consent-step">Step 2 of 2</p>

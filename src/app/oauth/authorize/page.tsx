@@ -61,9 +61,8 @@ function Refused({ message }: { message: string }) {
 
 /**
  * The OAuth consent page for MCP clients (hosted MCP Agent PRD, D11). An app
- * that got a 401 from `/api/mcp` sends the person here; they choose which of
- * their External agents the app acts as, or set up a new one, and approve or
- * deny.
+ * that got a 401 from `/api/mcp` sends the person here; they name the External
+ * agent the app will act as, pick its workspaces, and approve or deny.
  *
  * Outside the `(sidemenu)` group and off the public route list: a signed-out
  * visitor is sent through sign-in by the middleware and returns to this same
@@ -100,22 +99,11 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Se
   if (validation.kind === "redirect-error") redirect(validation.redirectTo);
   const { request } = validation;
 
-  const [agents, memberships] = await Promise.all([
-    db.externalAgent.findMany({
-      where: { ownerId: session.user.id, assistant: { is: null } },
-      orderBy: { createdAt: "asc" },
-      select: {
-        id: true,
-        name: true,
-        shadowUser: { select: { workspaceMemberships: { select: { workspace: { select: { name: true } } } } } },
-      },
-    }),
-    // The workspaces a new agent may be given: the server refuses any other.
-    db.workspaceUser.findMany({
-      where: { userId: session.user.id },
-      select: { role: true, workspace: { select: { id: true, name: true, type: true } } },
-    }),
-  ]);
+  // The workspaces the agent may be given: the server refuses any other.
+  const memberships = await db.workspaceUser.findMany({
+    where: { userId: session.user.id },
+    select: { role: true, workspace: { select: { id: true, name: true, type: true } } },
+  });
   const workspaces = memberships
     .filter((membership) => canDelegateFromRole(membership.role))
     .map(({ workspace }) => ({ id: workspace.id, name: workspace.name, isPersonal: workspace.type === "personal" }))
@@ -128,11 +116,6 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Se
         request={params.data}
         clientName={request.client.name}
         returnTo={describeRedirectTarget(request.redirectUri)}
-        agents={agents.map((agent) => ({
-          id: agent.id,
-          name: agent.name,
-          workspaces: agent.shadowUser.workspaceMemberships.map((membership) => membership.workspace.name),
-        }))}
         workspaces={workspaces}
         canApprove={mode === "on" || session.user.isAdmin}
         denyHref={authorizeErrorRedirect(
