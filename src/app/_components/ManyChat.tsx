@@ -50,7 +50,6 @@ import { useConversationDevice } from '~/hooks/useConversationDevice';
 import { ConversationElsewhere } from '~/app/_components/agent/ConversationElsewhere';
 import { getLocalAgentBridge } from '~/lib/localAgent';
 import {
-  LOCAL_WIKI_AGENT_ID,
   LOCAL_WIKI_AGENT_NAME,
   LOCAL_WIKI_ON_DEVICE_AGENT_ID,
   buildWikiClientTools,
@@ -850,10 +849,13 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   // CSS and never unmounts ManyChat, so without this the WebRTC session and the
   // live mic keep running invisibly behind a closed drawer. A drawer close is a
   // deliberate end — voice.stop() also clears any "tap to resume" prompt.
+  // The same when another device goes on with the conversation: it is then
+  // read-only here, and the controls that would end the session are gone.
   const stopVoice = voice.stop;
+  const isReadOnly = conversationDevice.place === 'elsewhere';
   useEffect(() => {
-    if (!isOpen && voiceActive) stopVoice();
-  }, [isOpen, voiceActive, stopVoice]);
+    if ((!isOpen || isReadOnly) && voiceActive) stopVoice();
+  }, [isOpen, isReadOnly, voiceActive, stopVoice]);
 
   // Only mint a voice session once the conversation thread exists. The session
   // token pins conversationId for its whole ~30-min TTL, so starting before
@@ -1205,6 +1207,12 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
     }
   };
 
+  useEffect(() => {
+    if (!isReadOnly || !isRecording) return;
+    mediaRecorderRef.current?.stop();
+    setIsRecording(false);
+  }, [isReadOnly, isRecording]);
+
   const handleMicClick = async () => {
     if (isRecording) {
       stopRecording();
@@ -1272,7 +1280,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
     // typed stream mutates the last AI message in place, which would race with
     // voice transcripts being appended to the same thread. End voice mode to type.
     if (!text.trim() || voiceActive) return;
-    if (conversationDevice.place === 'elsewhere' || conversationDevice.place === 'unknown') return;
+    if (isReadOnly || conversationDevice.place === 'unknown') return;
     // The text stays in the composer until the running turn has ended.
     if (workingRef.current.has(conversationId)) return;
     // A new conversation gets its id from the server. Without one, the turn
@@ -1732,7 +1740,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       <MessageList messages={messages} conversationId={conversationId} isStreaming={isStreaming} onRetry={retryTurn} />
       
       {/* Enhanced Input Area */}
-      {conversationDevice.place === 'elsewhere' ? (
+      {isReadOnly ? (
         <ConversationElsewhere deviceName={conversationDevice.deviceName} onNewThread={clearChat} />
       ) : (
       <div className="flex-shrink-0 bg-surface-primary backdrop-blur-lg border-t border-border-primary p-4">

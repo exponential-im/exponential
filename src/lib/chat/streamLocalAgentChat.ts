@@ -2,6 +2,7 @@ import type { LocalAgentBridge, LocalAgentChatEvent, LocalAgentChatTurn } from '
 import type { ChatStreamCoreMessage, ChatStreamUpdate } from './streamChatResponse';
 import { LocalAgentChatError, type ToolCall } from './streamProtocol';
 import { classifyToolError } from './toolErrors';
+import { newTurnId } from './turnMessages';
 
 /**
  * The chat transport for an Assistant that runs on this device (ADR-0091):
@@ -162,7 +163,7 @@ export async function streamLocalAgentChat(
 
   await new Promise<void>((resolve, reject) => {
     bridge
-      .startChatTurn({ ...turn, turnId: crypto.randomUUID() }, (event) => {
+      .startChatTurn({ ...turn, turnId: newTurnId() }, (event) => {
         take(event);
         if (event.type === 'closed') resolve();
       })

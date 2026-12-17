@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { LocalAgentBridge, LocalAgentChatEvent, LocalAgentChatTurn } from '../../localAgent';
 import type { ChatStreamUpdate } from '../streamChatResponse';
@@ -40,6 +40,8 @@ function shellSending(events: LocalAgentChatEvent[]): Pick<LocalAgentBridge, 'st
 }
 
 describe('streamLocalAgentChat', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it('renders a plain answer and says where it ran', async () => {
     const shell = shellSending(RECORDED.plainAnswer);
 
@@ -50,6 +52,15 @@ describe('streamLocalAgentChat', () => {
     expect(result.turn.keyId).toBe('key_1');
     expect(result.turn.sessionId).toBeTruthy();
     expect(shell.started[0]).toMatchObject(TURN);
+    expect(shell.started[0]?.turnId).toBeTruthy();
+  });
+
+  it('starts a turn on a page served over plain http, which has no crypto.randomUUID', async () => {
+    vi.stubGlobal('crypto', {});
+    const shell = shellSending(RECORDED.plainAnswer);
+
+    await streamLocalAgentChat(shell, TURN);
+
     expect(shell.started[0]?.turnId).toBeTruthy();
   });
 

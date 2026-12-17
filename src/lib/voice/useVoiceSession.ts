@@ -827,8 +827,11 @@ export function useVoiceSession(
       return;
     }
 
+    // Held from here on, so that stop() or a failure below releases it.
+    micRef.current = mic;
     try {
       const mint = await optionsRef.current.createSession();
+      if (micRef.current !== mic) return; // stopped while connecting
       tokenRef.current = mint.voiceSessionToken;
       // Captured before the data channel exists, so configureSession() (which
       // runs on dc.onopen) always sees this session's own persona/catalog.
@@ -852,7 +855,6 @@ export function useVoiceSession(
         );
         sessionConfigRef.current = null;
       }
-      micRef.current = mic;
 
       const pc = new RTCPeerConnection();
       pcRef.current = pc;
