@@ -162,7 +162,7 @@ vi.mock("~/server/services/parsing", () => ({
 import { createMockCaller } from "~/test/trpc-helpers";
 import { createCaller } from "~/server/api/root";
 import { recordActivity } from "~/server/services/activity/recordActivity";
-import { buildActionAccessWhere } from "~/server/services/access";
+import { buildActionAccessWhere, buildTranscriptionAccessWhere } from "~/server/services/access";
 import {
   myActionsDueTodayWhere,
   myActionsTodayWhere,
@@ -626,6 +626,108 @@ describe("action router (mocked)", () => {
       ).rejects.toThrow(TRPCError);
 
       expect(dbMock.action.findMany).not.toHaveBeenCalled();
+    });
+
+    // ADR-0092 known gap: an Action is often visible to more people than
+    // the Meeting it came from, and the back-link showed the Meeting's title.
+    it("nulls the meeting on actions whose meeting the caller cannot view", async () => {
+      stubMembership(true);
+      dbMock.action.findMany.mockResolvedValue([
+        { id: "a1", name: "From an open meeting", transcriptionSession: { id: "m-open", title: "Standup" } },
+        { id: "a2", name: "From a restricted meeting", transcriptionSession: { id: "m-secret", title: "Hiring call" } },
+        { id: "a3", name: "No meeting", transcriptionSession: null },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ] as any);
+      // The resolver's WHERE admits only the open meeting.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      dbMock.transcriptionSession.findMany.mockResolvedValue([{ id: "m-open" }] as any);
+
+      const caller = createMockCaller({ userId: callerId, db: dbMock });
+      const result = await caller.action.findBySource({ workspaceId, sourceType: "meeting" });
+
+      expect(result.map((a) => [a.id, a.transcriptionSession])).toEqual([
+        ["a1", { id: "m-open", title: "Standup" }],
+        ["a2", null],
+        ["a3", null],
+      ]);
+      expect(dbMock.transcriptionSession.findMany.mock.calls[0]?.[0]?.where).toEqual({
+        AND: [
+          { id: { in: ["m-open", "m-secret"] } },
+          buildTranscriptionAccessWhere(callerId),
+        ],
+      });
+    });
+  });
+
+  // ────────────────────────────────────────────────────────────────────
+  // linkActionsToTranscription: a write to the Meeting (ADR-0092 known gap)
+  // ────────────────────────────────────────────────────────────────────
+  describe("linkActionsToTranscription", () => {
+    const callerId = "caller-1";
+    const input = { actionIds: ["a1", "a2"], transcriptionSessionId: "m-1" };
+
+    function stubMeeting(meeting: { userId: string; isInviteOnly: boolean } | null) {
+      dbMock.transcriptionSession.findUnique.mockResolvedValue(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (meeting ? { id: "m-1", projectId: null, workspaceId: "w1", ...meeting } : null) as any,
+      );
+    }
+
+    it("links the caller's actions to a meeting they can edit", async () => {
+      stubMeeting({ userId: callerId, isInviteOnly: true });
+      dbMock.action.updateMany.mockResolvedValue({ count: 2 });
+
+      const caller = createMockCaller({ userId: callerId, db: dbMock });
+      const result = await caller.action.linkActionsToTranscription(input);
+
+      expect(result.count).toBe(2);
+      expect(dbMock.action.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ["a1", "a2"] }, createdById: callerId },
+        data: { transcriptionSessionId: "m-1" },
+      });
+    });
+
+    it("refuses a restricted meeting the caller holds no grant on, even as a workspace member", async () => {
+      stubMeeting({ userId: "someone-else", isInviteOnly: true });
+      dbMock.workspaceUser.findUnique.mockResolvedValue(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        { userId: callerId, workspaceId: "w1", role: "admin" } as any,
+      );
+      dbMock.transcriptionSessionMember.findUnique.mockResolvedValue(null);
+
+      const caller = createMockCaller({ userId: callerId, db: dbMock });
+      await expect(
+        caller.action.linkActionsToTranscription(input),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(dbMock.action.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("refuses a viewer grant: viewing a meeting is not editing it", async () => {
+      stubMeeting({ userId: "someone-else", isInviteOnly: true });
+      dbMock.workspaceUser.findUnique.mockResolvedValue(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        { userId: callerId, workspaceId: "w1", role: "member" } as any,
+      );
+      dbMock.transcriptionSessionMember.findUnique.mockResolvedValue(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        { role: "viewer" } as any,
+      );
+
+      const caller = createMockCaller({ userId: callerId, db: dbMock });
+      await expect(
+        caller.action.linkActionsToTranscription(input),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(dbMock.action.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("404s for an unknown meeting and writes nothing", async () => {
+      stubMeeting(null);
+
+      const caller = createMockCaller({ userId: callerId, db: dbMock });
+      await expect(
+        caller.action.linkActionsToTranscription(input),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(dbMock.action.updateMany).not.toHaveBeenCalled();
     });
   });
 

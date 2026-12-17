@@ -234,6 +234,34 @@ grant holders only.
 Sending a meeting to Slack and extracting draft actions from it need **edit**
 (`TranscriptionProcessingService.verifyUserAccess`).
 
+A write that attaches something to a meeting by id needs **edit** too, checked
+with `assertTranscriptionAccess(db, userId, id, "edit")` (it loads the meeting,
+404s when it is missing and returns the access columns). A workspace role or
+an API key is not enough by itself. It guards `transcription.saveScreenshot`,
+`action.linkActionsToTranscription` and `knowledgeChunk.ingestTranscription`.
+
+**Back-links.** A row that points at a meeting is often visible to more people
+than the meeting: an Action created from it is the common case. Pass such rows
+through `hideUnviewableMeetings(db, userId, rows)` before you return them or
+copy the meeting's title anywhere (`action.findBySource`, the Notion and
+Monday pushes in `workflow.ts`). It nulls `transcriptionSession` on the rows
+whose meeting the caller cannot view, in one query. Never select a meeting's
+title through another entity without it.
+
+A Decision from a meeting is readable exactly when the meeting is
+(`decisionResolver`). Its supersede chain is the one place a Decision carries
+another Decision's statement: pass rows through
+`hideUnreadableDecisionChain(db, userId, workspaceId, rows)` before returning
+`supersededBy` or `supersedes`, as the `decision` router does. A list read
+that was handed the resolver's clause uses `hideDecisionChainOutside(db,
+accessWhere, rows)` with that same clause.
+
+**Links by id.** `/session/[id]` and `/redirect-recording-to-workspace/[id]`
+resolve through `resolveMeetingRedirectPath`
+(`services/meetings/meetingRedirectPath.ts`): signed out, missing and not
+viewable are all "not found", so an id never reveals a workspace or project
+slug. A new page or route that takes a meeting id must do the same.
+
 A user can **create** a meeting where they could then edit it
 (`transcription.createManualTranscription`, and the device recorder's
 `transcription.startSession`):
@@ -279,7 +307,8 @@ A restricted meeting must stay out of anything a wider audience reads. The
 central guards: `recordActivity` (no feed event for a restricted meeting or
 its decisions), `filterRecipientsByAccess` (meeting notifications),
 `buildWorkspaceAudienceDecisionWhere` (ceremony records), the decision
-outbound-post producer, and ceremony auto-attach. A new surface that lists
+outbound-post producer, ceremony auto-attach, and the `retro_actions` agenda
+section. A new surface that lists
 meetings to people other than the caller needs `{ isInviteOnly: false }`.
 
 **To make another resource shareable:** add a grant table and an
@@ -572,7 +601,7 @@ archive: protectedProcedure
 | `src/server/services/access/resolvers/teamResolver.ts` | Team membership lookup |
 | `src/server/services/access/resolvers/projectResolver.ts` | Multi-path project access resolution |
 | `src/server/services/access/resolvers/resourceResolver.ts` | Resources shared through a Project: `buildSharedResourceWhere()`, `listSharedResourceProjectIds()` |
-| `src/server/services/access/resolvers/transcriptionResolver.ts` | Meeting access: `getTranscriptionAccess()`, `buildTranscriptionAccessWhere()` / `buildTranscriptionEditWhere()`, `listTranscriptionViewers()` |
+| `src/server/services/access/resolvers/transcriptionResolver.ts` | Meeting access: `getTranscriptionAccess()`, `buildTranscriptionAccessWhere()` / `buildTranscriptionEditWhere()`, `listTranscriptionViewers()`, `assertTranscriptionAccess()`, `hideUnviewableMeetings()` |
 | `src/server/services/access/sharing/grantRules.ts` | The one sharing model for Pages and Meetings (ADR-0092): pure grant and restriction rules |
 | `src/server/services/sharing/grants.ts` | Grant operations over a per-resource `GrantStore` |
 | `src/server/services/access/resolvers/actionResolver.ts` | Action access + `buildActionAccessWhere()` (read) / `buildActionEditWhere()` / `buildActionDeleteWhere()` (write) |

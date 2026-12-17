@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { TRPCError } from "@trpc/server";
 import { MondayService } from "~/server/services/MondayService";
@@ -8,7 +9,7 @@ import {
   type WorkflowWithCredentials,
   type WorkflowConfig,
 } from "~/server/services/sync";
-import { getProjectAccess, hasProjectAccess } from "~/server/services/access";
+import { getProjectAccess, hasProjectAccess, hideUnviewableMeetings } from "~/server/services/access";
 import { getDecryptedKey } from "~/server/utils/credentialHelper";
 import { toIntegrationTRPCError } from "~/server/utils/integrationErrors";
 
@@ -327,6 +328,13 @@ async function runNotionPullSync(ctx: any, workflow: any, runId: string, deletio
 }
 
 // Helper function for Notion push sync
+/** What the Notion push reads of an Action: its project and its meeting's title. */
+const NOTION_PUSH_ACTION_INCLUDE = {
+  project: true,
+  transcriptionSession: { select: { id: true, title: true } },
+} satisfies Prisma.ActionInclude;
+type NotionPushAction = Prisma.ActionGetPayload<{ include: typeof NOTION_PUSH_ACTION_INCLUDE }>;
+
 async function runNotionPushSync(ctx: any, workflow: any, runId: string, overwriteMode = false, projectId?: string, actionIds?: string[]) {
   const config = workflow.config as {
     databaseId: string;
@@ -398,16 +406,17 @@ async function runNotionPushSync(ctx: any, workflow: any, runId: string, overwri
     }
   }
 
-  const actions = await ctx.db.action.findMany({
+  // The meeting title goes into the pushed description, so it is dropped for
+  // a meeting the caller cannot view (ADR-0092).
+  // `ctx` is untyped here, so the rows are named by their Prisma payload.
+  const rows: NotionPushAction[] = await ctx.db.action.findMany({
     where: actionsQuery,
-    include: {
-      project: true,
-      transcriptionSession: true,
-    },
+    include: NOTION_PUSH_ACTION_INCLUDE,
     orderBy: {
       dueDate: 'asc',
     },
   });
+  const actions = await hideUnviewableMeetings(ctx.db, ctx.session.user.id, rows);
 
 
   // Check for deletions before pushing to avoid showing stale sync status
@@ -1463,15 +1472,21 @@ export const workflowRouter = createTRPCRouter({
           // Note: Actions don't have createdAt field, so we'll get recent actions by ID
           // In practice, you might want to add a createdAt field to the Action model
 
-          const actions = await ctx.db.action.findMany({
-            where: actionsQuery,
-            include: {
-              project: true,
-              transcriptionSession: true,
-            },
-            orderBy: { id: 'desc' }, // Actions don't have createdAt, use id instead
-            take: 50, // Limit to avoid processing too many at once
-          });
+          // The meeting title goes into the pushed description, so it is
+          // dropped for a meeting the caller cannot view (ADR-0092).
+          const actions = await hideUnviewableMeetings(
+            ctx.db,
+            ctx.session.user.id,
+            await ctx.db.action.findMany({
+              where: actionsQuery,
+              include: {
+                project: true,
+                transcriptionSession: { select: { id: true, title: true } },
+              },
+              orderBy: { id: 'desc' }, // Actions don't have createdAt, use id instead
+              take: 50, // Limit to avoid processing too many at once
+            }),
+          );
 
 
           // Since we already filtered by Monday-configured projects in the query, 

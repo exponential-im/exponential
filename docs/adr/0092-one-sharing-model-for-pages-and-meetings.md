@@ -76,7 +76,13 @@ Meeting specifics:
   are wrong now, not just untidy.
 - Sending a meeting to Slack and extracting draft actions now need edit access to the Meeting.
   Before, any workspace member who could reach the project could do both.
-- Known gaps, left for follow-up: an Action created from a Meeting still shows the Meeting's title
-  to whoever can see the Action; `/session/[id]` and the recording redirect reveal a workspace
-  slug by id; the API-key screenshot upload and two link-to-meeting writes do not check the
-  Meeting.
+- Three gaps the first change left are closed. An Action created from a Meeting no longer shows
+  the Meeting's title to someone who cannot see the Meeting (`hideUnviewableMeetings` nulls the
+  back-link; the Action stays visible). `/session/[id]` and the recording redirect resolve an id
+  only for a signed-in viewer who can see the Meeting, and are "not found" otherwise. The API-key
+  screenshot upload, linking Actions to a Meeting and re-embedding a Meeting need edit access
+  (`assertTranscriptionAccess`). An Action still carries its Meeting's id
+  (`transcriptionSessionId`, `sourceId`); the id opens nothing by itself.
+- A Decision's supersede chain is filtered too (`hideUnreadableDecisionChain`). A Decision from a
+  restricted Meeting can supersede, or be superseded by, one that more people can read; each end
+  of the chain is shown only to someone who may read that Decision.

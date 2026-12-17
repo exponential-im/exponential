@@ -130,6 +130,8 @@ export {
   canGrantTranscriptionRole,
   canChangeTranscriptionGrant,
   canManageTranscriptionAccess,
+  assertTranscriptionAccess,
+  hideUnviewableMeetings,
   TRANSCRIPTION_ACCESS_SELECT,
 } from "./resolvers/transcriptionResolver";
 export type {
@@ -157,6 +159,8 @@ export {
   canEditDecision,
   buildDecisionAccessWhere,
   buildDecisionAccessWhereAcrossWorkspaces,
+  hideUnreadableDecisionChain,
+  hideDecisionChainOutside,
 } from "./resolvers/decisionResolver";
 export type {
   DecisionAccessInfo,

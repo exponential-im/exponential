@@ -3,7 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { getKnowledgeService } from "~/server/services/KnowledgeService";
 import { resolvePrincipal } from "~/server/services/access/principal";
-import { assertWorkspaceWriteRole } from "~/server/services/access";
+import { assertTranscriptionAccess, assertWorkspaceWriteRole } from "~/server/services/access";
 
 // ────────────────────────────────────────────────────────────────────
 // One2b agent integration: lightweight wrappers around KnowledgeService
@@ -51,17 +51,16 @@ export const knowledgeChunkRouter = createTRPCRouter({
       //    it is a write: membership alone (a `viewer`) is not enough.
       await assertWorkspaceWriteRole(ctx.db, userId, input.workspaceId);
 
-      // 2. Verify the transcript exists and belongs to this workspace.
-      const transcript = await ctx.db.transcriptionSession.findUnique({
-        where: { id: input.transcriptionSessionId },
-        select: { id: true, workspaceId: true },
-      });
-      if (!transcript) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Transcription session not found",
-        });
-      }
+      // 2. The transcript must exist and the caller must be able to edit it
+      //    (the transcription resolver). A workspace write role is not enough
+      //    by itself: a restricted meeting, or one in a restricted project,
+      //    is not theirs to re-embed.
+      const transcript = await assertTranscriptionAccess(
+        ctx.db,
+        userId,
+        input.transcriptionSessionId,
+        "edit",
+      );
       if (transcript.workspaceId !== input.workspaceId) {
         throw new TRPCError({
           code: "FORBIDDEN",

@@ -30,7 +30,7 @@ import { formatDecisionLabel } from "~/lib/decision-label";
 import { parseEvidence, type DecisionEvidenceTurn } from "~/lib/decision-evidence";
 // Imported from the resolver module rather than the access barrel: the
 // barrel pulls in the Prisma singleton at module load.
-import { canEditDecision, getDecisionAccess } from "~/server/services/access/resolvers/decisionResolver";
+import { canEditDecision, getDecisionAccess, hideDecisionChainOutside } from "~/server/services/access/resolvers/decisionResolver";
 import { buildActionEditWhere } from "~/server/services/access/resolvers/actionResolver";
 import type { Principal } from "~/server/services/access/principal";
 import type { TranscriptionForAccess } from "~/server/services/access/resolvers/transcriptionResolver";
@@ -549,6 +549,8 @@ export const decisionListSelect = {
     },
   },
   transcriptionSession: { select: { id: true, title: true } },
+  // Read through `hideDecisionChainOutside`: the successor can sit behind a
+  // different audience than the row (a restricted meeting, ADR-0092).
   supersededBy: { select: { id: true, number: true } },
   // Names who logged an AGENT row: Zoe, or the External agent / Assistant.
   createdBy: { select: { name: true, isAgent: true } },
@@ -649,7 +651,7 @@ export async function listForWorkspace(
     },
     orderBy: [{ decidedAt: { sort: "desc", nulls: "last" } }, { number: "desc" }],
     ...(filter.limit !== undefined ? { take: filter.limit } : {}),
-  });
+  }).then((found) => hideDecisionChainOutside(db, accessWhere, found));
   const waiting = await summariseWaitingOn(db, rows, filter.viewerUserId ?? null);
   return rows.map(({ approvers: _approvers, ...row }) => ({
     ...row,
@@ -1696,7 +1698,7 @@ export async function listForFeature(
     },
     select: { ...decisionListSelect, links: decisionGroupLinksSelect },
     orderBy: [{ number: "asc" }],
-  });
+  }).then((found) => hideDecisionChainOutside(db, accessWhere, found));
   return rows.map((row) => ({
     ...row,
     // The scope of this feature the decision is linked to, for the row's tag.
@@ -1757,7 +1759,7 @@ export async function listForAdr(
     where: { AND: [accessWhere, { adrDocumentId }] },
     select: decisionListSelect,
     orderBy: [{ number: "asc" }],
-  });
+  }).then((found) => hideDecisionChainOutside(db, accessWhere, found));
   return rows.map((row) => ({
     ...row,
     tags: row.tags.map((t) => t.tag),
