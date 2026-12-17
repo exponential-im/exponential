@@ -4,6 +4,12 @@ import { LIVE_RUN_STATUSES, NO_RUN_KANBAN_STATES, RUN_ELIGIBLE_AGENT_WHERE } fro
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
+export interface QueuedRun {
+  id: string;
+  agentId: string;
+  executor: "MASTRA" | "LOCAL_CLI";
+}
+
 /**
  * Assignment starts an Agent run (ADR-0067, Agent PRD D3). Called from every
  * assignment path (`action.assign`, `bulkAssign`, the run tool `reassign-action`)
@@ -97,6 +103,23 @@ async function createRunOrCoalesce(
     }
     throw error;
   }
+}
+
+/**
+ * Start a run that continues from one that ended: `predecessorId` gives it
+ * that run's summary, `wakeCommentId` the comment that asks for more. Null
+ * when the agent was retired, or when it already has a live run on the Action.
+ */
+export async function startSuccessorRun(
+  db: Db,
+  input: { actionId: string; agentId: string; requestedById: string; predecessorId: string; wakeCommentId: string },
+): Promise<QueuedRun | null> {
+  const agent = await db.externalAgent.findFirst({
+    where: { id: input.agentId, ...RUN_ELIGIBLE_AGENT_WHERE },
+    select: { executor: true },
+  });
+  if (!agent) return null;
+  return createRunOrCoalesce(db, { ...input, executor: agent.executor });
 }
 
 /**

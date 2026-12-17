@@ -13,6 +13,8 @@ const createActionMock = vi.fn();
 vi.mock("~/server/services/actions/createAction", () => ({
   createAction: (...args: unknown[]) => createActionMock(...args),
 }));
+// The follow-up path has its own tests (followUpMention.test.ts).
+vi.mock("~/server/services/actions/comments", () => ({ createActionComment: vi.fn() }));
 const enqueueMock = vi.fn();
 vi.mock("~/server/services/agentRuns/enqueue", () => ({
   enqueueAgentRunsForAssignees: (...args: unknown[]) => enqueueMock(...args),
