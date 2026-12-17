@@ -50,6 +50,10 @@ can operate the same wiki").
 - Folder access for coding work (assign a ticket, it edits a repo) is excluded and needs its
   own decision: Action text written by teammates would become commands on the owner's machine.
 - Quality and limits are the vendor's: we cannot meter cost or enforce models, only record them.
+- The owner can name the model for assigned runs (decided 2026-12-14, ticket #1099): a nullable
+  `ExternalAgent.localModel`, returned by `agentRun.claim` as `model`. The shell passes it as one
+  argument, `--model=<name>`, without validation, and passes no `--model` when it is null. A name
+  the CLI refuses fails the run with the CLI's own message.
 
 ## Rejected
 

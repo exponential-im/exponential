@@ -1094,14 +1094,9 @@ mod tests {
         };
         let mut session = ClaudeCode::default().run_turn(request).expect("the CLI starts");
         let mut events = Vec::new();
-        loop {
-            match session.next(Duration::from_secs(60)) {
-                Next::Event(event) => {
-                    println!("{event:?}");
-                    events.push(event);
-                }
-                Next::Idle | Next::Closed => break,
-            }
+        while let Next::Event(event) = session.next(Duration::from_secs(60)) {
+            println!("{event:?}");
+            events.push(event);
         }
         let _ = std::fs::remove_dir_all(&root);
         let error = events
