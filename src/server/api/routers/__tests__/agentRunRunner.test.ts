@@ -539,7 +539,10 @@ describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix ro
       },
     });
     db.agentRun.findFirst.mockImplementation((() => Promise.resolve({ ...row })) as never);
-    db.agentRun.findUniqueOrThrow.mockResolvedValue(briefRow as never);
+    db.agentRun.findUniqueOrThrow.mockResolvedValue({
+      ...briefRow,
+      action: { ...briefRow.action, source: "matrix", sourceType: "matrix_thread", workspace: { name: "Acme" } },
+    } as never);
     db.agentRun.findUnique.mockImplementation((() => Promise.resolve(roomRun())) as never);
     db.agentRun.updateMany.mockImplementation(((args: { where: { status?: string }; data: Record<string, unknown> }) => {
       if (args.where.status && args.where.status !== row.status) return Promise.resolve({ count: 0 });
@@ -552,7 +555,12 @@ describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix ro
     db.matrixRoomOutbox.create.mockResolvedValue({ id: "row-1" } as never);
 
     const key = runner(db);
-    expect((await key.agentRun.claim({ runnerId: RUNNER }))?.id).toBe(RUN);
+    const claimed = await key.agentRun.claim({ runnerId: RUNNER });
+    expect(claimed?.id).toBe(RUN);
+    // The runner knows a Room run by its source (no wiki), and the brief carries the room's rules.
+    expect(claimed?.action.source).toBe("matrix");
+    expect(claimed?.messages.at(-1)?.content).toContain("This question came from a Matrix team room.");
+    expect(claimed?.messages.at(-1)?.content).toContain('Use data from the workspace "Acme" only.');
     // The claim: the room's ⏳ becomes 👀.
     expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith({
       data: { runId: RUN, actionId: ACTION, ...PLACE, kind: "claimed", body: null },

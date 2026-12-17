@@ -20,6 +20,19 @@ pub struct Message {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ClaimedAction {
     pub name: String,
+    /// Where the Action came from. `"matrix"` is a Room run (ADR-0094): its
+    /// answer goes to a whole Matrix room. An app from before the field sends
+    /// nothing: `None`.
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+impl ClaimedAction {
+    /// A Room run's answer is read by everyone in the room, so it never gets
+    /// the owner's local wiki.
+    pub fn is_room_run(&self) -> bool {
+        self.source.as_deref() == Some("matrix")
+    }
 }
 
 /// A run this runner now holds.

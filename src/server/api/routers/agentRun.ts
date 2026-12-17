@@ -292,6 +292,12 @@ export const agentRunRouter = createTRPCRouter({
             workspaceId: run.action.workspaceId,
             projectId: run.action.projectId,
             project: run.action.project,
+            /**
+             * Where the Action came from. A runner treats `"matrix"` as a
+             * Room run (ADR-0094): the whole room reads its answer, so the
+             * desktop runner gives it no local wiki.
+             */
+            source: run.action.source,
           },
           owner: run.agent.owner,
           /** The persona, the scope's AI instructions and the brief, as the hosted executor sends them. */
