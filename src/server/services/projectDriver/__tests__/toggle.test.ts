@@ -90,7 +90,7 @@ describe("enableDriver", () => {
     // First read (eligibility) sees the caller as DRI; the read under the lock does not.
     db.project.findUnique
       .mockResolvedValueOnce({ id: PROJECT, driId: DRI, status: "ACTIVE", workspaceId: WS } as any)
-      .mockResolvedValueOnce({ driId: OTHER, status: "ACTIVE" } as any);
+      .mockResolvedValueOnce({ driId: OTHER, status: "ACTIVE", workspaceId: WS } as any);
     await expect(enableDriver(db, DRI, PROJECT)).rejects.toThrow(/Only the project's DRI/);
     expect(db.$queryRaw).toHaveBeenCalled();
     expect(db.projectDriver.upsert).not.toHaveBeenCalled();
@@ -101,6 +101,14 @@ describe("enableDriver", () => {
       .mockResolvedValueOnce(MAX_DRIVEN_PROJECTS - 1)
       .mockResolvedValueOnce(MAX_DRIVEN_PROJECTS);
     await expect(enableDriver(db, DRI, PROJECT)).rejects.toThrow(/most for one person/);
+    expect(db.projectDriver.upsert).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the project moved workspace while the request was in flight", async () => {
+    db.project.findUnique
+      .mockResolvedValueOnce({ id: PROJECT, driId: DRI, status: "ACTIVE", workspaceId: WS } as any)
+      .mockResolvedValueOnce({ driId: DRI, status: "ACTIVE", workspaceId: "ws-2" } as any);
+    await expect(enableDriver(db, DRI, PROJECT)).rejects.toThrow(/moved to another workspace/);
     expect(db.projectDriver.upsert).not.toHaveBeenCalled();
   });
 

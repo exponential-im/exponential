@@ -1,6 +1,6 @@
 /**
- * A DRI change turns the project driver off, cancels its open questions and
- * tells the new DRI.
+ * A DRI change or a workspace move turns the project driver off and cancels
+ * its open questions; a DRI change tells the new DRI.
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -15,25 +15,22 @@ vi.mock("~/server/services/notifications/emit/emitNotification", () => ({
   emitNotification: vi.fn(),
 }));
 
-import { onDriChange, onProjectWorkspaceMove } from "../onDriChange";
+import { notifyDriChanged, turnDriverOff } from "../onDriChange";
 
 const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
 
 beforeEach(() => {
   mockReset(db);
   emitAfterResponse.mockReset();
-  /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
-  db.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) => fn(db)) as any);
   db.driverQuestion.updateMany.mockResolvedValue({ count: 0 });
   db.$queryRaw.mockResolvedValue([]);
 });
 
-describe("onDriChange", () => {
-  it("turns an enabled driver off, cancels open questions and tells the new DRI", async () => {
+describe("turnDriverOff", () => {
+  it("turns an enabled driver off under the project lock and cancels open questions", async () => {
     db.projectDriver.updateMany.mockResolvedValue({ count: 1 });
-    await expect(
-      onDriChange(db, { projectId: "p1", previousDriId: "old", newDriId: "new" }),
-    ).resolves.toBe(true);
+    await expect(turnDriverOff(db, "p1", "dri_changed")).resolves.toBe(true);
+    expect(db.$queryRaw).toHaveBeenCalled();
     expect(db.projectDriver.updateMany).toHaveBeenCalledWith({
       where: { projectId: "p1", enabled: true },
       data: { enabled: false, pausedReason: "dri_changed" },
@@ -42,40 +39,31 @@ describe("onDriChange", () => {
       where: { projectId: "p1", status: { in: ["OPEN", "PARK_PROPOSED"] } },
       data: { status: "CANCELLED" },
     });
-    expect(emitAfterResponse).toHaveBeenCalledTimes(1);
   });
 
-  it("does nothing when no driver is on", async () => {
-    db.projectDriver.updateMany.mockResolvedValue({ count: 0 });
-    await expect(
-      onDriChange(db, { projectId: "p1", previousDriId: "old", newDriId: "new" }),
-    ).resolves.toBe(false);
-    expect(db.driverQuestion.updateMany).not.toHaveBeenCalled();
-    expect(emitAfterResponse).not.toHaveBeenCalled();
-  });
-
-  it("does nothing when the DRI did not change", async () => {
-    await expect(
-      onDriChange(db, { projectId: "p1", previousDriId: "same", newDriId: "same" }),
-    ).resolves.toBe(false);
-    expect(db.$transaction).not.toHaveBeenCalled();
-  });
-
-  it("tells nobody when the DRI was removed", async () => {
+  it("records a workspace move as not eligible", async () => {
     db.projectDriver.updateMany.mockResolvedValue({ count: 1 });
-    await onDriChange(db, { projectId: "p1", previousDriId: "old", newDriId: null });
-    expect(emitAfterResponse).not.toHaveBeenCalled();
+    await turnDriverOff(db, "p1", "not_eligible");
+    expect(db.projectDriver.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { enabled: false, pausedReason: "not_eligible" } }),
+    );
+  });
+
+  it("does nothing more when no driver is on", async () => {
+    db.projectDriver.updateMany.mockResolvedValue({ count: 0 });
+    await expect(turnDriverOff(db, "p1", "dri_changed")).resolves.toBe(false);
+    expect(db.driverQuestion.updateMany).not.toHaveBeenCalled();
   });
 });
 
-describe("onProjectWorkspaceMove", () => {
-  it("turns an enabled driver off as not eligible and cancels open questions", async () => {
-    db.projectDriver.updateMany.mockResolvedValue({ count: 1 });
-    await expect(onProjectWorkspaceMove(db, "p1")).resolves.toBe(true);
-    expect(db.projectDriver.updateMany).toHaveBeenCalledWith({
-      where: { projectId: "p1", enabled: true },
-      data: { enabled: false, pausedReason: "not_eligible" },
-    });
-    expect(db.driverQuestion.updateMany).toHaveBeenCalled();
+describe("notifyDriChanged", () => {
+  it("tells the new DRI", () => {
+    notifyDriChanged(db, { projectId: "p1", previousDriId: "old", newDriId: "new" });
+    expect(emitAfterResponse).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells nobody when the DRI was removed", () => {
+    notifyDriChanged(db, { projectId: "p1", previousDriId: "old", newDriId: null });
+    expect(emitAfterResponse).not.toHaveBeenCalled();
   });
 });

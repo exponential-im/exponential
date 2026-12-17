@@ -104,10 +104,14 @@ export async function enableDriver(db: Db, userId: string, projectId: string) {
     await lockProject(tx, projectId);
     const current = await tx.project.findUnique({
       where: { id: projectId },
-      select: { driId: true, status: true },
+      select: { driId: true, status: true, workspaceId: true },
     });
     if (current?.driId !== userId) refuse("Only the project's DRI can turn on the driver.");
     if (current.status !== "ACTIVE") refuse("The driver works only on an active project.");
+    // The Assistant's membership was checked for this workspace: a move since then refuses.
+    if (current.workspaceId !== workspaceId) {
+      refuse("The project moved to another workspace. Try again.");
+    }
     // The 10-project limit, counted again under a lock on the DRI's user row so
     // two enables on different projects cannot both pass it.
     await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;

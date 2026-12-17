@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { onDriChange, onProjectWorkspaceMove } from "~/server/services/projectDriver/onDriChange";
+import { notifyDriChanged, turnDriverOff } from "~/server/services/projectDriver/onDriChange";
 import { PILLAR_CATEGORY } from "~/types/tag";
 import { syncProjectCeremonies } from "~/server/services/ceremonies/projectCeremonies";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
@@ -678,6 +678,9 @@ export const projectRouter = createTRPCRouter({
       // project row and its meetings move together or not at all.
       const movesWorkspace =
         workspaceId !== undefined && workspaceId !== (priorProject?.workspaceId ?? null);
+      const driChanged =
+        driId !== undefined && priorProject != null && (driId ?? null) !== priorProject.driId;
+      let driverOffForNewDri = false;
       const updated = await ctx.db.$transaction(async (tx) => {
         const row = await tx.project.update({
           where: { id },
@@ -720,16 +723,18 @@ export const projectRouter = createTRPCRouter({
         if (movesWorkspace) {
           await rehomeProjectMeetings(tx, { projectId: id, workspaceId: row.workspaceId ?? null });
         }
+        // A new DRI, or a move to another workspace, turns the project driver
+        // off in this same transaction (feature "Project driver").
+        if (driChanged) {
+          driverOffForNewDri = await turnDriverOff(tx, id, "dri_changed");
+        } else if (movesWorkspace) {
+          await turnDriverOff(tx, id, "not_eligible");
+        }
         return row;
       });
 
-      // A move to another workspace turns the project driver off (feature "Project driver").
-      if (movesWorkspace) {
-        await onProjectWorkspaceMove(ctx.db, id);
-      }
-      // A new DRI turns the project driver off (feature "Project driver").
-      if (driId !== undefined && priorProject && (driId ?? null) !== priorProject.driId) {
-        await onDriChange(ctx.db, { projectId: id, previousDriId: priorProject.driId, newDriId: driId ?? null });
+      if (driverOffForNewDri && priorProject) {
+        notifyDriChanged(ctx.db, { projectId: id, previousDriId: priorProject.driId, newDriId: driId ?? null });
       }
 
       // Record a milestone activity event when a project is newly completed.
