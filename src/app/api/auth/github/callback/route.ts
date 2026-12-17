@@ -14,11 +14,27 @@ import {
   resolveInstallReturnPath,
   resolveInstallTarget,
 } from "~/server/services/github/installReturn";
+import {
+  GITHUB_INSTALL_CALLBACK_PATH,
+  GITHUB_INSTALL_COOKIE,
+  GITHUB_INSTALL_COOKIE_MAX_AGE_SECONDS,
+  GITHUB_INSTALL_COOKIE_PATH,
+  buildInstallAuthorizeUrl,
+  decodePendingInstall,
+  encodePendingInstall,
+  getGithubAppOAuthClient,
+  installStateMatches,
+  isInstallationId,
+  userCanAccessInstallation,
+} from "~/server/services/github/installVerification";
+import { getProjectAccess, canEditProject } from "~/server/services/access";
 
 const callbackSchema = z.object({
-  installation_id: z.string(),
+  // Absent on the way back from GitHub's OAuth step; the cookie carries it then.
+  installation_id: z.string().optional(),
   setup_action: z.enum(["install", "update"]).optional(),
   state: z.string().optional(),
+  code: z.string().optional(),
   error: z.string().optional(),
   error_description: z.string().optional(),
 });
@@ -51,11 +67,27 @@ function accountErrorUrl(message: string): string {
   return `${BASE_URL}/settings/integrations?error=${encodeURIComponent(message)}`;
 }
 
+/**
+ * Every way out of the flow drops the cookie, so a nonce is used once. Only
+ * the step to GitHub's OAuth page keeps it.
+ */
+function leave(target: string): NextResponse {
+  const response = NextResponse.redirect(target);
+  response.cookies.set(GITHUB_INSTALL_COOKIE, "", {
+    path: GITHUB_INSTALL_COOKIE_PATH,
+    maxAge: 0,
+  });
+  return response;
+}
+
 export async function GET(request: NextRequest) {
   const isDev = process.env.NODE_ENV !== "production";
   // One id for the whole request, so the catch block's log lines can be matched
   // to the ones above them.
   const requestId = crypto.randomUUID().slice(0, 8);
+  // The installation this request marked as being processed. The URL does not
+  // name it on the way back from GitHub's OAuth step.
+  let claimedInstallation: string | undefined;
   try {
     if (isDev) {
       console.log(
@@ -80,15 +112,13 @@ export async function GET(request: NextRequest) {
     const session = await auth();
 
     if (!session?.user?.id) {
-      return NextResponse.redirect(
-        `${BASE_URL}/auth/signin?error=unauthorized`,
-      );
+      return leave(`${BASE_URL}/auth/signin?error=unauthorized`);
     }
 
     // L1 prerequisite: without the GitHub App env the SDK can't mint an
     // installation token. Degrade gracefully instead of throwing a 500.
     if (!isGithubAppConfigured()) {
-      return NextResponse.redirect(
+      return leave(
         (await workspaceReturnUrl(
           url.searchParams.get("state"),
           session.user.id,
@@ -112,15 +142,86 @@ export async function GET(request: NextRequest) {
     // GitHub reports a refused or failed install as `error`, usually with no
     // installation_id, so this is checked before the schema requires one.
     if (params.error) {
-      return NextResponse.redirect(
+      return leave(
         (await workspaceReturnUrl(params.state, session.user.id, "failed")) ??
           accountErrorUrl("GitHub reported that the install did not complete"),
       );
     }
 
     const validatedParams = callbackSchema.parse(params);
+    const { state } = validatedParams;
 
-    const { installation_id, state } = validatedParams;
+    const sessionUserId = session.user.id;
+    const refuse = async (message: string) =>
+      leave(
+        (await workspaceReturnUrl(state, sessionUserId, "failed")) ??
+          accountErrorUrl(message),
+      );
+
+    // 1. The install must have been started here, by this user, in this
+    //    browser. An `installation_id` that arrives any other way is ignored.
+    const pending = decodePendingInstall(
+      request.cookies.get(GITHUB_INSTALL_COOKIE)?.value,
+    );
+    if (!installStateMatches(pending, state, session.user.id)) {
+      return leave(
+        accountErrorUrl("Start the GitHub connection from Exponential and try again"),
+      );
+    }
+
+    const installation_id =
+      validatedParams.installation_id ?? pending.installationId;
+    const setupAction = validatedParams.setup_action ?? pending.setupAction;
+    if (!isInstallationId(installation_id)) {
+      return refuse("GitHub reported that the install did not complete");
+    }
+
+    // 2. GitHub must confirm that this person can reach the installation.
+    const oauthClient = getGithubAppOAuthClient();
+    if (!oauthClient) {
+      console.error(
+        `[GitHub Callback ${requestId}] GITHUB_APP_CLIENT_ID / GITHUB_APP_CLIENT_SECRET are not set: refusing the install`,
+      );
+      return refuse("GitHub isn't fully set up on this deployment yet");
+    }
+    const callbackUrl = `${BASE_URL}${GITHUB_INSTALL_CALLBACK_PATH}`;
+    if (!validatedParams.code) {
+      const response = NextResponse.redirect(
+        buildInstallAuthorizeUrl({
+          clientId: oauthClient.clientId,
+          redirectUri: callbackUrl,
+          state: state!,
+        }),
+      );
+      response.cookies.set(
+        GITHUB_INSTALL_COOKIE,
+        encodePendingInstall({
+          ...pending,
+          installationId: installation_id,
+          setupAction,
+        }),
+        {
+          httpOnly: true,
+          secure: process.env.NODE_ENV === "production",
+          sameSite: "lax",
+          path: GITHUB_INSTALL_COOKIE_PATH,
+          maxAge: GITHUB_INSTALL_COOKIE_MAX_AGE_SECONDS,
+        },
+      );
+      return response;
+    }
+    const mayUseInstallation = await userCanAccessInstallation({
+      code: validatedParams.code,
+      installationId: installation_id,
+      clientId: oauthClient.clientId,
+      clientSecret: oauthClient.clientSecret,
+      // We asked for the code ourselves only when the cookie holds the id;
+      // otherwise GitHub issued it as part of the install, with no redirect_uri.
+      redirectUri: pending.installationId ? callbackUrl : undefined,
+    });
+    if (!mayUseInstallation) {
+      return refuse("Your GitHub account can't use that installation");
+    }
 
     // Check if this installation has already been processed
     if (processedInstallations.has(installation_id)) {
@@ -143,22 +244,21 @@ export async function GET(request: NextRequest) {
           );
         }
       }
-      return NextResponse.redirect(redirectUrl);
+      return leave(redirectUrl);
     }
 
     // Mark this installation as being processed
     processedInstallations.add(installation_id);
+    claimedInstallation = installation_id;
 
     // Parse state to get project / workspace context if provided
     let projectId: string | undefined = undefined;
     let workspaceId: string | undefined = undefined;
-    let userId: string | null = null;
     if (state) {
       try {
         const stateData = JSON.parse(Buffer.from(state, "base64").toString());
         projectId = stateData.projectId || undefined;
         workspaceId = stateData.workspaceId || undefined;
-        userId = stateData.userId || null;
       } catch (error) {
         console.error("Failed to parse state:", error);
       }
@@ -221,13 +321,11 @@ export async function GET(request: NextRequest) {
       );
       if (target.status === "not_member") {
         processedInstallations.delete(installation_id);
-        return NextResponse.redirect(
-          accountErrorUrl("Not a member of the target workspace"),
-        );
+        return leave(accountErrorUrl("Not a member of the target workspace"));
       }
       if (target.status === "forbidden") {
         processedInstallations.delete(installation_id);
-        return NextResponse.redirect(
+        return leave(
           `${BASE_URL}${workspaceGithubSettingsPath(target.slug, "forbidden")}`,
         );
       }
@@ -249,15 +347,24 @@ export async function GET(request: NextRequest) {
       // Back to the workspace the install was started from. `/integrations`
       // carries no workspace, so it showed the default workspace's repositories
       // instead of the one that was just connected.
-      return NextResponse.redirect(
+      return leave(
         `${BASE_URL}${workspaceGithubSettingsPath(
           target.slug,
-          validatedParams.setup_action === "update" ? "updated" : "connected",
+          setupAction === "update" ? "updated" : "connected",
         )}`,
       );
     }
 
-    // ── Legacy project connect flow (unchanged) ────────────────────────────
+    // ── Legacy project connect flow ────────────────────────────────────────
+    // The project id comes from the query string, so check it like any input.
+    if (projectId) {
+      const access = await getProjectAccess(db, session.user.id, projectId);
+      if (!canEditProject(access)) {
+        processedInstallations.delete(installation_id);
+        return leave(accountErrorUrl("You can't connect GitHub to that project"));
+      }
+    }
+
     // Create GitHub integration using the service
     const integration = await githubIntegrationService.createGitHubIntegration(
       session.user.id,
@@ -277,36 +384,11 @@ export async function GET(request: NextRequest) {
     let redirectUrl: string;
 
     if (projectId) {
-      // For project-specific integrations, include github_auth data for repository selection
-      const githubAuthData = {
-        accessToken: access_token,
-        scopes: installationData.permissions
-          ? Object.keys(installationData.permissions)
-          : [],
-        githubUser: {
-          login: githubUser?.name,
-          url: githubUser?.html_url ? githubUser.html_url : "",
-          html_url: githubUser?.html_url || "",
-        },
-        availableRepositories: repositories.map((repo: any) => ({
-          id: repo.id,
-          name: repo.name,
-          full_name: repo.full_name,
-          html_url: repo.html_url,
-          private: repo.private,
-          language: repo.language,
-          description: repo.description,
-          permissions: repo.permissions,
-        })),
-        integrationId: integration.id,
-        projectId,
-        userId: userId,
-      };
-
-      const githubAuthParam = Buffer.from(
-        JSON.stringify(githubAuthData),
-      ).toString("base64");
-      redirectUrl = `${BASE_URL}/projects/${projectId}?tab=workflows&github_auth=${encodeURIComponent(githubAuthParam)}`;
+      // Only the integration's id goes back to the page. It reads the
+      // repositories to choose from, and saves the choice, through
+      // /api/auth/github/complete, which checks that the integration is the
+      // caller's. No token leaves the server.
+      redirectUrl = `${BASE_URL}/projects/${projectId}?tab=workflows&github_integration=${encodeURIComponent(integration.id)}`;
     } else {
       redirectUrl = `${BASE_URL}/settings/integrations`;
     }
@@ -316,19 +398,16 @@ export async function GET(request: NextRequest) {
       processedInstallations.delete(installation_id);
     }, 60000); // Clean up after 1 minute
 
-    return NextResponse.redirect(redirectUrl);
+    return leave(redirectUrl);
   } catch (error) {
     console.error(
       `[GitHub Callback ${requestId}] OAuth callback error:`,
       error,
     );
 
-    // Clean up processed installation on error
-    const url = new URL(request.url);
-    const installation_id = url.searchParams.get("installation_id");
-    if (installation_id && processedInstallations.has(installation_id)) {
-      processedInstallations.delete(installation_id);
-    }
+    // Let the person try again: without this, the next attempt would count as
+    // a repeat of this one and save nothing.
+    if (claimedInstallation) processedInstallations.delete(claimedInstallation);
 
     // A workspace install goes back to its workspace with a fixed "failed"
     // notice; the detail stays in the log above. Looking the workspace up can
@@ -338,12 +417,12 @@ export async function GET(request: NextRequest) {
       const session = await auth();
       const workspaceUrl = session?.user?.id
         ? await workspaceReturnUrl(
-            url.searchParams.get("state"),
+            new URL(request.url).searchParams.get("state"),
             session.user.id,
             "failed",
           )
         : null;
-      if (workspaceUrl) return NextResponse.redirect(workspaceUrl);
+      if (workspaceUrl) return leave(workspaceUrl);
     } catch (lookupError) {
       console.error(
         `[GitHub Callback ${requestId}] Could not resolve the workspace to return to:`,
@@ -352,8 +431,6 @@ export async function GET(request: NextRequest) {
     }
 
     // The exception is logged above; its text is not shown to the user.
-    return NextResponse.redirect(
-      accountErrorUrl("GitHub couldn't be connected. Please try again."),
-    );
+    return leave(accountErrorUrl("GitHub couldn't be connected. Please try again."));
   }
 }

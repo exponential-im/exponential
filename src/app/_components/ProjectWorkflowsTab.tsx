@@ -106,21 +106,32 @@ export function ProjectWorkflowsTab({ projectId }: ProjectWorkflowsTabProps) {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const urlParams = new URLSearchParams(window.location.search);
-      const githubAuth = urlParams.get("github_auth");
+      const integrationId = urlParams.get("github_integration");
 
-      if (githubAuth) {
-        try {
-          const authData = JSON.parse(atob(githubAuth));
-          setGithubAuthData(authData);
-          setGithubRepoModalOpened(true);
+      if (integrationId) {
+        // Clean URL
+        const url = new URL(window.location.href);
+        url.searchParams.delete("github_integration");
+        window.history.replaceState({}, "", url.toString());
 
-          // Clean URL
-          const url = new URL(window.location.href);
-          url.searchParams.delete("github_auth");
-          window.history.replaceState({}, "", url.toString());
-        } catch (error) {
-          console.error("Failed to parse GitHub auth data:", error);
-        }
+        // The server answers only for the caller's own integration.
+        void fetch(
+          `/api/auth/github/complete?integrationId=${encodeURIComponent(integrationId)}`,
+        )
+          .then(async (response) => {
+            if (!response.ok) throw new Error("Could not load repositories");
+            setGithubAuthData(await response.json());
+            setGithubRepoModalOpened(true);
+          })
+          .catch((error) => {
+            console.error("Failed to load GitHub repositories:", error);
+            notifications.show({
+              title: "Connection Failed",
+              message: "Could not load the repositories for this GitHub connection.",
+              color: "red",
+              icon: <IconAlertCircle size={16} />,
+            });
+          });
       }
     }
   }, []);
@@ -280,7 +291,7 @@ export function ProjectWorkflowsTab({ projectId }: ProjectWorkflowsTabProps) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          authToken: btoa(JSON.stringify(githubAuthData)),
+          integrationId: githubAuthData.integrationId,
           repositoryId: selectedRepositoryId,
         }),
       });

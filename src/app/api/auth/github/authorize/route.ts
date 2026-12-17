@@ -2,6 +2,13 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { auth } from "~/server/auth";
 import { isGithubAppConfigured } from "~/server/services/github/connectionState";
+import {
+  GITHUB_INSTALL_COOKIE,
+  GITHUB_INSTALL_COOKIE_MAX_AGE_SECONDS,
+  GITHUB_INSTALL_COOKIE_PATH,
+  encodePendingInstall,
+  newInstallNonce,
+} from "~/server/services/github/installVerification";
 import { z } from "zod";
 
 const authorizeSchema = z.object({
@@ -42,6 +49,9 @@ export async function GET(request: NextRequest) {
 
     // Create state parameter to maintain context. `workspaceId` is what makes
     // the install round-trip back to the originating workspace (ADR-0020).
+    // The nonce ties the callback to this browser: it also goes in an httpOnly
+    // cookie, and the callback requires the two to match.
+    const nonce = newInstallNonce();
     const state = Buffer.from(
       JSON.stringify({
         userId: session.user.id,
@@ -49,6 +59,7 @@ export async function GET(request: NextRequest) {
         workspaceId,
         redirectUrl,
         timestamp: Date.now(),
+        nonce,
       }),
     ).toString("base64");
 
@@ -60,7 +71,20 @@ export async function GET(request: NextRequest) {
     installUrl.searchParams.set("state", state);
 
     // The install round-trips back to our setup-url (the callback route).
-    return NextResponse.redirect(installUrl.toString());
+    const response = NextResponse.redirect(installUrl.toString());
+    response.cookies.set(
+      GITHUB_INSTALL_COOKIE,
+      encodePendingInstall({ nonce, userId: session.user.id }),
+      {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        // Lax still rides GitHub's top-level redirect back to the callback.
+        sameSite: "lax",
+        path: GITHUB_INSTALL_COOKIE_PATH,
+        maxAge: GITHUB_INSTALL_COOKIE_MAX_AGE_SECONDS,
+      },
+    );
+    return response;
   } catch (error) {
     console.error("GitHub OAuth authorization error:", error);
     return NextResponse.json(
