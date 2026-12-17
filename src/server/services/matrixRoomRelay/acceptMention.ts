@@ -4,7 +4,7 @@ import { z } from "zod";
 import { createAction } from "~/server/services/actions/createAction";
 import { enqueueAgentRunsForAssignees } from "~/server/services/agentRuns/enqueue";
 import { ensureAssistantForUser } from "~/server/services/assistant/ensureAssistant";
-import { MATRIX_CHANNEL_PROVIDER } from "~/server/services/matrix/constants";
+import { MATRIX_CHANNEL_PROVIDER, MATRIX_ROOM_ID_PATTERN } from "~/server/services/matrix/constants";
 import { SHARED_MATRIX_INTEGRATION_WHERE } from "~/server/utils/matrixGatewayIntegration";
 import { ASSISTANT_LINK_KIND, ROOM_ACTION_SOURCE, ROOM_ACTION_SOURCE_TYPE } from "./constants";
 import { recordRoomRunChange, roomActionUrl } from "./outbox";
@@ -16,7 +16,7 @@ const EVENT_ID = z.string().regex(/^\$\S+$/, "a Matrix event ID");
 
 /** What the gateway sends for one `@zoe` mention in a room. */
 export const roomMentionSchema = z.object({
-  roomId: z.string().regex(/^!\S+:\S+$/, "a Matrix room ID"),
+  roomId: z.string().regex(MATRIX_ROOM_ID_PATTERN, "a Matrix room ID"),
   /** The mention's own event. */
   eventId: EVENT_ID,
   /** The root of the thread the mention is in; absent when the mention starts the thread. */

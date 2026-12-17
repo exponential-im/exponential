@@ -27,7 +27,7 @@ vi.mock("../outbox", async (importOriginal) => ({
   recordRoomRunChange: (...args: unknown[]) => recordMock(...args),
 }));
 
-const { acceptRoomMention, roomActionName } = await import("../acceptMention");
+const { acceptRoomMention, roomActionName, roomMentionSchema } = await import("../acceptMention");
 
 const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
 
@@ -223,6 +223,15 @@ describe("acceptRoomMention", () => {
     const result = await acceptRoomMention(db, MENTION);
     expect(result).toMatchObject({ status: "already_open", actionId: "action-7" });
     expect(enqueueMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("roomMentionSchema", () => {
+  it.each(["!team:syntro.fi", "!31hneApxJ_1o-63DmFrpeq"])("takes the room id %s", (roomId) => {
+    expect(roomMentionSchema.safeParse({ ...MENTION, roomId }).success).toBe(true);
+  });
+  it.each(["#team:syntro.fi", "!", "!a b"])("refuses %s", (roomId) => {
+    expect(roomMentionSchema.safeParse({ ...MENTION, roomId }).success).toBe(false);
   });
 });
 

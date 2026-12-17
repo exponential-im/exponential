@@ -35,3 +35,9 @@ export interface MatrixServerConfig {
  * Integration's provider names the kind of credential. The two namespaces are separate.
  */
 export const MATRIX_CHANNEL_PROVIDER = "matrix";
+
+/**
+ * A Matrix room id. Up to room version 11 it ends in its server
+ * (`!abc:syntro.fi`); from version 12 it is a bare hash with no colon.
+ */
+export const MATRIX_ROOM_ID_PATTERN = /^![^\s!]+$/;
