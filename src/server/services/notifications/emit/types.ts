@@ -28,6 +28,12 @@ export interface AgentRunSubject {
  * owner or admin appoints it, and can withdraw it. Human holders are not
  * notified by this category.
  */
+export interface PositionAssignedSubject {
+  positionId: string;
+  /** Every holder added by this write (people and agents alike); only agents notify. */
+  addedHolderUserIds: string[];
+}
+
 /**
  * Project driver: a change the DRI must know about. V1: `dri_changed`, sent to
  * the new DRI, who can turn the driver on again.
@@ -37,12 +43,6 @@ export interface ProjectDriverSubject {
   /** The one person told. */
   recipientUserId: string;
   reason: "dri_changed";
-}
-
-export interface PositionAssignedSubject {
-  positionId: string;
-  /** Every holder added by this write (people and agents alike); only agents notify. */
-  addedHolderUserIds: string[];
 }
 
 /**

@@ -14,6 +14,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
 
+import { assertWorkspaceRole } from "~/server/services/access/resolvers/workspaceResolver";
 import { isAssistantUser } from "~/server/services/access/assistantLimits";
 import { resolveAssistantForUser } from "~/server/services/assistant/resolveAssistant";
 
@@ -107,6 +108,15 @@ export async function enableDriver(db: Db, userId: string, projectId: string) {
     });
     if (current?.driId !== userId) refuse("Only the project's DRI can turn on the driver.");
     if (current.status !== "ACTIVE") refuse("The driver works only on an active project.");
+    // The 10-project limit, counted again under a lock on the DRI's user row so
+    // two enables on different projects cannot both pass it.
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+    const enabledElsewhere = await tx.projectDriver.count({
+      where: { enabledById: userId, enabled: true, projectId: { not: projectId } },
+    });
+    if (enabledElsewhere >= MAX_DRIVEN_PROJECTS) {
+      refuse(`You already drive ${MAX_DRIVEN_PROJECTS} projects, the most for one person. Turn one off first.`);
+    }
     await ensureDesk(tx, userId, workspaceId, agent.shadowUserId);
     return tx.projectDriver.upsert({
       where: { projectId },
@@ -162,11 +172,10 @@ export async function disableDriver(db: Db, userId: string, projectId: string) {
   if (!project) refuse("This project does not exist.");
   let allowed = project.driId === userId;
   if (!allowed && project.workspaceId) {
-    const membership = await db.workspaceUser.findFirst({
-      where: { userId, workspaceId: project.workspaceId, role: { in: ["owner", "admin"] } },
-      select: { id: true },
-    });
-    allowed = membership != null;
+    allowed = await assertWorkspaceRole(db, userId, project.workspaceId, ["owner", "admin"]).then(
+      () => true,
+      () => false,
+    );
   }
   if (!allowed) refuse("Only the project's DRI or a workspace admin can turn off the driver.");
   if (!project.driver) return null;

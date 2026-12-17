@@ -2,9 +2,14 @@
  * The project driver switch: who may turn it on and off, and why it refuses.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
+
+const assertWorkspaceRole = vi.fn();
+vi.mock("~/server/services/access/resolvers/workspaceResolver", () => ({
+  assertWorkspaceRole: (...args: unknown[]) => assertWorkspaceRole(...args),
+}));
 
 import {
   disableDriver,
@@ -91,6 +96,14 @@ describe("enableDriver", () => {
     expect(db.projectDriver.upsert).not.toHaveBeenCalled();
   });
 
+  it("counts the limit again under the lock", async () => {
+    db.projectDriver.count
+      .mockResolvedValueOnce(MAX_DRIVEN_PROJECTS - 1)
+      .mockResolvedValueOnce(MAX_DRIVEN_PROJECTS);
+    await expect(enableDriver(db, DRI, PROJECT)).rejects.toThrow(/most for one person/);
+    expect(db.projectDriver.upsert).not.toHaveBeenCalled();
+  });
+
   it("refuses an Assistant", async () => {
     db.externalAgent.findFirst.mockResolvedValue({ id: "agent-1" } as any);
     await expect(enableDriver(db, DRI, PROJECT)).rejects.toThrow(/Only a person/);
@@ -139,13 +152,13 @@ describe("disableDriver", () => {
   });
 
   it("lets a workspace admin turn it off", async () => {
-    db.workspaceUser.findFirst.mockResolvedValue({ id: "wu-admin" } as any);
+    assertWorkspaceRole.mockResolvedValue("admin");
     await disableDriver(db, OTHER, PROJECT);
     expect(db.projectDriver.update).toHaveBeenCalled();
   });
 
   it("refuses a member who is neither DRI nor admin", async () => {
-    db.workspaceUser.findFirst.mockResolvedValue(null);
+    assertWorkspaceRole.mockRejectedValue(new Error("FORBIDDEN"));
     await expect(disableDriver(db, OTHER, PROJECT)).rejects.toThrow(/DRI or a workspace admin/);
   });
 
