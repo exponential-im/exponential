@@ -819,7 +819,7 @@ An inbound **Channel link** with `provider: "matrix"` and `kind: "assistant"`. I
 _Avoid_: Room binding (that is the outbound row for posting meeting summaries and decisions).
 
 **Room Action**:
-The **Action** the **Room relay** makes for one Matrix thread and one **Assistant**: `source: "matrix"`, `sourceType: "matrix_thread"`, `sourceId: "<roomId>:<rootEventId>:<assistantId>"`. Created as the sender, assigned to the sender's Assistant; its description holds the thread's messages between random content markers. A **Room run** is an Agent run of a Room Action.
+The **Action** the **Room relay** makes for one Matrix thread and one **Assistant**: `source: "matrix"`, `sourceType: "matrix_thread"`, `sourceId: "<roomId>:<rootEventId>:<assistantId>:<scopeId>"`. Created as the sender, assigned to the sender's Assistant; its description holds the thread's messages between random content markers. A **Room run** is an Agent run of a Room Action.
 _Avoid_: Room task, thread action.
 
 **Room outbox**:

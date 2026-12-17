@@ -24,7 +24,7 @@ const roomRun = {
   agent: { name: "Aria", owner: { name: "James" }, assistant: { name: "Aria" } },
   action: {
     sourceType: "matrix_thread",
-    sourceId: `${ROOM}:$root:asst-1`,
+    sourceId: `${ROOM}:$root:asst-1:proj-1`,
     workspace: { slug: "acme" },
     project: null,
   },

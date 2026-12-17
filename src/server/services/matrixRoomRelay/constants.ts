@@ -7,7 +7,7 @@
 /** `ChannelLink.kind` of an Assistant link: an inbound Matrix row that turns the relay on for one room. */
 export const ASSISTANT_LINK_KIND = "assistant";
 
-/** `Action.sourceType` of a Room Action. `sourceId` is `<roomId>:<rootEventId>:<assistantId>`. */
+/** `Action.sourceType` of a Room Action. `sourceId` is `<roomId>:<rootEventId>:<assistantId>:<scopeId>`. */
 export const ROOM_ACTION_SOURCE_TYPE = "matrix_thread";
 
 /** `Action.source` of a Room Action: the runner reads it to know a room run. */

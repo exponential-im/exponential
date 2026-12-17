@@ -1,4 +1,12 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
+
+/** Constant-time comparison; `timingSafeEqual` throws on a length mismatch. */
+function isSameSecret(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 /**
  * The shared-secret check every gateway-to-app route makes: the header
@@ -14,7 +22,7 @@ export function checkGatewaySecret(request: NextRequest, logTag: string): NextRe
     return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
   }
   const providedSecret = request.headers.get("X-Gateway-Secret");
-  if (!providedSecret || providedSecret !== gatewaySecret) {
+  if (!providedSecret || !isSameSecret(providedSecret, gatewaySecret)) {
     console.warn(`[${logTag}] Invalid or missing gateway secret`);
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

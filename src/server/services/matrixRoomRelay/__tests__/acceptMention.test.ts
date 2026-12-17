@@ -81,7 +81,7 @@ describe("acceptRoomMention", () => {
         source: "matrix",
         sourceType: "matrix_thread",
         // Not in a thread: the mention is the root.
-        sourceId: `${ROOM}:$mention:asst-1`,
+        sourceId: `${ROOM}:$mention:asst-1:proj-1`,
       }),
     );
     expect(enqueueMock).toHaveBeenCalledWith(db, { actionId: "action-1", userIds: ["shadow-aria"], requestedById: "ada" });
@@ -118,11 +118,25 @@ describe("acceptRoomMention", () => {
 
     expect(createActionMock).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ sourceId: `${ROOM}:$root:asst-1` }),
+      expect.objectContaining({ sourceId: `${ROOM}:$root:asst-1:proj-1` }),
     );
     expect(recordMock).toHaveBeenCalledWith(db, expect.objectContaining({
       place: { roomId: ROOM, threadRootEventId: "$root", mentionEventId: "$mention" },
     }));
+  });
+
+  it("starts a new Room Action when the room's link has moved to another scope", async () => {
+    db.channelLink.findFirst.mockResolvedValue({ ...LINK, workspaceId: "ws-2", projectId: null } as never);
+    await acceptRoomMention(db, { ...MENTION, threadRootEventId: "$root" });
+
+    const sourceId = `${ROOM}:$root:asst-1:ws-2`;
+    expect(db.action.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { sourceType: "matrix_thread", sourceId } }),
+    );
+    expect(createActionMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workspaceId: "ws-2", sourceId }),
+    );
   });
 
   it("asks the hosted dispatcher for a kick only when a hosted run was queued", async () => {

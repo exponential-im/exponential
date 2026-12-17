@@ -178,7 +178,12 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
   }
 
   const threadRootEventId = mention.threadRootEventId ?? mention.eventId;
-  const sourceId = roomActionSourceId({ roomId: mention.roomId, threadRootEventId, assistantId: assistant.id });
+  const sourceId = roomActionSourceId({
+    roomId: mention.roomId,
+    threadRootEventId,
+    assistantId: assistant.id,
+    scopeId: link.projectId ?? link.workspaceId,
+  });
 
   const queueRun = async (actionId: string) => {
     const runs = await enqueueAgentRunsForAssignees(db, {
