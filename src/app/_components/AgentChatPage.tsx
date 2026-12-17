@@ -122,7 +122,7 @@ export function AgentChatPage(props: AgentChatPageProps = {}) {
 function AgentChat({ scopeToWorkspace = false }: AgentChatPageProps) {
   const [defaultAgent, setDefaultAgent] = useState<{ id: string; name: string } | null>(null);
   const [loadingConversationId, setLoadingConversationId] = useState<string | null>(null);
-  const { conversationId, loadConversation, clearChat, messages } = useAgentModal();
+  const { conversationId, loadConversation, clearChat, messages, isOpen: isDrawerOpen } = useAgentModal();
   const { workspaceId } = useWorkspace();
   const sidebarWorkspaceId = scopeToWorkspace ? (workspaceId ?? undefined) : undefined;
 
@@ -213,7 +213,7 @@ function AgentChat({ scopeToWorkspace = false }: AgentChatPageProps) {
             <div className="text-text-muted">Loading conversation...</div>
           </div>
         )}
-        <ManyChat defaultAgentId={defaultAgent?.id} />
+        <ManyChat defaultAgentId={defaultAgent?.id} isHidden={isDrawerOpen} />
       </div>
     </div>
   );

@@ -325,13 +325,16 @@ test.describe("microphones", () => {
     await expect.poll(mics).toEqual(["ended", "ended"]);
   });
 
-  test("the full-page chat goes on listening", async ({ page }) => {
+  test("the full-page chat listens until the drawer covers it", async ({ page }) => {
     const mics = await installMicrophones(page);
     await page.goto(`/w/${fixture.workspaceSlug}/agent`);
     await listen(page);
     // Long enough for an effect that would stop them to run.
     await page.waitForTimeout(500);
     expect(await mics()).toEqual(["live", "live"]);
+
+    await page.getByRole("button", { name: "Open Zoe" }).click();
+    await expect.poll(mics).toEqual(["ended", "ended"]);
   });
 });
 
