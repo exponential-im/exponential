@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::driver::{
-    AgentEvent, Driver, DriverInfo, DriverState, McpServer, McpTransport, Next, Session, Stopper, TurnRequest, Usage,
+    AgentEvent, Driver, DriverInfo, DriverState, McpServer, McpTransport, Memory, Next, Session, Stopper, TurnRequest,
+    Usage,
 };
 
 const BINARY: &str = "claude";
@@ -327,10 +328,13 @@ fn allowed_tools(request: &TurnRequest) -> String {
 ///     still finds its own sign-in.
 ///   * `--disable-slash-commands`: no skills.
 ///   * `--no-session-persistence`: the session leaves no transcript in the
-///     user's own session list.
+///     user's own session list. Left out for a conversation, whose next turn
+///     resumes this session. The CLI finds a session by its id and by the
+///     directory it ran in (checked on 2.1.218), so that directory must stay
+///     the same.
 ///
-/// The owner's model, when there is one, goes last as ONE argument,
-/// `--model=<name>`. The name is free text from Settings: as two arguments, a
+/// What comes from outside this file goes last, each as ONE argument:
+/// `--resume=<session id>`, then the owner's model, `--model=<name>`. The name is free text from Settings: as two arguments, a
 /// name that starts with `-` could be read as another flag. In the `=` form
 /// Claude Code reads all of it as the model name (checked on 2.1.218 with
 /// `--model=--dangerously-skip-permissions` and `--model=-h`). No `--model`
@@ -353,10 +357,14 @@ pub(super) fn build_args(request: &TurnRequest, mcp_config_path: &Path, system_p
         "--setting-sources",
         "",
         "--disable-slash-commands",
-        "--no-session-persistence",
     ]
     .iter()
     .map(|arg| (*arg).to_owned())
+    .chain(match &request.memory {
+        Memory::OneTurn => Some("--no-session-persistence".to_owned()),
+        Memory::Keep => None,
+        Memory::Resume(session_id) => Some(format!("--resume={session_id}")),
+    })
     .chain(request.model.as_deref().map(|model| format!("--model={model}")))
     .collect()
 }
@@ -365,6 +373,10 @@ pub(super) fn build_args(request: &TurnRequest, mcp_config_path: &Path, system_p
 /// model, or the account cannot use it. The `result` line that follows has the
 /// CLI's own sentence ("There's an issue with the selected model …").
 const MODEL_NOT_FOUND: &str = "model_not_found";
+
+/// How the CLI begins its only sentence when it cannot find the session it was
+/// to resume. The turn then ends before it starts: exit code 1, no `init` line.
+const NO_SUCH_SESSION: &str = "No conversation found with session ID";
 
 /// Added to the CLI's own sentence, so the owner knows where the name came from.
 const MODEL_REFUSED_HINT: &str = "Check the Model field in Settings \u{2192} Assistant \u{2192} Delegation, or clear it to use Claude Code's default model.";
@@ -454,10 +466,15 @@ impl StreamParser {
         let is_error =
             parsed.get("is_error").and_then(Value::as_bool) == Some(true) || subtype.starts_with("error");
         let result = string_at(parsed, "result");
+        let first_error = parsed.pointer("/errors/0").and_then(Value::as_str);
+        if is_error && first_error.is_some_and(|error| error.starts_with(NO_SUCH_SESSION)) {
+            return vec![AgentEvent::SessionGone];
+        }
         let mut events = Vec::new();
         if is_error {
             let message = string_at(parsed, "error")
                 .or_else(|| result.clone())
+                .or_else(|| first_error.map(str::to_owned))
                 .unwrap_or_else(|| if subtype.is_empty() { "error".to_owned() } else { subtype.to_owned() });
             let message =
                 if self.model_refused { format!("{} {MODEL_REFUSED_HINT}", message.trim_end()) } else { message };
@@ -770,7 +787,12 @@ mod tests {
             cwd: PathBuf::from("/tmp/run/scratch"),
             private_dir: PathBuf::from("/tmp/run"),
             model: None,
+            memory: Memory::OneTurn,
         }
+    }
+
+    fn args_of(request: &TurnRequest) -> Vec<String> {
+        build_args(request, Path::new("/tmp/run/mcp.json"), Path::new("/tmp/run/system-prompt.md"))
     }
 
     #[test]
@@ -985,6 +1007,41 @@ mod tests {
     }
 
     #[test]
+    fn a_conversations_session_is_kept_and_resumed_and_still_locked_down() {
+        let run = args_of(&request());
+        let locked_down = &run[..run.len() - 1];
+        assert_eq!(run.last().map(String::as_str), Some("--no-session-persistence"));
+
+        let first = args_of(&TurnRequest { memory: Memory::Keep, ..request() });
+        assert_eq!(first, locked_down);
+
+        let next = TurnRequest {
+            memory: Memory::Resume("8d1c".to_owned()),
+            model: Some("sonnet".to_owned()),
+            ..request()
+        };
+        let next = args_of(&next);
+        assert_eq!(next[..locked_down.len()], *locked_down);
+        assert_eq!(next[locked_down.len()..], ["--resume=8d1c", "--model=sonnet"]);
+    }
+
+    #[test]
+    fn a_session_the_cli_no_longer_has_is_not_an_error_of_the_turn() {
+        // The whole output of 2.1.218 for `--resume=<an id it does not know>`.
+        let line = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"errors":["No conversation found with session ID: 8d1c"]}"#;
+        let mut parser = StreamParser::default();
+        assert_eq!(parser.feed(line), [AgentEvent::SessionGone]);
+        // So its exit code adds no second message.
+        assert!(parser.saw_done);
+    }
+
+    #[test]
+    fn an_error_that_is_only_in_the_list_is_shown() {
+        let line = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["boom"]}"#;
+        assert_eq!(StreamParser::default().feed(line)[0], AgentEvent::Error("boom".to_owned()));
+    }
+
+    #[test]
     fn a_model_name_that_looks_like_a_flag_stays_the_model_name() {
         for name in ["--dangerously-skip-permissions", "-h", "--tools=Bash"] {
             let request = TurnRequest { model: Some(name.to_owned()), ..request() };
@@ -1091,6 +1148,7 @@ mod tests {
             cwd: scratch,
             private_dir: root.clone(),
             model: Some("--no-such-model-xyz".to_owned()),
+            memory: Memory::OneTurn,
         };
         let mut session = ClaudeCode::default().run_turn(request).expect("the CLI starts");
         let mut events = Vec::new();
@@ -1109,6 +1167,63 @@ mod tests {
         // The `-`-leading name reached the CLI as the model, not as a flag.
         assert!(error.contains("(--no-such-model-xyz)"), "{error}");
         assert!(error.ends_with(MODEL_REFUSED_HINT), "{error}");
+    }
+
+    /// The real CLI keeps a conversation, goes on in it under a changed system
+    /// prompt, and says so when it does not know a session. Two short turns on
+    /// the plan the CLI is signed in to. Needs no app and no key.
+    ///
+    /// The CLI keeps the transcript of this session with the user's own.
+    ///
+    /// ```sh
+    /// cargo test live_conversation -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "runs the CLI that is installed on this machine"]
+    fn live_conversation_goes_on_in_its_session() {
+        let root = std::env::temp_dir().join(format!("local-agent-live-chat-{}", std::process::id()));
+        let chat_dir = root.join("chat");
+        std::fs::create_dir_all(&chat_dir).unwrap();
+        let driver = ClaudeCode::default();
+        let turn = |memory: Memory, system_prompt: &str, prompt: &str| {
+            let request = TurnRequest {
+                system_prompt: system_prompt.to_owned(),
+                prompt: prompt.to_owned(),
+                mcp_servers: Vec::new(),
+                cwd: chat_dir.clone(),
+                private_dir: root.clone(),
+                model: Some("haiku".to_owned()),
+                memory,
+            };
+            let mut session = driver.run_turn(request).expect("the CLI starts");
+            let mut events = Vec::new();
+            while let Next::Event(event) = session.next(Duration::from_secs(120)) {
+                println!("{event:?}");
+                events.push(event);
+            }
+            events
+        };
+        let done = |events: &[AgentEvent]| match events.last() {
+            Some(AgentEvent::Done { session_id: Some(id), result: Some(result), .. }) => (id.clone(), result.clone()),
+            other => panic!("the turn must end with an answer, got {other:?}"),
+        };
+
+        let (session_id, _) =
+            done(&turn(Memory::Keep, "The page your owner has open is: Goals.", "The code word is heron. Say ok."));
+        let (resumed_id, answer) = done(&turn(
+            Memory::Resume(session_id.clone()),
+            "The page your owner has open is: Calendar.",
+            "What is the code word, and which page do I have open?",
+        ));
+        assert_eq!(resumed_id, session_id);
+        assert!(answer.to_lowercase().contains("heron"), "{answer}");
+        // Each turn's system prompt counts, not only the first one's: it says
+        // what is open and what time it is.
+        assert!(answer.contains("Calendar"), "{answer}");
+
+        let unknown = Memory::Resume("00000000-0000-4000-8000-000000000000".to_owned());
+        assert_eq!(turn(unknown, "", "Hi"), [AgentEvent::SessionGone]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

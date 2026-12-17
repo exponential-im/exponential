@@ -2,7 +2,9 @@
 
 import { Alert, Anchor, Button, Code, Group, Text } from '@mantine/core';
 import { IconAlertCircle } from '@tabler/icons-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
+import { LOCAL_AGENT_STATUS_KEY } from '~/hooks/useChatBrain';
 import { api } from '~/trpc/react';
 import { Pill } from '~/app/_components/ui';
 import {
@@ -35,6 +37,7 @@ const STATE_LABEL: Record<LocalAgentDriverState, string> = {
  */
 export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceProps) {
   const utils = api.useUtils();
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState<LocalAgentStatus | null>(null);
   const [isWorking, setIsWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +111,11 @@ export function RunOnThisDevice({ assistantId, assistantName }: RunOnThisDeviceP
       void utils.assistant.getMine.invalidate();
     }
   }, [assistantId, revokeRunnerKey, utils]);
+
+  // The chat reads the same state to choose which brain answers.
+  useEffect(() => {
+    if (status) queryClient.setQueryData(LOCAL_AGENT_STATUS_KEY, status);
+  }, [queryClient, status]);
 
   const handleRetry = useCallback(async () => {
     const bridge = getLocalAgentBridge();

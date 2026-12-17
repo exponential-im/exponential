@@ -24,13 +24,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::driver::{AgentEvent, Driver, McpServer, McpTransport, Next, Session, Stopper, TurnRequest, Usage};
+use super::driver::{AgentEvent, Driver, McpServer, McpTransport, Memory, Next, Session, Stopper, TurnRequest, Usage};
 use super::events::{EventLog, RunTool};
 use super::notify::{self, Notifier};
 use super::run_api::{
     clip, ApiError, ClaimedRun, FinishInput, FinishStatus, RunApi, MAX_ERROR_CHARS, MAX_SUMMARY_CHARS,
 };
-use crate::wiki_mcp::{self, WikiServer};
+use crate::wiki_mcp::{self, Access, WikiServer};
 
 /// The name the session knows the app's MCP server by.
 pub const MCP_SERVER_NAME: &str = "exponential";
@@ -242,6 +242,8 @@ impl Turn {
         match event {
             AgentEvent::Text(text) => self.last_text = Some(text),
             AgentEvent::Error(message) => self.error = Some(message),
+            // A run resumes nothing, so this says the driver is broken.
+            AgentEvent::SessionGone => self.error = Some("the CLI did not start a session".to_owned()),
             AgentEvent::Done { model, result, usage, .. } => {
                 self.result = result;
                 self.usage = Some(usage_payload(model.as_deref(), &usage));
@@ -297,7 +299,7 @@ enum Watched {
 }
 
 fn watch_session(api: &dyn RunApi, driver: &dyn Driver, context: &RunContext<'_>, run: &ClaimedRun) -> Watched {
-    let dirs = match RunDirs::create(context.work_root, &run.id) {
+    let dirs = match WorkDirs::create(context.work_root, "run", &run.id) {
         Ok(dirs) => dirs,
         Err(e) => return Watched::Ended(failed(format!("could not make a scratch directory: {e}"))),
     };
@@ -454,7 +456,7 @@ impl Reporter<'_> {
 
 /// What the session gets: the brief, the app's MCP endpoint as the runner key
 /// (its only way in to the app), and the wiki to read when this device has one.
-fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &RunDirs) -> TurnRequest {
+fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &WorkDirs) -> TurnRequest {
     let join = |role: &str| {
         run.messages
             .iter()
@@ -465,28 +467,16 @@ fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &RunDirs) -> T
     };
     let brief = join("user");
     let mut system_prompt = join("system");
-    let mut mcp_servers = vec![McpServer {
-        name: MCP_SERVER_NAME.to_owned(),
-        required: true,
-        transport: McpTransport::Http {
-            url: format!("{}/api/mcp", context.instance_url),
-            headers: vec![
-                ("Authorization".to_owned(), format!("Bearer {}", context.runner_key)),
-                // These two name the run. For it alone the app offers the run
-                // tools: report progress, ask the owner, finish the run.
-                (RUN_ID_HEADER.to_owned(), header_value(&run.id)),
-                (RUNNER_ID_HEADER.to_owned(), header_value(context.runner_id)),
-            ],
-        },
-    }];
+    // These two name the run. For it alone the app offers the run tools:
+    // report progress, ask the owner, finish the run.
+    let run_headers = vec![
+        (RUN_ID_HEADER.to_owned(), header_value(&run.id)),
+        (RUNNER_ID_HEADER.to_owned(), header_value(context.runner_id)),
+    ];
+    let mut mcp_servers = vec![app_server(context.instance_url, context.runner_key, run_headers)];
     // Asked for each run: the owner can create the wiki while the app is open.
-    if let Some((command, args)) = context.wiki.and_then(WikiServer::read_only_command) {
-        mcp_servers.push(McpServer {
-            name: wiki_mcp::SERVER_NAME.to_owned(),
-            // The wiki informs the work. A run can do without it.
-            required: false,
-            transport: McpTransport::Stdio { command, args },
-        });
+    if let Some(server) = context.wiki.and_then(|wiki| wiki_server(wiki, Access::ReadOnly)) {
+        mcp_servers.push(server);
         system_prompt = format!("{system_prompt}\n\n{WIKI_RULE}");
     }
     TurnRequest {
@@ -499,10 +489,39 @@ fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &RunDirs) -> T
         mcp_servers,
         cwd: dirs.scratch.clone(),
         private_dir: dirs.root.clone(),
-        // The app stores a blank name as null; a blank one from anywhere else
-        // still means "no override", never an empty `--model`.
-        model: run.model.as_deref().map(str::trim).filter(|model| !model.is_empty()).map(str::to_owned),
+        model: named_model(run.model.as_deref()),
+        memory: Memory::OneTurn,
     }
+}
+
+/// The app's MCP endpoint, with this device's runner key as the way in. A
+/// session has no other way to the app and cannot do its work without it.
+pub(super) fn app_server(instance_url: &str, runner_key: &str, more_headers: Vec<(String, String)>) -> McpServer {
+    let mut headers = vec![("Authorization".to_owned(), format!("Bearer {runner_key}"))];
+    headers.extend(more_headers);
+    McpServer {
+        name: MCP_SERVER_NAME.to_owned(),
+        required: true,
+        transport: McpTransport::Http { url: format!("{instance_url}/api/mcp"), headers },
+    }
+}
+
+/// The local wiki, for the session to read, and to write where the owner drives
+/// it. `None` when there is no wiki yet.
+pub(super) fn wiki_server(wiki: &WikiServer, access: Access) -> Option<McpServer> {
+    let (command, args) = wiki.command(access)?;
+    Some(McpServer {
+        name: wiki_mcp::SERVER_NAME.to_owned(),
+        // The wiki informs the work. A session can do without it.
+        required: false,
+        transport: McpTransport::Stdio { command, args },
+    })
+}
+
+/// The app stores a blank name as null; a blank one from anywhere else still
+/// means "no override", never an empty `--model`.
+pub(super) fn named_model(model: Option<&str>) -> Option<String> {
+    model.map(str::trim).filter(|model| !model.is_empty()).map(str::to_owned)
 }
 
 const RUN_ID_HEADER: &str = "X-Exponential-Run-Id";
@@ -549,20 +568,21 @@ pub fn clear_leftover_runs(work_root: &Path) {
     let _ = std::fs::remove_dir_all(work_root);
 }
 
-/// One run's directories: `root` for the driver's own files, `scratch` for the
-/// session to work in. Both are new and empty for each run, and both go when
+/// One turn's directories: `root` for the driver's own files, `scratch` for the
+/// session to work in. Both are new and empty for each turn, and both go when
 /// this is dropped.
-struct RunDirs {
-    root: PathBuf,
-    scratch: PathBuf,
+pub(super) struct WorkDirs {
+    pub root: PathBuf,
+    pub scratch: PathBuf,
 }
 
-impl RunDirs {
-    fn create(work_root: &Path, run_id: &str) -> std::io::Result<Self> {
-        // A run id is the app's cuid; keep only what is safe in a file name.
-        let safe: String = run_id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        let root = work_root.join(format!("run-{safe}"));
-        // Left over from a run this device did not finish.
+impl WorkDirs {
+    /// `<work_root>/<kind>-<id>`. `id` can come from outside this device; only
+    /// what is safe in a file name is kept of it.
+    pub fn create(work_root: &Path, kind: &str, id: &str) -> std::io::Result<Self> {
+        let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let root = work_root.join(format!("{kind}-{safe}"));
+        // Left over from a turn this device did not finish.
         let _ = std::fs::remove_dir_all(&root);
         let scratch = root.join("scratch");
         std::fs::create_dir_all(&scratch)?;
@@ -575,7 +595,7 @@ impl RunDirs {
     }
 }
 
-impl Drop for RunDirs {
+impl Drop for WorkDirs {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }

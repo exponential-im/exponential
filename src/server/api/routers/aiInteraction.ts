@@ -2,12 +2,21 @@ import { z } from "zod";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { TRPCError } from "@trpc/server";
 import { getAiInteractionLogger, type AiInteractionData } from "~/server/services/AiInteractionLogger";
-import { getProjectAccess, hasProjectAccess } from "~/server/services/access";
+import { deviceKeyOf, LOCAL_AGENT_PLATFORM } from "~/lib/chat/localConversation";
+import { recordLocalChatTurnUsage } from "~/server/services/billing/localChatUsage";
+import { assertWorkspaceMembership, getProjectAccess, hasProjectAccess } from "~/server/services/access";
+
+/**
+ * Where a turn came from. `local-agent` is a turn the Assistant worked on its
+ * owner's own device (ADR-0091); its `sourceId` is "<runner key id>:<CLI
+ * session id>" (see `~/lib/chat/localConversation`).
+ */
+const platformSchema = z.enum(["slack", "manychat", "web-canvas", "api", "webhook", "direct", "local-agent"]);
 
 // Zod schema for AI interaction logging
 const AiInteractionSchema = z.object({
   // Source Information (Required)
-  platform: z.enum(["slack", "manychat", "web-canvas", "api", "webhook", "direct"]),
+  platform: platformSchema,
   sourceId: z.string().optional(), // Platform-specific ID
 
   // User Context  
@@ -48,6 +57,8 @@ const AiInteractionSchema = z.object({
 
   // Context & Results
   projectId: z.string().optional(), // Associated project
+  workspaceId: z.string().optional(), // Associated workspace (the caller must be in it)
+  pageContextType: z.string().max(100).optional(), // PageContext.pageType the chat was opened on
   actionsTaken: z.array(z.object({
     action: z.string(),
     result: z.string(),
@@ -81,6 +92,9 @@ export const aiInteractionRouter = createTRPCRouter({
           });
         }
       }
+      if (input.workspaceId) {
+        await assertWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
+      }
 
       const logger = getAiInteractionLogger(ctx.db);
 
@@ -92,6 +106,14 @@ export const aiInteractionRouter = createTRPCRouter({
 
       try {
         const interactionId = await logger.logInteraction(interactionData);
+        if (input.platform === "local-agent") {
+          await recordLocalChatTurnUsage(ctx.db, {
+            interactionId,
+            userId: ctx.session.user.id,
+            workspaceId: input.workspaceId,
+            model: input.model,
+          });
+        }
         return { success: true, interactionId };
       } catch (error) {
         console.error("[aiInteractionRouter] Failed to log interaction:", error);
@@ -110,7 +132,7 @@ export const aiInteractionRouter = createTRPCRouter({
       z.object({
         limit: z.number().min(1).max(100).default(20),
         cursor: z.string().nullish(),
-        platform: z.enum(["slack", "manychat", "web-canvas", "api", "webhook", "direct"]).optional(),
+        platform: platformSchema.optional(),
         projectId: z.string().optional(),
         agentName: z.string().optional(),
         conversationId: z.string().optional(),
@@ -201,7 +223,7 @@ export const aiInteractionRouter = createTRPCRouter({
   getInteractionStats: protectedProcedure
     .input(
       z.object({
-        platform: z.enum(["slack", "manychat", "web-canvas", "api", "webhook", "direct"]).optional(),
+        platform: platformSchema.optional(),
         projectId: z.string().optional(),
         startDate: z.date().optional(),
         endDate: z.date().optional(),
@@ -277,6 +299,26 @@ export const aiInteractionRouter = createTRPCRouter({
           message: "Failed to get conversation history",
         });
       }
+    }),
+
+  /**
+   * The runner key of the device that worked the last local turn of a
+   * conversation (ADR-0091 §6). A page that has the conversation open asks,
+   * because another device may have gone on with it since.
+   */
+  getConversationDevice: protectedProcedure
+    .input(z.object({ conversationId: z.string().min(1) }))
+    .query(async ({ ctx, input }) => {
+      const lastLocalTurn = await ctx.db.aiInteractionHistory.findFirst({
+        where: {
+          conversationId: input.conversationId,
+          systemUserId: ctx.session.user.id,
+          platform: LOCAL_AGENT_PLATFORM,
+        },
+        orderBy: { createdAt: "desc" },
+        select: { platform: true, sourceId: true },
+      });
+      return { deviceKeyId: lastLocalTurn ? (deviceKeyOf(lastLocalTurn) ?? null) : null };
     }),
 
   /**
@@ -494,7 +536,7 @@ export const aiInteractionRouter = createTRPCRouter({
   startConversation: protectedProcedure
     .input(
       z.object({
-        platform: z.enum(["slack", "manychat", "web-canvas", "api", "webhook", "direct"]),
+        platform: platformSchema,
         projectId: z.string().optional(),
       })
     )

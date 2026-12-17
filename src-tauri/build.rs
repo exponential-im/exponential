@@ -29,6 +29,8 @@ fn main() {
                 "local_agent_store_key",
                 "local_agent_retry_key",
                 "local_agent_forget_key",
+                "local_agent_chat_turn",
+                "local_agent_holds_conversation",
             ]),
         ),
     )

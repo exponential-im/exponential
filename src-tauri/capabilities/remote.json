@@ -37,6 +37,8 @@
     "allow-local-agent-status",
     "allow-local-agent-store-key",
     "allow-local-agent-retry-key",
-    "allow-local-agent-forget-key"
+    "allow-local-agent-forget-key",
+    "allow-local-agent-chat-turn",
+    "allow-local-agent-holds-conversation"
   ]
 }

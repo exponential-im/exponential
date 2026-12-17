@@ -1,0 +1,83 @@
+{
+  "mcpToolCall": [
+    {
+      "text": "I'll add the comment to the action.",
+      "type": "text"
+    },
+    {
+      "id": "toolu_01153PEvL85fXVbL1PrBsZtQ",
+      "input": {
+        "operation": "add",
+        "params": {
+          "body": "Hello from the local agent.",
+          "target": "action",
+          "targetId": "cmxnp991d000306u33vihfwp1"
+        }
+      },
+      "server": "exponential",
+      "tool": "comments",
+      "type": "tool_call"
+    },
+    {
+      "callId": "toolu_01153PEvL85fXVbL1PrBsZtQ",
+      "error": null,
+      "type": "tool_result"
+    },
+    {
+      "text": "Added one comment to the action reading exactly: `Hello from the local agent.`\n\nThat was the full scope of the request, so the action is ready to close.",
+      "type": "text"
+    },
+    {
+      "inputTokens": 56012,
+      "keyId": "key_1",
+      "model": "claude-opus-5[1m]",
+      "outputTokens": 179,
+      "result": "Added one comment to the action reading exactly: `Hello from the local agent.`\n\nThat was the full scope of the request, so the action is ready to close.",
+      "sessionId": "c515467e-080e-4c2a-a53f-fb739dd4fead",
+      "type": "done"
+    },
+    {
+      "type": "closed"
+    }
+  ],
+  "modelRefused": [
+    {
+      "text": "There's an issue with the selected model (no-such-model-xyz). It may not exist or you may not have access to it.",
+      "type": "text"
+    },
+    {
+      "message": "There's an issue with the selected model (no-such-model-xyz). It may not exist or you may not have access to it. Check the Model field in Settings → Assistant → Delegation, or clear it to use Claude Code's default model.",
+      "type": "error"
+    },
+    {
+      "inputTokens": 0,
+      "keyId": "key_1",
+      "model": "no-such-model-xyz",
+      "outputTokens": 0,
+      "result": null,
+      "sessionId": "5b5b9076-bb4b-4b7b-ab3e-0886b86204bf",
+      "type": "done"
+    },
+    {
+      "type": "closed"
+    }
+  ],
+  "plainAnswer": [
+    {
+      "text": "The capital of France is Paris.",
+      "type": "text"
+    },
+    {
+      "inputTokens": 4248,
+      "keyId": "key_1",
+      "model": "claude-opus-5[1m]",
+      "outputTokens": 12,
+      "result": "The capital of France is Paris.",
+      "sessionId": "61c0a634-ad7e-49ff-99e4-cf4625a4c976",
+      "type": "done"
+    },
+    {
+      "type": "closed"
+    }
+  ]
+}

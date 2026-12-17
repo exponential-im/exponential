@@ -172,7 +172,7 @@ fn translate(event: &AgentEvent) -> Option<(&'static str, Value)> {
             Some(("error", json!({ "message": clip(output, MAX_TOOL_CHARS) })))
         }
         AgentEvent::Error(message) => Some(("error", json!({ "message": clip(message, MAX_TEXT_CHARS) }))),
-        AgentEvent::Done { .. } => None,
+        AgentEvent::Done { .. } | AgentEvent::SessionGone => None,
     }
 }
 

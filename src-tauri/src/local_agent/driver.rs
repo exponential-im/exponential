@@ -75,6 +75,18 @@ impl std::fmt::Debug for McpTransport {
     }
 }
 
+/// What the CLI keeps of a turn's session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Memory {
+    /// Nothing: the session is over when the turn is.
+    OneTurn,
+    /// The session, so a later turn can go on from it. `Done` names it.
+    Keep,
+    /// Go on from the kept session with this id, and keep it. The CLI may know
+    /// its sessions by where they ran, so `cwd` must be the same each time.
+    Resume(String),
+}
+
 /// One turn for the CLI to work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRequest {
@@ -84,7 +96,8 @@ pub struct TurnRequest {
     pub prompt: String,
     /// The only MCP servers the session gets.
     pub mcp_servers: Vec<McpServer>,
-    /// The session's working directory: an empty scratch directory.
+    pub memory: Memory,
+    /// The session's working directory: an empty directory.
     pub cwd: PathBuf,
     /// A directory the session does not work in, for files only the driver
     /// reads (the MCP config, which holds the runner key).
@@ -134,6 +147,9 @@ pub enum AgentEvent {
         usage: Usage,
     },
     Error(String),
+    /// The CLI has no session with the id it was to resume. The turn did not
+    /// run, and nothing follows.
+    SessionGone,
 }
 
 /// What `Session::next` found.

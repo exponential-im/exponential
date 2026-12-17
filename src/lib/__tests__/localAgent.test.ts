@@ -5,6 +5,8 @@ import {
   setUpThisDevice,
   stopOnThisDevice,
   type LocalAgentBridge,
+  type LocalAgentChatEvent,
+  type LocalAgentChatTurn,
   type LocalAgentStatus,
 } from "../localAgent";
 
@@ -23,6 +25,7 @@ const READY: LocalAgentStatus = {
     signInHint: "Run `fake` in Terminal.",
   },
   hasKey: false,
+  keyId: null,
   keyRefused: false,
   deviceName: "Test Mac",
 };
@@ -63,6 +66,13 @@ describe("getLocalAgentBridge", () => {
     win().__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ driver: { state: "sideways" } }) };
 
     await expect(getLocalAgentBridge()!.status()).rejects.toThrow(/did not report a local agent status/);
+  });
+
+  it("reads a status with no key id, from a shell that cannot run a chat turn, as no key id", async () => {
+    const { keyId: _keyId, ...older } = READY;
+    win().__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ ...older, hasKey: true }) };
+
+    await expect(getLocalAgentBridge()!.status()).resolves.toMatchObject({ hasKey: true, keyId: null });
   });
 
   it("hands the key to the shell under the names the command takes", async () => {
@@ -139,6 +149,7 @@ describe("stopOnThisDevice", () => {
       storeKey: vi.fn(),
       retryKey: vi.fn(),
       forgetKey: vi.fn().mockResolvedValue({ keyId: "key_1" }),
+      startChatTurn: vi.fn(),
       ...overrides,
     };
   }
@@ -189,5 +200,77 @@ describe("stopOnThisDevice", () => {
     await expect(stopOnThisDevice({ bridge: shell, revokeKey })).rejects.toThrow("keychain locked");
 
     expect(revokeKey).not.toHaveBeenCalled();
+  });
+});
+
+describe("startChatTurn", () => {
+  const TURN: LocalAgentChatTurn = {
+    turnId: "turn_1",
+    conversationId: "conv_1",
+    message: "Hi",
+    systemPrompt: "You are Aria.",
+    history: [],
+    model: null,
+  };
+
+  /** A shell that records its calls and lets the test send events. */
+  function shell(startTurn: () => Promise<unknown> = () => Promise.resolve(null)) {
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    let deliver: (message: unknown) => void = () => undefined;
+    win().__TAURI_INTERNALS__ = {
+      transformCallback: (callback: (message: unknown) => void) => {
+        deliver = callback;
+        return 7;
+      },
+      invoke: (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") return Promise.resolve(42);
+        return cmd === "local_agent_chat_turn" ? startTurn() : Promise.resolve(null);
+      },
+    };
+    const send = (turnId: string, event: LocalAgentChatEvent) => deliver({ payload: { turnId, event } });
+    return { calls, send };
+  }
+
+  it("listens before it starts the turn, hears only its own turn, and stops at the end", async () => {
+    const { calls, send } = shell();
+    const heard: LocalAgentChatEvent[] = [];
+
+    await getLocalAgentBridge()!.startChatTurn(TURN, (event) => heard.push(event));
+    send("another_turn", { type: "text", text: "not mine" });
+    send("turn_1", { type: "text", text: "Hello." });
+    send("turn_1", { type: "closed" });
+
+    expect(calls.map((call) => call.cmd)).toEqual([
+      "plugin:event|listen",
+      "local_agent_chat_turn",
+      "plugin:event|unlisten",
+    ]);
+    expect(calls[1]?.args).toEqual({ turn: TURN });
+    expect(calls[2]?.args).toEqual({ event: "local-agent://chat", eventId: 42 });
+    expect(heard).toEqual([{ type: "text", text: "Hello." }, { type: "closed" }]);
+  });
+
+  it("rejects in the shell's own words, and stops listening, when the turn cannot start", async () => {
+    const { calls } = shell(() => Promise.reject("Fake CLI is signed out on this device."));
+
+    await expect(getLocalAgentBridge()!.startChatTurn(TURN, vi.fn())).rejects.toThrow(
+      "Fake CLI is signed out on this device.",
+    );
+    expect(calls.at(-1)?.cmd).toBe("plugin:event|unlisten");
+  });
+});
+
+describe("holdsConversation", () => {
+  it("asks the shell, and takes nothing but true for a yes", async () => {
+    const answers: unknown[] = [true, false, null];
+    const invoke = vi.fn((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve(answers.shift()));
+    win().__TAURI_INTERNALS__ = { invoke };
+    const bridge = getLocalAgentBridge()!;
+
+    expect(await bridge.holdsConversation("conv_1")).toBe(true);
+    expect(await bridge.holdsConversation("conv_2")).toBe(false);
+    expect(await bridge.holdsConversation("conv_3")).toBe(false);
+    expect(invoke).toHaveBeenNthCalledWith(1, "local_agent_holds_conversation", { conversationId: "conv_1" });
   });
 });

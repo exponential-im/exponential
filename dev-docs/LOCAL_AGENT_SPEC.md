@@ -1,9 +1,9 @@
 # Local agent ("Run with my Claude Code") — spec
 
 Decisions: [ADR-0091](../docs/adr/0091-local-agents-run-the-users-own-cli.md). Terms: CONTEXT.md
-**Local agent**, **Local agent driver**, **Runner device**. Status: agreed 2026-12-02. Slice 1 is
-built in the Tauri shell (`src-tauri/src/local_agent/`, see `src-tauri/README.md`, "The local
-agent"); slice 2 and "Later" are not built.
+**Local agent**, **Local agent driver**, **Runner device**. Status: agreed 2026-12-02. Slices 1 and
+2 are built in the Tauri shell (`src-tauri/src/local_agent/`, see `src-tauri/README.md`, "The local
+agent"); "Later" is not built.
 Internal beta only until the terms gate (ADR-0091 §7) passes.
 
 ## Slice 1 — local runner for assigned runs (Tauri, Claude Code driver)
@@ -38,7 +38,7 @@ No web-app changes beyond the Settings button; the server contract (`agentRun.*`
    settings (a list of Claude Code's short names, and "Other…" for any name), stored as
    `ExternalAgent.localModel` (blank is `null`) and returned by `agentRun.claim` as `model`. Passed unvalidated as one argument, `--model=<name>`; no
    `--model` when there is none. A name the CLI refuses fails the run with its own message.
-   Assigned runs only; V2 decides the drawer.
+   Built in slice 2 for conversations too: the page passes the name with each turn.
 
 Done when: an Action assigned to a `LOCAL_CLI` Assistant is claimed by the Tauri app, worked
 through the Exponential MCP on the owner's Claude Code, and finishes with a summary, events,
@@ -47,14 +47,19 @@ Agent-run time and an own-key `UsageEvent`.
 ## Slice 2 — the drawer on the local agent
 
 1. The drawer gets a second transport beside `/api/chat/stream`, chosen by the Assistant's
-   "Runs on" setting when the shell's driver is ready; elsewhere it uses Mastra or explains why
-   chat is unavailable. Header label: "Claude Code on <device>" / "Hosted".
+   "Runs on" setting when the shell's driver is ready; elsewhere it uses Mastra. Header label:
+   "Claude Code on <device>" / "Hosted". Built in `src/lib/chat/chatBrain.ts` (who answers) and
+   `streamLocalAgentChat.ts` (the transport). A turn that failed is not tried on the other brain.
 2. Transcripts are stored by the app as a thread kind that records device + CLI session id;
    the next turn on that device resumes the session, other devices show it read-only with
-   "continue on <device>".
+   "continue on <device>". Stored as `AiInteractionHistory` rows with `platform: "local-agent"`
+   and `sourceId: "<runner key id>:<CLI session id>"`, so there is no migration. Each also writes
+   an own-key `UsageEvent` with zero cost (ADR-0091 §5).
 3. Drawer turns may write to the wiki (full wiki MCP), committed per turn via `wiki_commit_turn`.
 4. Wiki chat can run on the local agent instead of the Mastra librarian when the driver is
-   ready; Mastra stays the default.
+   ready; Mastra stays the default. Built as a second entry in the drawer's agent picker. Its
+   turns are not stored and not recorded as usage: the app promises that the wiki is not sent to
+   its servers, and the answers quote it. The session gets the wiki's tools and none of the app's.
 
 ## Later
 

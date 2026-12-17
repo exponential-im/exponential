@@ -169,7 +169,13 @@ export function parseChatStreamBuffer(rawBuffer: string): ParsedChatStream {
   };
 }
 
-export type StreamFailureKind = 'transport' | 'idle-timeout' | 'auth' | 'model' | 'unknown';
+/** `local-agent`: the CLI on the person's own device failed, not this app's server. */
+export type StreamFailureKind = 'transport' | 'idle-timeout' | 'auth' | 'model' | 'local-agent' | 'unknown';
+
+/** A turn on the person's own device failed. The message is for them to read. */
+export class LocalAgentChatError extends Error {
+  override name = 'LocalAgentChatError';
+}
 
 /**
  * Bucket a thrown stream error into an actionable class. The decisive split is
@@ -179,6 +185,9 @@ export type StreamFailureKind = 'transport' | 'idle-timeout' | 'auth' | 'model' 
  */
 export function classifyStreamError(error: unknown): { kind: StreamFailureKind; retryable: boolean } {
   if (!(error instanceof Error)) return { kind: 'unknown', retryable: false };
+  // Before the text checks: the CLI's words can hold "connection" or "agent",
+  // and the same turn run twice would spend the person's own plan twice.
+  if (error instanceof LocalAgentChatError) return { kind: 'local-agent', retryable: false };
   const text = error.message.toLowerCase();
   if (error.name === 'AbortError' || text.includes('stream-idle-timeout')) {
     return { kind: 'idle-timeout', retryable: true };

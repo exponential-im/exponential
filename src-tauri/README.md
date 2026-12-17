@@ -73,7 +73,8 @@ it too.
 
 ## The local agent
 
-The shell can work an Assistant's assigned Actions on the owner's own Claude Code
+The shell can work an Assistant's assigned Actions, and answer its owner in the
+chat, on the owner's own Claude Code
 (ADR-0091, `dev-docs/LOCAL_AGENT_SPEC.md`, `CONTEXT.md` **Local agent**). The
 code is `src/local_agent/`; `mod.rs` says what each file is for. Only
 `claude.rs` names a vendor.
@@ -115,7 +116,7 @@ no setting of its own: the runner copies `model` into `TurnRequest.model`, and
 - A name that Claude Code refuses ends the run as FAILED, with the CLI's own
   sentence ("There's an issue with the selected model …") and a pointer to the
   Model field. The API refuses before any tokens are spent.
-- It applies to assigned runs. A change applies to the next run a runner claims.
+- A change applies to the next run a runner claims, and to the next chat message.
 
 Check the refusal against the CLI on this machine (no app and no key needed):
 
@@ -133,25 +134,60 @@ Three rules the code keeps:
 - The CLI process does not outlive the app. Quitting stops it and sends no
   `finish`: the app's sweep ends the run.
 
-### How a run reads the wiki
+### A conversation
+
+When the Assistant runs on "My machine" and the CLI is ready, the Assistant drawer
+and the full-page chat answer through this device. The header says so ("Claude
+Code on <device>"), and says "Hosted" in every other case. The page asks for one
+turn with `local_agent_chat_turn`, and what the session does comes back on the
+event `local-agent://chat` (`src/local_agent/chat.rs`).
+
+- A turn is not a run. It has no run tools, and the app does not track it.
+- The next turn resumes the CLI's own session. The shell keeps which session has
+  which conversation in `chat-sessions.json` in its data folder
+  (`src/local_agent/sessions.rs`). When the CLI no longer has the session, the
+  shell starts a new one and tells it what was said.
+- The page stores each answered turn like any other, with the device's key id and
+  the session id in `sourceId`. Another device shows the conversation read-only.
+- A conversation has one turn at a time. After 10 minutes without a sign of life
+  the shell stops the CLI. Quitting the app stops it too.
+- When the page is loaded again during a turn, its answer is lost.
+
+The drawer's agent picker also offers "Local wiki with Claude Code", beside "Local
+wiki", which stays hosted. That session gets the wiki and web search, and no tool
+of the app. It resumes nothing: each turn is told the whole conversation. Its
+turns are not stored in the app and not recorded as usage, because the app says
+that the wiki is not sent to its servers. For the same reason, the page does not
+tell these messages to another agent in the same thread. The session cannot open a link or a file outside
+the wiki, which the hosted librarian can.
+
+### How a session uses the wiki
 
 The shell binary has a second mode, which opens no window and serves the wiki as
 an MCP server on stdin and stdout (`src/wiki_mcp.rs`):
 
 ```bash
-exponential-beta --wiki-mcp --read-only --root /full/path/to/wiki
+exponential-beta --wiki-mcp --read-only --root /full/path/to/wiki    # an assigned run
+exponential-beta --wiki-mcp --read-write --root /full/path/to/wiki   # a conversation
 ```
 
-The runner puts this command in each run's MCP config, and the CLI starts it. A
-device without a wiki folder gets no wiki tools, and a run never creates one.
+The shell puts this command in the session's MCP config, and the CLI starts it. A
+device without a wiki folder gets no wiki tools, and a session never creates one.
 
-- The tools are `wiki_list_pages`, `wiki_search` and `wiki_read_page`. There is
-  no write tool, and the mode does not start without `--read-only`.
-- A session reads pages only. `.git/config` is inside the folder and can hold a
-  credential, so hidden files and files that are not markdown are refused.
-  A link is judged by the file it leads to, in all three tools.
-- The transcript that goes to the app names the page that was read. It never
-  carries the text of the tool's answer (`src/local_agent/events.rs`).
+- The tools are `wiki_list_pages`, `wiki_search` and `wiki_read_page`. Only a
+  conversation that the owner drives also gets `wiki_write_page`,
+  `wiki_rename_page` and `wiki_delete_page`. In a run these do not exist. The
+  mode does not start without one of the two flags.
+- A session reads and writes pages only. `.git/config` is inside the folder and
+  can hold a credential, and git runs what is in `.git/hooks`. So hidden files
+  and files that are not markdown are refused. A link is judged by the file it
+  leads to, in every tool. A link that leads to nothing is refused.
+- Everything one turn wrote is one commit, named after what the owner asked. The
+  shell makes it when the turn ends, also when the turn failed or was stopped
+  (`src/local_agent/chat.rs`). Like every wiki commit, it takes in whatever else
+  changed in the folder by then.
+- The transcript that a run sends to the app names the page that was read. It
+  never carries the text of the tool's answer (`src/local_agent/events.rs`).
 - The session is told never to quote the wiki where other people can read it.
   Nothing enforces that: a comment is not checked for wiki text.
 - What a session reads goes to the CLI's vendor, as everything in a session does.
@@ -168,7 +204,9 @@ Run `cargo build` first and add `LOCAL_AGENT_SMOKE_WIKI=/path/to/wiki` to let th
 runs read that wiki.
 
 It claims every queued run of that key's Assistant and works each with the real
-CLI, on the plan the CLI is signed in to. Two more ignored tests look at this
+CLI, on the plan the CLI is signed in to. `live_conversation` with the same
+variables has a conversation instead: it remembers, writes a page and commits.
+Give it a scratch wiki. Two more ignored tests look at this
 machine: `live_detect` (what the driver says about the CLI) and `live_keychain`
 (a store, load and forget in the real Keychain).
 

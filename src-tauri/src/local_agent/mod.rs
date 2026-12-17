@@ -9,14 +9,17 @@
 //!   * `keychain` holds the runner key, bound to this shell's own origin. The
 //!     page hands the secret in once and never gets it back.
 //!   * `runner` works one claimed run; `events` is the transcript it sends.
+//!   * `chat` works one turn of a conversation the owner drives; `sessions`
+//!     remembers which session of the CLI has each conversation.
 //!   * `notify` is the two things the owner is told with a notification.
 //!
-//! This file is the wiring: the IPC commands Settings calls, and the thread
+//! This file is the wiring: the IPC commands the page calls, and the thread
 //! that polls for runs while the app is open.
 //!
 //! The shell never reads, copies or stores the CLI's credential, never
 //! installs the CLI and never signs the user in.
 
+mod chat;
 mod claude;
 mod driver;
 mod events;
@@ -24,6 +27,7 @@ mod keychain;
 mod notify;
 mod run_api;
 mod runner;
+mod sessions;
 #[cfg(test)]
 mod testing;
 
@@ -33,13 +37,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{Manager, Url};
+use tauri::{Emitter, Manager, Url};
 
+use chat::{ActiveChats, ChatContext, ChatEvent, ChatPayload, ChatTurn};
 use driver::{Driver, DriverState};
 use keychain::{KeyStore, OsKeychain, StoredKey};
 use notify::{NativeNotifier, Notifier};
 use run_api::{ApiError, HttpRunApi, RunApi};
 use runner::{ActiveSession, RunContext, SystemClock};
+use sessions::ChatSessions;
 
 use crate::wiki::{self, WikiRoot};
 use crate::wiki_mcp::WikiServer;
@@ -65,6 +71,10 @@ pub struct Status {
     pub driver: DriverStatus,
     /// A runner key for this shell's origin is in the keychain.
     pub has_key: bool,
+    /// That key's id. Not a secret: the app lists it in Settings. The page
+    /// compares it with the Assistant's keys, because the person signed in on
+    /// the page need not be the one whose Assistant this device works for.
+    pub key_id: Option<String>,
     /// The OS did not let this shell read its key, so `has_key` is false and
     /// runs wait. `local_agent_retry_key` asks the OS again.
     pub key_refused: bool,
@@ -115,6 +125,13 @@ struct Shared {
     quitting: AtomicBool,
     /// The CLI process of the run in progress.
     active: ActiveSession,
+    /// The conversation turns in progress, each with a CLI process of its own.
+    chats: ActiveChats,
+    /// The session of the CLI that has each conversation.
+    chat_sessions: ChatSessions,
+    /// Where every conversation's session works: one empty directory that
+    /// stays, because the CLI finds a session by where it ran.
+    chat_dir: PathBuf,
     /// A run is being worked right now.
     working: Mutex<bool>,
     work_done: Condvar,
@@ -228,9 +245,9 @@ impl Shared {
         self.work_done.notify_all();
     }
 
-    /// The app is quitting. Stop claiming, stop the CLI process of the run in
-    /// progress, and wait a moment for the runner thread to clean up after it.
-    /// Answers whether the runner was idle when this returned.
+    /// The app is quitting. Stop claiming, stop every CLI process, and wait a
+    /// moment for the threads that own them to clean up. Answers whether
+    /// nothing was left when this returned.
     ///
     /// The process is stopped from here and not only by the runner thread:
     /// that thread can be waiting on the app's answer for longer than quitting
@@ -238,11 +255,77 @@ impl Shared {
     fn quit(&self, wait: Duration) -> bool {
         self.quitting.store(true, Ordering::SeqCst);
         self.active.stop();
+        self.chats.stop_all();
         self.wake_now();
+        let started = Instant::now();
         let guard = self.working.lock().expect("working mutex poisoned");
         let (working, _) =
             self.work_done.wait_timeout_while(guard, wait, |working| *working).expect("working mutex poisoned");
-        !*working
+        let runner_is_idle = !*working;
+        self.chats.wait_until_none(wait.saturating_sub(started.elapsed())) && runner_is_idle
+    }
+
+    /// Start one turn of a conversation on a thread of its own. `Err` is why it
+    /// did not start, for the page to show. `page_url` is where the shell's own
+    /// webview is, and `emit` takes the turn's events.
+    fn start_chat_turn(
+        self: &Arc<Self>,
+        turn: ChatTurn,
+        page_url: &str,
+        emit: impl Fn(ChatEvent) + Send + 'static,
+        wiki_changed: impl Fn() + Send + 'static,
+    ) -> Result<(), String> {
+        let Some(key) = self.current_key() else {
+            return Err("this device holds no runner key".to_owned());
+        };
+        // The site can answer on `www` when the shell is configured for the
+        // apex. The page is already there; the key still never leaves the site.
+        let Some(instance_url) = same_site_origin(&self.configured_url, page_url) else {
+            return Err("the page is not on this app's site".to_owned());
+        };
+        // Not ready a minute ago: the owner may have signed in since.
+        let mut state = self.recent_driver_state();
+        if !state.is_ready() {
+            state = self.fresh_driver_state();
+        }
+        if let Some(reason) = chat::refusal(&turn, &self.driver.info(), &state) {
+            return Err(reason);
+        }
+        if self.is_quitting() {
+            return Err("the desktop app is closing".to_owned());
+        }
+        if !self.chats.begin(&turn.conversation_id) {
+            return Err("the last answer in this conversation is not finished yet".to_owned());
+        }
+        let conversation_id = turn.conversation_id.clone();
+        let shared = Arc::clone(self);
+        let started = std::thread::Builder::new().name("local-agent-chat".to_owned()).spawn(move || {
+            let context = ChatContext {
+                instance_url: &instance_url,
+                key_id: &key.key_id,
+                runner_key: &key.secret,
+                wiki: shared.wiki.as_ref(),
+                wiki_changed: &wiki_changed,
+                work_root: &shared.work_root,
+                clock: &SystemClock,
+                quitting: &|| shared.is_quitting(),
+                active: &shared.chats,
+                sessions: &shared.chat_sessions,
+                chat_dir: &shared.chat_dir,
+            };
+            chat::work_turn(shared.driver.as_ref(), &context, &turn, &|event| {
+                // Free again before the page hears of the end, so its next
+                // message is never refused for this one.
+                if event == ChatEvent::Closed {
+                    shared.chats.end(&turn.conversation_id);
+                }
+                emit(event);
+            });
+        });
+        started.map(|_| ()).map_err(|e| {
+            self.chats.end(&conversation_id);
+            format!("could not start a thread: {e}")
+        })
     }
 
     fn wake_now(&self) {
@@ -267,6 +350,7 @@ impl Shared {
             DriverState::SignedOut => ("signed_out", None),
             DriverState::Ready { version } => ("ready", version),
         };
+        let key_id = self.current_key().map(|key| key.key_id);
         Status {
             driver: DriverStatus {
                 state,
@@ -275,7 +359,8 @@ impl Shared {
                 install_url: info.install_url,
                 sign_in_hint: info.sign_in_hint,
             },
-            has_key: self.current_key().is_some(),
+            has_key: key_id.is_some(),
+            key_id,
             key_refused: self.is_key_refused(),
             device_name: self.device_name.clone(),
         }
@@ -320,6 +405,34 @@ pub fn local_agent_forget_key(agent: tauri::State<'_, LocalAgent>) -> Result<For
     agent.0.forget_key().map(|key_id| ForgottenKey { key_id })
 }
 
+/// One turn of a conversation the owner drives. Returns once the turn started;
+/// what it does comes back as `chat::CHAT_EVENT` events with the turn's id.
+#[tauri::command(async)]
+pub fn local_agent_chat_turn(
+    window: tauri::WebviewWindow,
+    agent: tauri::State<'_, LocalAgent>,
+    turn: ChatTurn,
+) -> Result<(), String> {
+    let page_url = window.url().map_err(|e| e.to_string())?;
+    let app = window.app_handle().clone();
+    let turn_id = turn.turn_id.clone();
+    let wiki_app = app.clone();
+    let emit = move |event| {
+        if let Err(e) = app.emit(chat::CHAT_EVENT, ChatPayload { turn_id: turn_id.clone(), event }) {
+            eprintln!("[local-agent] could not tell the page about a turn: {e}");
+        }
+    };
+    agent.0.start_chat_turn(turn, page_url.as_str(), emit, move || wiki::notify(&wiki_app, "commit", None))
+}
+
+/// Whether a session of the CLI on this device has this conversation. The page
+/// asks, because a conversation goes on only on the device that has it, and the
+/// runner key changes when the owner sets this device up again.
+#[tauri::command]
+pub fn local_agent_holds_conversation(agent: tauri::State<'_, LocalAgent>, conversation_id: String) -> bool {
+    agent.0.chat_sessions.session_of(&conversation_id).is_some()
+}
+
 /// Start the local agent: register its state and start polling for runs.
 /// Called once, from the app's setup, after the wiki root is settled.
 pub fn start(app: &tauri::AppHandle) {
@@ -330,6 +443,13 @@ pub fn start(app: &tauri::AppHandle) {
         .unwrap_or_else(|_| std::env::temp_dir().join("im.exponential.beta"))
         .join("local-agent");
     runner::clear_leftover_runs(&work_root);
+    // Not in the cache directory: macOS may clear that, and the conversations
+    // would lose their sessions.
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("im.exponential.beta"))
+        .join("local-agent");
     // The CLI starts this same binary again to serve the wiki.
     let wiki = match std::env::current_exe() {
         Ok(binary) => Some(WikiServer { binary, root: wiki::current_root(&app.state::<WikiRoot>()) }),
@@ -347,6 +467,9 @@ pub fn start(app: &tauri::AppHandle) {
         told_not_ready: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
         active: ActiveSession::default(),
+        chats: ActiveChats::default(),
+        chat_sessions: ChatSessions::open(data_dir.join("chat-sessions.json")),
+        chat_dir: data_dir.join("chat"),
         working: Mutex::new(false),
         work_done: Condvar::new(),
         driver_state: Mutex::new(None),
@@ -523,6 +646,9 @@ mod tests {
             told_not_ready: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
             active: ActiveSession::default(),
+            chats: ActiveChats::default(),
+            chat_sessions: ChatSessions::open(std::env::temp_dir().join("no-such-directory/chat-sessions.json")),
+            chat_dir: std::env::temp_dir().join("chat"),
             working: Mutex::new(false),
             work_done: Condvar::new(),
             driver_state: Mutex::new(None),
@@ -551,6 +677,7 @@ mod tests {
                     "signInHint": "Run `fake` in Terminal.",
                 },
                 "hasKey": false,
+                "keyId": null,
                 "keyRefused": false,
                 "deviceName": "Test Mac",
             })
@@ -609,6 +736,8 @@ mod tests {
             let mut shared =
                 wired(Arc::clone(&driver), MemoryKeyStore::default(), Arc::clone(&api), Arc::clone(&notifier));
             shared.work_root = root.path().to_owned();
+            shared.chat_sessions = ChatSessions::open(root.path().join("data/chat-sessions.json"));
+            shared.chat_dir = root.path().join("data/chat");
             shared
                 .store_key(StoredKey { key_id: "key_1".to_owned(), secret: "exp_agent_test".to_owned() })
                 .unwrap();
@@ -721,6 +850,56 @@ mod tests {
         drop(held);
     }
 
+    fn chat_turn(conversation_id: &str) -> ChatTurn {
+        serde_json::from_value(serde_json::json!({
+            "turnId": "turn_1", "conversationId": conversation_id, "message": "Hi",
+        }))
+        .unwrap()
+    }
+
+    /// Start a turn on the page's site. The events arrive on the receiver.
+    fn start_turn(shared: &Arc<Shared>, page_url: &str) -> Result<std::sync::mpsc::Receiver<ChatEvent>, String> {
+        let (sender, events) = std::sync::mpsc::channel();
+        shared.start_chat_turn(chat_turn("conv_1"), page_url, move |event| drop(sender.send(event)), || {})?;
+        Ok(events)
+    }
+
+    const PAGE: &str = "https://www.exponential.im/home";
+
+    #[test]
+    fn a_turn_runs_on_the_site_the_page_is_on_and_frees_its_conversation() {
+        let Rig { shared, driver, _root, .. } = Rig::new("chat", 0, vec![said("Hello."), said("Again.")]);
+        let shared = Arc::new(shared);
+
+        let events: Vec<ChatEvent> = start_turn(&shared, PAGE).unwrap().iter().collect();
+        assert_eq!(events, [ChatEvent::Text { text: "Hello.".to_owned() }, ChatEvent::Closed]);
+        let request = driver.requests().remove(0).request;
+        assert!(format!("{:?}", request.mcp_servers).contains("https://www.exponential.im/api/mcp"));
+
+        assert!(start_turn(&shared, PAGE).unwrap().iter().any(|event| event == ChatEvent::Closed));
+    }
+
+    #[test]
+    fn a_turn_that_cannot_start_says_why_and_starts_nothing() {
+        let Rig { shared, driver, _root, .. } = Rig::new("chat-no", 0, Vec::new());
+        let shared = Arc::new(shared);
+
+        // The runner key goes to this site only, whatever the webview shows.
+        assert!(start_turn(&shared, "https://evil.test/").unwrap_err().contains("not on this app's site"));
+
+        assert!(shared.chats.begin("conv_1"));
+        assert!(start_turn(&shared, PAGE).unwrap_err().contains("not finished yet"));
+        shared.chats.end("conv_1");
+
+        driver.set_state(DriverState::SignedOut);
+        *shared.driver_state.lock().unwrap() = None;
+        assert!(start_turn(&shared, PAGE).unwrap_err().contains("signed out"));
+
+        shared.forget_key().unwrap();
+        assert!(start_turn(&shared, PAGE).unwrap_err().contains("no runner key"));
+        assert!(driver.requests().is_empty());
+    }
+
     #[test]
     fn a_device_without_a_runner_key_claims_nothing_and_says_nothing() {
         let rig = Rig::new("no-key", 1, vec![said("Done.")]);
@@ -789,6 +968,7 @@ mod tests {
 
         let status = shared.status();
         assert!(status.has_key);
+        assert_eq!(status.key_id.as_deref(), Some("key_1"));
         assert!(!serde_json::to_string(&status).unwrap().contains("exp_agent_secret"));
         assert_eq!(shared.keys.load().unwrap().unwrap().key_id, "key_1");
         // Storing wakes the polling thread, so the first claim does not wait.
@@ -878,20 +1058,12 @@ mod tests {
     #[test]
     #[ignore = "needs a running app, a runner key in a file and a signed-in CLI"]
     fn live_smoke_works_the_queued_runs() {
-        let url = std::env::var("LOCAL_AGENT_SMOKE_URL").expect("set LOCAL_AGENT_SMOKE_URL");
-        let key_file = std::env::var("LOCAL_AGENT_SMOKE_KEY_FILE").expect("set LOCAL_AGENT_SMOKE_KEY_FILE");
-        let secret = std::fs::read_to_string(key_file).expect("the key file must be readable");
+        let (url, secret) = smoke_app();
         let root = testing::TestRoot::new("live-smoke");
         let driver = claude::ClaudeCode::default();
         assert!(driver.detect().is_ready(), "the CLI is not ready: {:?}", driver.detect());
         let api = HttpRunApi::new(&url, secret.trim()).unwrap();
-        let wiki = std::env::var_os("LOCAL_AGENT_SMOKE_WIKI").map(|root| {
-            // The test binary is in `target/debug/deps`, the shell one level up.
-            let test_binary = std::env::current_exe().unwrap();
-            let binary = test_binary.parent().unwrap().parent().unwrap().join("exponential-beta");
-            assert!(binary.is_file(), "build the shell first: cargo build");
-            WikiServer { binary, root: root.into() }
-        });
+        let wiki = smoke_wiki();
         let context = RunContext {
             runner_id: "live-smoke",
             instance_url: url.trim_end_matches('/'),
@@ -910,6 +1082,81 @@ mod tests {
         }
         println!("worked {worked} run(s)");
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none(), "a run directory was left behind");
+    }
+
+    /// The app to talk to, and a runner key of it.
+    fn smoke_app() -> (String, String) {
+        let url = std::env::var("LOCAL_AGENT_SMOKE_URL").expect("set LOCAL_AGENT_SMOKE_URL");
+        let key_file = std::env::var("LOCAL_AGENT_SMOKE_KEY_FILE").expect("set LOCAL_AGENT_SMOKE_KEY_FILE");
+        (url, std::fs::read_to_string(key_file).expect("the key file must be readable"))
+    }
+
+    fn smoke_wiki() -> Option<WikiServer> {
+        let root = std::env::var_os("LOCAL_AGENT_SMOKE_WIKI")?;
+        // The test binary is in `target/debug/deps`, the shell one level up.
+        let test_binary = std::env::current_exe().unwrap();
+        let binary = test_binary.parent().unwrap().parent().unwrap().join("exponential-beta");
+        assert!(binary.is_file(), "build the shell first: cargo build");
+        Some(WikiServer { binary, root: root.into() })
+    }
+
+    /// A conversation against a real app and the real CLI, with the variables
+    /// of `live_smoke`. It writes a page: name a scratch wiki.
+    #[test]
+    #[ignore = "needs a running app, a runner key in a file, a scratch wiki and a signed-in CLI"]
+    fn live_conversation_reads_the_app_remembers_and_writes_to_the_wiki() {
+        let (url, secret) = smoke_app();
+        let wiki = smoke_wiki().expect("set LOCAL_AGENT_SMOKE_WIKI to a scratch wiki");
+        wiki::init_at(&wiki.root).unwrap();
+        wiki::commit_turn(&wiki.root, "Before the test").unwrap();
+        let commits = || wiki::recent_changes(&wiki.root, 100).unwrap();
+        let before = commits().len();
+        let root = testing::TestRoot::new("live-conversation");
+        let sessions = ChatSessions::open(root.path().join("sessions.json"));
+        let context = ChatContext {
+            instance_url: url.trim_end_matches('/'),
+            key_id: "live",
+            runner_key: secret.trim(),
+            wiki: Some(&wiki),
+            wiki_changed: &|| println!("  (the wiki changed)"),
+            work_root: &root.path().join("work"),
+            sessions: &sessions,
+            chat_dir: &root.path().join("chat"),
+            clock: &SystemClock,
+            quitting: &|| false,
+            active: &ActiveChats::default(),
+        };
+        let driver = claude::ClaudeCode::default();
+        let say = |talking_to: chat::TalkingTo, message: &str| -> String {
+            println!("> {message}");
+            let answer = Mutex::new(String::new());
+            let turn = ChatTurn {
+                talking_to,
+                message: message.to_owned(),
+                system_prompt: "You are Pip. Answer in one sentence.".to_owned(),
+                ..chat_turn("live_conversation")
+            };
+            chat::work_turn(&driver, &context, &turn, &|event| {
+                println!("  {event:?}");
+                match event {
+                    ChatEvent::Text { text } => answer.lock().unwrap().push_str(&text),
+                    ChatEvent::Error { message } => panic!("the turn failed: {message}"),
+                    _ => {}
+                }
+            });
+            answer.into_inner().unwrap()
+        };
+
+        use chat::TalkingTo::{Assistant, Wiki};
+        say(Assistant, "List my workspaces with your tools. Also keep this word in mind: heliotrope.");
+        assert!(say(Assistant, "Which word did I ask you to keep in mind?").to_lowercase().contains("heliotrope"));
+        assert_eq!(commits().len(), before, "nothing was written yet");
+
+        say(Assistant, "Save to my wiki that Ada Lovelace prefers trains to planes.");
+        assert_eq!(commits().len(), before + 1);
+        assert!(say(Wiki, "How does Ada Lovelace like to travel?").to_lowercase().contains("train"));
+        assert_eq!(commits().len(), before + 1, "a question writes nothing");
+        println!("{:#?}", commits()[0]);
     }
 
     #[test]
