@@ -79,9 +79,13 @@ const SLUG_SELECT = {
 async function findRoomAction(db: PrismaClient, sourceId: string) {
   const action = await db.action.findFirst({
     where: { sourceType: ROOM_ACTION_SOURCE_TYPE, sourceId },
-    select: { id: true, ...SLUG_SELECT },
+    select: { id: true, _count: { select: { agentRuns: true } }, ...SLUG_SELECT },
   });
-  return action ? { actionId: action.id, actionUrl: roomActionUrl({ actionId: action.id, action }) } : null;
+  if (!action) return null;
+  return {
+    open: { actionId: action.id, actionUrl: roomActionUrl({ actionId: action.id, action }) },
+    hasRun: action._count.agentRuns > 0,
+  };
 }
 
 /**
@@ -176,8 +180,27 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
   const threadRootEventId = mention.threadRootEventId ?? mention.eventId;
   const sourceId = roomActionSourceId({ roomId: mention.roomId, threadRootEventId, assistantId: assistant.id });
 
+  const queueRun = async (actionId: string) => {
+    const runs = await enqueueAgentRunsForAssignees(db, {
+      actionId,
+      userIds: [principal.shadowUserId],
+      requestedById: senderId,
+    });
+    const place = { roomId: mention.roomId, threadRootEventId, mentionEventId: mention.eventId };
+    for (const run of runs) {
+      await recordRoomRunChange(db, { runId: run.id, kind: "queued", place });
+    }
+    return { runIds: runs.map((r) => r.id), dispatchHosted: runs.some((r) => r.executor === "MASTRA") };
+  };
+
   const existing = await findRoomAction(db, sourceId);
-  if (existing) return { status: "already_open", ...existing };
+  if (existing) {
+    // An earlier mention made the Room Action and failed before its run was
+    // queued: the gateway's retry queues it here, or nothing ever would.
+    const repaired = existing.hasRun ? null : await queueRun(existing.open.actionId);
+    if (repaired?.runIds.length) return { status: "queued", ...existing.open, ...repaired };
+    return { status: "already_open", ...existing.open };
+  }
 
   let actionId: string;
   try {
@@ -210,21 +233,12 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
     // Two mentions at once: the partial unique index lets one Room Action in.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
       const winner = await findRoomAction(db, sourceId);
-      if (winner) return { status: "already_open", ...winner };
+      if (winner) return { status: "already_open", ...winner.open };
     }
     throw err;
   }
 
-  const runs = await enqueueAgentRunsForAssignees(db, {
-    actionId,
-    userIds: [principal.shadowUserId],
-    requestedById: senderId,
-  });
-  const place = { roomId: mention.roomId, threadRootEventId, mentionEventId: mention.eventId };
-  for (const run of runs) {
-    await recordRoomRunChange(db, { runId: run.id, kind: "queued", place });
-  }
-
+  const queued = await queueRun(actionId);
   const action = await db.action.findUniqueOrThrow({
     where: { id: actionId },
     select: SLUG_SELECT,
@@ -233,7 +247,6 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
     status: "queued",
     actionId,
     actionUrl: roomActionUrl({ actionId, action }),
-    runIds: runs.map((r) => r.id),
-    dispatchHosted: runs.some((r) => r.executor === "MASTRA"),
+    ...queued,
   };
 }

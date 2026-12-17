@@ -26,6 +26,7 @@ import {
   canEditProject,
   getProjectAccess,
   getWorkspaceMembership,
+  hasProjectAccess,
 } from "~/server/services/access";
 import { OUTBOUND } from "~/server/services/channelLinkService";
 import { DEFAULT_OUTBOUND_KIND, OUTBOUND_KINDS } from "~/server/services/outboundPosts/types";
@@ -446,6 +447,11 @@ export const matrixRoomRouter = createTRPCRouter({
         throw new TRPCError({ code: "FORBIDDEN", message: "You are not a member of this workspace." });
       }
       const projectId = input.projectId ?? null;
+      // A restricted project hides its name and its room from the workspace's
+      // other members, so membership alone is not enough here.
+      if (projectId && !hasProjectAccess(await getProjectAccess(ctx.db, ctx.session.user.id, projectId))) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "You do not have access to this project." });
+      }
       const [link, scope] = await Promise.all([
         getAssistantLink(ctx.db, { workspaceId: input.workspaceId, projectId }),
         projectId

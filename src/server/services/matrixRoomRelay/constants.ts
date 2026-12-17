@@ -26,5 +26,13 @@ export const ROOM_OUTBOX_KINDS = [
 ] as const;
 export type RoomOutboxKind = (typeof ROOM_OUTBOX_KINDS)[number];
 
+/** The outbox row each terminal run status writes. */
+export const FINAL_OUTBOX_KIND = {
+  SUCCEEDED: "succeeded",
+  FAILED: "failed",
+  TIMED_OUT: "timed_out",
+  CANCELLED: "cancelled",
+} as const satisfies Record<string, RoomOutboxKind>;
+
 /** How many unposted rows one outbox read returns. */
 export const OUTBOX_READ_LIMIT = 50;

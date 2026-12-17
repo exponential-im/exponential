@@ -9,7 +9,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 
 vi.mock("~/server/utils/reportHandledErrorServer", () => ({ reportHandledErrorServer: vi.fn() }));
 
-const { recordRoomRunChange, readRoomOutbox, acknowledgeRoomOutbox, recordUnclaimedNotices, composeOutboxBody } =
+const { recordRoomRunChange, readRoomOutbox, acknowledgeRoomOutbox, recordUnclaimedNotices, recordMissedFinals, composeOutboxBody } =
   await import("../outbox");
 
 const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
@@ -136,6 +136,45 @@ describe("recordUnclaimedNotices", () => {
     // Never cancelled, never moved: the run waits for the app or for the owner's choice.
     expect(db.agentRun.updateMany).not.toHaveBeenCalled();
     expect(db.agentRun.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("recordMissedFinals", () => {
+  it("writes the final row of a run that was cancelled without the finish hook", async () => {
+    const now = new Date("2026-12-17T10:00:00Z");
+    db.agentRun.findMany.mockResolvedValue([{ id: "run-1", status: "CANCELLED" }] as never);
+    db.matrixRoomOutbox.findFirst.mockResolvedValue(PLACE as never);
+
+    expect(await recordMissedFinals(db, now)).toBe(1);
+    expect(db.agentRun.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        status: { in: ["SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED"] },
+        finishedAt: { gte: new Date("2026-12-16T10:00:00Z") },
+        action: { sourceType: "matrix_thread" },
+        roomOutbox: { none: { kind: { in: ["succeeded", "failed", "timed_out", "cancelled"] } } },
+      },
+    }));
+    expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ ...PLACE, kind: "cancelled", body: null }),
+    }));
+  });
+
+  it("delivers an answer whose first write failed, at the Action's last mention", async () => {
+    db.agentRun.findMany.mockResolvedValue([{ id: "run-1", status: "SUCCEEDED" }] as never);
+    // The run has no row of its own; its Action has one.
+    db.matrixRoomOutbox.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(PLACE as never);
+
+    expect(await recordMissedFinals(db)).toBe(1);
+    expect(db.matrixRoomOutbox.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { actionId: "action-1" }, orderBy: { createdAt: "desc" } }),
+    );
+    expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        mentionEventId: "$mention",
+        kind: "succeeded",
+        body: "**Aria** (James's assistant): Friday: budget, hiring.",
+      }),
+    }));
   });
 });
 

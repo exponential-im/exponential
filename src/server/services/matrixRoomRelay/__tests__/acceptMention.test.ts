@@ -179,18 +179,33 @@ describe("acceptRoomMention", () => {
   });
 
   it("finds the thread's Room Action rather than making a second one", async () => {
-    db.action.findFirst.mockResolvedValue({ id: "action-9", ...SLUGS } as never);
+    db.action.findFirst.mockResolvedValue({ id: "action-9", _count: { agentRuns: 1 }, ...SLUGS } as never);
     const result = await acceptRoomMention(db, MENTION);
     expect(result).toMatchObject({ status: "already_open", actionId: "action-9" });
     expect(createActionMock).not.toHaveBeenCalled();
     expect(enqueueMock).not.toHaveBeenCalled();
   });
 
+  it("queues the run of a Room Action whose first mention failed before it had one", async () => {
+    db.action.findFirst.mockResolvedValue({ id: "action-9", _count: { agentRuns: 0 }, ...SLUGS } as never);
+    const result = await acceptRoomMention(db, MENTION);
+    expect(createActionMock).not.toHaveBeenCalled();
+    expect(enqueueMock).toHaveBeenCalledWith(db, { actionId: "action-9", userIds: ["shadow-aria"], requestedById: "ada" });
+    expect(recordMock).toHaveBeenCalledWith(db, expect.objectContaining({ runId: "run-1", kind: "queued" }));
+    expect(result).toMatchObject({ status: "queued", actionId: "action-9", runIds: ["run-1"] });
+  });
+
+  it("keeps a Room Action that may start no run (done, or parked) as already open", async () => {
+    db.action.findFirst.mockResolvedValue({ id: "action-9", _count: { agentRuns: 0 }, ...SLUGS } as never);
+    enqueueMock.mockResolvedValue([]);
+    expect(await acceptRoomMention(db, MENTION)).toMatchObject({ status: "already_open", actionId: "action-9" });
+  });
+
   it("resolves a race between two mentions to the Room Action that won", async () => {
     createActionMock.mockRejectedValue(
       new Prisma.PrismaClientKnownRequestError("unique", { code: "P2002", clientVersion: "x" }),
     );
-    db.action.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "action-7", ...SLUGS } as never);
+    db.action.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "action-7", _count: { agentRuns: 0 }, ...SLUGS } as never);
     const result = await acceptRoomMention(db, MENTION);
     expect(result).toMatchObject({ status: "already_open", actionId: "action-7" });
     expect(enqueueMock).not.toHaveBeenCalled();

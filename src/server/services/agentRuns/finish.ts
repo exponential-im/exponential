@@ -4,15 +4,7 @@ import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/co
 import { recordActivity } from "~/server/services/activity/recordActivity";
 import { AGENT_RUN_SOURCE } from "~/server/services/timeEntry/dayReport";
 import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
-import type { RoomOutboxKind } from "~/server/services/matrixRoomRelay/constants";
-
-/** The Room outbox row a terminal status writes (Matrix room relay, ADR-0094). */
-const ROOM_OUTBOX_KIND: Record<"SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED", RoomOutboxKind> = {
-  SUCCEEDED: "succeeded",
-  FAILED: "failed",
-  TIMED_OUT: "timed_out",
-  CANCELLED: "cancelled",
-};
+import { FINAL_OUTBOX_KIND } from "~/server/services/matrixRoomRelay/constants";
 
 /**
  * What happens once a run reaches a terminal status (ADR-0067, Agent PRD
@@ -29,7 +21,9 @@ const ROOM_OUTBOX_KIND: Record<"SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED
  *
  * A run on a Room Action also writes its Room outbox row here, so the answer
  * (or the failure) reaches the Matrix thread whichever path finished it: the
- * runner, the hosted dispatcher, the sweep or a cancel.
+ * runner, the hosted dispatcher, the sweep or a cancel. The cancels that skip
+ * this hook (unassign, retiring an Assistant) get theirs from
+ * `recordMissedFinals` on the gateway's next outbox read.
  */
 export async function onRunFinished(db: PrismaClient, runId: string): Promise<void> {
   const run = await db.agentRun.findUnique({
@@ -48,7 +42,7 @@ export async function onRunFinished(db: PrismaClient, runId: string): Promise<vo
   if (!run) return;
   if (run.status === "QUEUED" || run.status === "RUNNING" || run.status === "WAITING_ON_OWNER") return;
 
-  await recordRoomRunChange(db, { runId: run.id, kind: ROOM_OUTBOX_KIND[run.status] });
+  await recordRoomRunChange(db, { runId: run.id, kind: FINAL_OUTBOX_KIND[run.status] });
 
   const outcome = run.status === "SUCCEEDED" ? "finished" : "stopped";
   const workspaceId = run.action.workspaceId ?? run.action.project?.workspaceId ?? null;

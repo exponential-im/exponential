@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { getPublicBaseUrlFromEnv } from "~/lib/urls";
-import { OUTBOX_READ_LIMIT, ROOM_ACTION_SOURCE_TYPE, type RoomOutboxKind } from "./constants";
+import { FINAL_OUTBOX_KIND, OUTBOX_READ_LIMIT, ROOM_ACTION_SOURCE_TYPE, type RoomOutboxKind } from "./constants";
 import { parseRoomActionSourceId } from "./sourceId";
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -91,17 +91,17 @@ export function composeOutboxBody(run: OutboxRun, kind: RoomOutboxKind, detail?:
 
 /**
  * The place a run posts in: given (the mention that queued it), else the
- * place of the run's first outbox row, else the thread its Room Action names
- * (the root is then the mention too).
+ * place of the run's first outbox row, else the latest place of its Room
+ * Action (a run resumed by the owner's answer has no row of its own yet), else
+ * the thread the Room Action names (the root is then the mention too).
  */
 async function resolvePlace(db: Db, run: OutboxRun, given?: RoomThreadPlace): Promise<RoomThreadPlace | null> {
   if (given) return given;
-  const first = await db.matrixRoomOutbox.findFirst({
-    where: { runId: run.id },
-    orderBy: { createdAt: "asc" },
-    select: { roomId: true, threadRootEventId: true, mentionEventId: true },
-  });
-  if (first) return first;
+  const select = { roomId: true, threadRootEventId: true, mentionEventId: true } as const;
+  const known =
+    (await db.matrixRoomOutbox.findFirst({ where: { runId: run.id }, orderBy: { createdAt: "asc" }, select })) ??
+    (await db.matrixRoomOutbox.findFirst({ where: { actionId: run.actionId }, orderBy: { createdAt: "desc" }, select }));
+  if (known) return known;
   const key = run.action.sourceId ? parseRoomActionSourceId(run.action.sourceId) : null;
   if (!key) return null;
   return { roomId: key.roomId, threadRootEventId: key.threadRootEventId, mentionEventId: key.threadRootEventId };
@@ -183,6 +183,36 @@ export async function recordUnclaimedNotices(db: Db, now = new Date()): Promise<
   let written = 0;
   for (const { id } of due) {
     if (await recordRoomRunChange(db, { runId: id, kind: "not_claimed" })) written += 1;
+  }
+  return written;
+}
+
+/** How far back `recordMissedFinals` looks: an older answer is stale in a chat room. */
+export const MISSED_FINAL_WINDOW_MS = 24 * 60 * 60_000;
+
+/**
+ * The final rows the finish hook did not write: a cancel that skips the hook
+ * (unassigning or retiring the Assistant), or a best-effort write that
+ * failed. Without this the thread would show the run as queued forever, or
+ * never get its answer. Called on each outbox read; a finish recording the
+ * same row at the same time is settled by `@@unique([runId, kind])`.
+ */
+export async function recordMissedFinals(db: Db, now = new Date()): Promise<number> {
+  const missed = await db.agentRun.findMany({
+    where: {
+      status: { in: ["SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED"] },
+      finishedAt: { gte: new Date(now.getTime() - MISSED_FINAL_WINDOW_MS) },
+      action: { sourceType: ROOM_ACTION_SOURCE_TYPE },
+      roomOutbox: { none: { kind: { in: Object.values(FINAL_OUTBOX_KIND) } } },
+    },
+    orderBy: { finishedAt: "asc" },
+    take: OUTBOX_READ_LIMIT,
+    select: { id: true, status: true },
+  });
+  let written = 0;
+  for (const { id, status } of missed) {
+    if (status === "QUEUED" || status === "RUNNING" || status === "WAITING_ON_OWNER") continue;
+    if (await recordRoomRunChange(db, { runId: id, kind: FINAL_OUTBOX_KIND[status] })) written += 1;
   }
   return written;
 }
