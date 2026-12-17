@@ -274,8 +274,8 @@ test("a conversation that is open becomes read-only when a device goes on with i
   await expect(page.getByPlaceholder("Ask anything")).toHaveCount(0);
 });
 
-test("a conversation that becomes read-only stops listening", async ({ page }) => {
-  test.skip(!process.env.OPENAI_API_KEY, "voice and dictation need an OpenAI key on the server");
+/** Microphones that the page can open. Returns the state of each one it opened. */
+async function installMicrophones(page: Page) {
   await page.addInitScript(() => {
     const mics: MediaStream[] = [];
     Object.assign(window, { __MICS__: mics });
@@ -288,20 +288,51 @@ test("a conversation that becomes read-only stops listening", async ({ page }) =
   // The voice session stays connecting; no audio leaves the test.
   await page.route(/\/api\/trpc\/.*voice\.createSession/, () => undefined);
   await page.route(/\/api\/trpc\/.*tools\.transcribe/, (route) => route.abort());
-  const mics = () =>
+  return () =>
     page.evaluate(() =>
       (window as unknown as { __MICS__: MediaStream[] }).__MICS__.map((mic) => mic.getTracks()[0]?.readyState),
     );
+}
 
-  const drawer = await askInBrowser(page);
-  await drawer.getByTitle("Dictate — fill the message box").click();
-  await drawer.getByRole("button", { name: "Toggle voice mode" }).click();
-  await expect(drawer.getByLabel("Microphone is live")).toBeVisible();
-  expect(await mics()).toEqual(["live", "live"]);
+/** Turn on dictation and voice. */
+async function listen(page: Page) {
+  await page.getByTitle("Dictate — fill the message box").click({ timeout: FIRST_PAINT_TIMEOUT });
+  await page.getByRole("button", { name: "Toggle voice mode" }).click();
+  await expect(page.getByLabel("Microphone is live")).toBeVisible();
+}
 
-  await goOnElsewhere(page);
-  await expect(drawer.getByText(`Continue on ${DEVICE}`)).toBeVisible();
-  await expect.poll(mics).toEqual(["ended", "ended"]);
+test.describe("microphones", () => {
+  test.skip(() => !process.env.OPENAI_API_KEY, "voice and dictation need an OpenAI key on the server");
+
+  test("a conversation that becomes read-only stops listening", async ({ page }) => {
+    const mics = await installMicrophones(page);
+    const drawer = await askInBrowser(page);
+    await listen(page);
+    expect(await mics()).toEqual(["live", "live"]);
+
+    await goOnElsewhere(page);
+    await expect(drawer.getByText(`Continue on ${DEVICE}`)).toBeVisible();
+    await expect.poll(mics).toEqual(["ended", "ended"]);
+  });
+
+  test("a closed drawer stops listening", async ({ page }) => {
+    const mics = await installMicrophones(page);
+    const drawer = await openDrawer(page);
+    await listen(page);
+    expect(await mics()).toEqual(["live", "live"]);
+
+    await drawer.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(mics).toEqual(["ended", "ended"]);
+  });
+
+  test("the full-page chat goes on listening", async ({ page }) => {
+    const mics = await installMicrophones(page);
+    await page.goto(`/w/${fixture.workspaceSlug}/agent`);
+    await listen(page);
+    // Long enough for an effect that would stop them to run.
+    await page.waitForTimeout(500);
+    expect(await mics()).toEqual(["live", "live"]);
+  });
 });
 
 test("what the CLI says went wrong is shown, and nothing is sent to the hosted agent", async ({ page }) => {

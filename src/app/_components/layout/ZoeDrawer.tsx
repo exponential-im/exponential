@@ -551,6 +551,7 @@ function ZoeChatDrawer() {
                 projectId={projectId ?? undefined}
                 workspaceId={effectiveWorkspaceId ?? undefined}
                 defaultAgentId={defaultAgent?.id}
+                isHidden={!isOpen}
               />
             ) : (
               <ChatLoading failed={loadFailed} />

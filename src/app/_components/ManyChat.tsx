@@ -484,9 +484,11 @@ interface ManyChatProps {
   workspaceId?: string;
   initialInput?: string;
   defaultAgentId?: string | null;
+  /** The chat is mounted but not on screen: the drawer is closed. */
+  isHidden?: boolean;
 }
 
-export default function ManyChat({ initialMessages, githubSettings, buttons, projectId: projectIdProp, workspaceId: workspaceIdProp, initialInput, defaultAgentId }: ManyChatProps) {
+export default function ManyChat({ initialMessages, githubSettings, buttons, projectId: projectIdProp, workspaceId: workspaceIdProp, initialInput, defaultAgentId, isHidden = false }: ManyChatProps) {
   // Get messages, conversationId, and page context from context to persist across navigation
   const { messages, setMessages, conversationId, setConversationId, pageContext, isOpen, pendingPrompt, pendingContext, consumePendingPrompt, clearChat } = useAgentModal();
   // A conversation that another device has can only be read here (ADR-0091).
@@ -851,11 +853,13 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   // deliberate end — voice.stop() also clears any "tap to resume" prompt.
   // The same when another device goes on with the conversation: it is then
   // read-only here, and the controls that would end the session are gone.
+  // Not `isOpen`: that is the drawer's, and always false on the full page.
   const stopVoice = voice.stop;
   const isReadOnly = conversationDevice.place === 'elsewhere';
+  const hasNoControls = isHidden || isReadOnly;
   useEffect(() => {
-    if ((!isOpen || isReadOnly) && voiceActive) stopVoice();
-  }, [isOpen, isReadOnly, voiceActive, stopVoice]);
+    if (hasNoControls && voiceActive) stopVoice();
+  }, [hasNoControls, voiceActive, stopVoice]);
 
   // Only mint a voice session once the conversation thread exists. The session
   // token pins conversationId for its whole ~30-min TTL, so starting before
@@ -1208,10 +1212,10 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   };
 
   useEffect(() => {
-    if (!isReadOnly || !isRecording) return;
+    if (!hasNoControls || !isRecording) return;
     mediaRecorderRef.current?.stop();
     setIsRecording(false);
-  }, [isReadOnly, isRecording]);
+  }, [hasNoControls, isRecording]);
 
   const handleMicClick = async () => {
     if (isRecording) {
