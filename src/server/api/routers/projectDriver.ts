@@ -67,6 +67,7 @@ export const projectDriverRouter = createTRPCRouter({
   /** Turn the driver on. Only the DRI, as a person. */
   enable: humanOnlyProcedure
     .input(z.object({ projectId: z.string() }))
+    .use(requireProjectAccess("view"))
     .mutation(async ({ ctx, input }) => {
       const driver = await enableDriver(ctx.db, ctx.session.user.id, input.projectId);
       return { enabled: driver.enabled };
@@ -75,6 +76,7 @@ export const projectDriverRouter = createTRPCRouter({
   /** Turn the driver off. The DRI or a workspace admin, as a person. */
   disable: humanOnlyProcedure
     .input(z.object({ projectId: z.string() }))
+    .use(requireProjectAccess("view"))
     .mutation(async ({ ctx, input }) => {
       await disableDriver(ctx.db, ctx.session.user.id, input.projectId);
       return { enabled: false };
