@@ -4,6 +4,7 @@
 
 Accepted — 2026-11-17. Reverses the part of the 2026-10-10 Reading list decision that rejected
 "Pillar" as a noun. Decided in a design session before any code; nothing is built yet.
+Amended 2026-12-17: a Ticket also takes the Pillars of its Feature (see Amendments).
 
 ## Context
 
@@ -37,7 +38,8 @@ ticket-board "group by Area", that no workspace has ever used.
   value tags; an active flag retires one without losing its history.
 - **Several per item, all equal, or none.** Tags extend to Projects, Goals, recurring tasks and
   Resources, alongside the Actions, Tickets, Features and Epics they already reach. Contents of a
-  Project or Epic take its Pillars plus any of their own.
+  Project or Epic take its Pillars plus any of their own. A Ticket also takes its Feature's
+  Pillars (amended 2026-12-17).
 - **Independent of Product.** A Project can carry a Product, Pillars, both or neither.
 - **Positions are shown, not routed.** A Pillar lists any number of Positions so people know who
   to ask. Routing stays with Zoe's Remit matching.
@@ -65,3 +67,24 @@ ticket-board "group by Area", that no workspace has ever used.
   Project with no end date gets a prompt suggesting it.
 - The capture picker becomes Workspace → Pillars → optional Project, and the Goal dropdown leaves
   capture.
+
+## Amendments
+
+**2026-12-17 — a Ticket takes the Pillars of its Feature.** Decided by James on
+[ticket #1012](https://www.exponential.im/w/exponential/products/exponential/tickets/1012).
+The decision above named only Projects and Epics as containers whose contents take their Pillars.
+The 2026-11-29 rule in `CONTEXT.md` tells people to tag a Feature with the Pillar it serves, so
+they expect that Feature's Tickets to show under the Pillar. Without
+this rule, a Feature's Pillar reached none of its Tickets unless someone also tagged each Ticket
+or its Epic.
+
+- It is a read rule, like the Epic rule. Nothing is copied onto the Ticket. When a Pillar comes
+  off the Feature, the Ticket no longer shows under it.
+- A Ticket takes only the Feature's Pillars, never its ordinary labels, as with an Epic.
+- It applies everywhere the Epic rule applies: the Pillar page, the ticket list's Pillar filter,
+  the board's "group by Pillar", the no-Pillar warning on save, the Metrics breakdown, and time
+  by Pillar on `/time`.
+
+The considered alternative was to keep the rule as it was and rely on a label rule or on tagging
+the Epic. It was rejected because it makes the Feature's own Pillar decorative. The code follows
+in [ticket #1110](https://www.exponential.im/w/exponential/products/exponential/tickets/1110).
