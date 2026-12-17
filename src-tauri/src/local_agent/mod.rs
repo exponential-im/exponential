@@ -75,6 +75,9 @@ pub struct Status {
     /// compares it with the Assistant's keys, because the person signed in on
     /// the page need not be the one whose Assistant this device works for.
     pub key_id: Option<String>,
+    /// The OS did not let this shell read its key, so `has_key` is false and
+    /// runs wait. `local_agent_retry_key` asks the OS again.
+    pub key_refused: bool,
     pub device_name: String,
 }
 
@@ -94,6 +97,10 @@ pub struct DriverStatus {
 enum KeyState {
     NotLoaded,
     Loaded(Option<StoredKey>),
+    /// The keychain did not give the key: the owner refused or closed the
+    /// system's question. It stays so until the owner asks for another try, so
+    /// the question does not come back on every poll.
+    Refused,
 }
 
 /// The id of the key this device held, handed back so the page can revoke it.
@@ -151,16 +158,40 @@ impl Shared {
     fn current_key(&self) -> Option<StoredKey> {
         let mut state = self.key.lock().expect("runner key mutex poisoned");
         if let KeyState::NotLoaded = *state {
-            let loaded = self.keys.load().unwrap_or_else(|e| {
-                eprintln!("[local-agent] {e}");
-                None
-            });
-            *state = KeyState::Loaded(loaded);
+            *state = self.load_key();
+            if let KeyState::Refused = *state {
+                self.notifier.notify(&notify::key_refused());
+            }
         }
         match &*state {
             KeyState::Loaded(key) => key.clone(),
-            KeyState::NotLoaded => None,
+            KeyState::NotLoaded | KeyState::Refused => None,
         }
+    }
+
+    fn load_key(&self) -> KeyState {
+        match self.keys.load() {
+            Ok(key) => KeyState::Loaded(key),
+            Err(e) => {
+                eprintln!("[local-agent] {e}");
+                KeyState::Refused
+            }
+        }
+    }
+
+    /// Ask the keychain again after it refused. The owner did this in
+    /// Settings, so a second refusal shows there and not as a notification.
+    fn retry_key(&self) {
+        let mut state = self.key.lock().expect("runner key mutex poisoned");
+        if let KeyState::Refused = *state {
+            *state = self.load_key();
+            drop(state);
+            self.wake_now();
+        }
+    }
+
+    fn is_key_refused(&self) -> bool {
+        matches!(*self.key.lock().expect("runner key mutex poisoned"), KeyState::Refused)
     }
 
     fn store_key(&self, key: StoredKey) -> Result<(), String> {
@@ -330,6 +361,7 @@ impl Shared {
             },
             has_key: key_id.is_some(),
             key_id,
+            key_refused: self.is_key_refused(),
             device_name: self.device_name.clone(),
         }
     }
@@ -357,6 +389,13 @@ pub fn local_agent_store_key(
         return Err("a runner key needs an id and a secret".to_owned());
     }
     agent.0.store_key(StoredKey { key_id, secret })
+}
+
+/// "Try again" after the OS refused this shell its key. The OS asks the owner
+/// again, and this returns once they answered. The page reads the status next.
+#[tauri::command(async)]
+pub fn local_agent_retry_key(agent: tauri::State<'_, LocalAgent>) {
+    agent.0.retry_key();
 }
 
 /// "Stop running on this Mac": take the runner key off this device. The page
@@ -588,7 +627,7 @@ fn device_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use keychain::MemoryKeyStore;
+    use keychain::{MemoryKeyStore, RefusableKeyStore};
     use testing::{claimed_run, FakeApi, FakeDriver, FakeNotifier, SharedApi, TestRoot};
 
     fn shared(keys: MemoryKeyStore) -> Shared {
@@ -639,6 +678,7 @@ mod tests {
                 },
                 "hasKey": false,
                 "keyId": null,
+                "keyRefused": false,
                 "deviceName": "Test Mac",
             })
         );
@@ -940,6 +980,67 @@ mod tests {
         let keys = MemoryKeyStore::default();
         keys.store(&StoredKey { key_id: "key_1".to_owned(), secret: "s".to_owned() }).unwrap();
         assert!(shared(keys).status().has_key);
+    }
+
+    /// A device that was set up, whose owner refuses the keychain question.
+    fn refused_rig(name: &str) -> (Rig, RefusableKeyStore) {
+        let mut rig = Rig::new(name, 1, vec![said("Done.")]);
+        let keys = RefusableKeyStore::default();
+        keys.store(&StoredKey { key_id: "key_1".to_owned(), secret: "exp_agent_test".to_owned() }).unwrap();
+        keys.refuse(true);
+        rig.shared.keys = Box::new(keys.clone());
+        rig.shared.key = Mutex::new(KeyState::NotLoaded);
+        (rig, keys)
+    }
+
+    #[test]
+    fn a_refused_key_is_told_once_and_asked_for_once() {
+        let (rig, keys) = refused_rig("refused");
+
+        rig.poll();
+        rig.poll();
+        let status = rig.shared.status();
+
+        assert!(status.key_refused);
+        assert!(!status.has_key);
+        assert_eq!(keys.loads(), 1, "the system's question does not come back on every poll");
+        assert_eq!(rig.api.claims(), 0, "the run stays in the queue");
+        let sent = rig.notifier.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].title, "Your Assistant cannot work on this Mac");
+    }
+
+    #[test]
+    fn trying_again_works_the_queued_run_once_the_owner_allows_it() {
+        let (rig, keys) = refused_rig("retried");
+        rig.poll();
+
+        // Refused a second time: still refused, and Settings says it.
+        rig.shared.retry_key();
+        assert!(rig.shared.status().key_refused);
+        assert_eq!(rig.notifier.sent().len(), 1);
+
+        keys.refuse(false);
+        *rig.shared.wake.lock().unwrap() = false;
+        rig.shared.retry_key();
+
+        let status = rig.shared.status();
+        assert!(status.has_key);
+        assert!(!status.key_refused);
+        assert!(*rig.shared.wake.lock().unwrap(), "the first claim does not wait for the next poll");
+        rig.poll();
+        assert_eq!(rig.api.finishes().len(), 1);
+    }
+
+    #[test]
+    fn trying_again_does_not_ask_for_a_key_this_device_already_has() {
+        let (rig, keys) = refused_rig("no-retry");
+        keys.refuse(false);
+        assert!(rig.shared.status().has_key);
+
+        rig.shared.retry_key();
+
+        assert_eq!(keys.loads(), 1);
     }
 
     /// The whole path against a real app and the real CLI, for the manual

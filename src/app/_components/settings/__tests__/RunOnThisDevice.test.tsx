@@ -40,16 +40,21 @@ const READY: LocalAgentStatus = {
   },
   hasKey: false,
   keyId: null,
+  keyRefused: false,
   deviceName: "Test Mac",
 };
 
 /** A shell whose status the test can change, as the real one changes. */
 function shell(initial: LocalAgentStatus) {
-  const state = { status: initial };
+  const state = { status: initial, allowsKey: true };
   const invoke = vi.fn(async (command: string) => {
     if (command === "local_agent_status") return state.status;
     if (command === "local_agent_store_key") {
       state.status = { ...state.status, hasKey: true, keyId: "key_1" };
+      return null;
+    }
+    if (command === "local_agent_retry_key") {
+      if (state.allowsKey) state.status = { ...state.status, hasKey: true, keyRefused: false };
       return null;
     }
     if (command === "local_agent_forget_key") {
@@ -157,6 +162,27 @@ describe("RunOnThisDevice", () => {
     // The secret is nowhere on the page.
     expect(document.body).not.toHaveTextContent("exp_agent_secret");
     expect(invalidateGetMine).toHaveBeenCalled();
+  });
+
+  test("a refused key says why runs wait, and Try again asks for it once more", async () => {
+    const { state } = shell({ ...READY, keyRefused: true });
+    state.allowsKey = false;
+    renderRow();
+
+    const retry = await screen.findByTestId("assistant-retry-key-button");
+    expect(screen.getByText(/macOS did not let this app read its key/)).toHaveTextContent("Aria's runs wait");
+    // A second key is not the answer: the device has one.
+    expect(screen.queryByTestId("assistant-run-on-this-device-button")).not.toBeInTheDocument();
+
+    // The owner refuses again.
+    fireEvent.click(retry);
+    expect(await screen.findByRole("alert")).toHaveTextContent("macOS still does not let this app read its key.");
+
+    state.allowsKey = true;
+    fireEvent.click(screen.getByTestId("assistant-retry-key-button"));
+    await screen.findByTestId("assistant-stop-on-this-device-button");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(createRunnerKey).not.toHaveBeenCalled();
   });
 
   test("Stop running on this Mac forgets the key, then revokes it", async () => {

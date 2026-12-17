@@ -26,6 +26,7 @@ const READY: LocalAgentStatus = {
   },
   hasKey: false,
   keyId: null,
+  keyRefused: false,
   deviceName: "Test Mac",
 };
 
@@ -44,6 +45,21 @@ describe("getLocalAgentBridge", () => {
 
     await expect(getLocalAgentBridge()!.status()).resolves.toEqual(READY);
     expect(invoke).toHaveBeenCalledWith("local_agent_status");
+  });
+
+  it("reads a shell build that does not report a refused key as not refused", async () => {
+    const { keyRefused: _unreported, ...older } = READY;
+    win().__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(older) };
+
+    await expect(getLocalAgentBridge()!.status()).resolves.toEqual(READY);
+  });
+
+  it("asks the shell for the key again", async () => {
+    const invoke = vi.fn().mockResolvedValue(null);
+    win().__TAURI_INTERNALS__ = { invoke };
+
+    await getLocalAgentBridge()!.retryKey();
+    expect(invoke).toHaveBeenCalledWith("local_agent_retry_key");
   });
 
   it("rejects a status it cannot read, so an old shell build reads as not available", async () => {
@@ -85,6 +101,7 @@ describe("setUpThisDevice", () => {
     return {
       status: vi.fn().mockResolvedValueOnce(READY).mockResolvedValue({ ...READY, hasKey: true }),
       storeKey: vi.fn().mockResolvedValue(undefined),
+      retryKey: vi.fn().mockResolvedValue(undefined),
       forgetKey: vi.fn().mockResolvedValue({ keyId: null }),
       ...overrides,
     };
@@ -130,6 +147,7 @@ describe("stopOnThisDevice", () => {
     return {
       status: vi.fn().mockResolvedValue(READY),
       storeKey: vi.fn(),
+      retryKey: vi.fn(),
       forgetKey: vi.fn().mockResolvedValue({ keyId: "key_1" }),
       startChatTurn: vi.fn(),
       ...overrides,

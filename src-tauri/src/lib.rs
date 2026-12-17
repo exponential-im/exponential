@@ -236,6 +236,7 @@ pub fn run() {
             source::wiki_read_external,
             local_agent::local_agent_status,
             local_agent::local_agent_store_key,
+            local_agent::local_agent_retry_key,
             local_agent::local_agent_forget_key,
             local_agent::local_agent_chat_turn,
             local_agent::local_agent_holds_conversation,
