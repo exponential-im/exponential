@@ -35,6 +35,10 @@ pub struct ClaimedRun {
     /// not say gets 1.
     #[serde(default)]
     pub next_seq: Option<u64>,
+    /// The model the owner chose in Settings, or `None` for the CLI's own
+    /// default. An app from before the field sends nothing: `None`.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// One entry of the run's transcript, numbered by the runner.
@@ -267,8 +271,24 @@ mod tests {
         assert_eq!(run.action.name, "Say hello");
         assert_eq!(run.messages.len(), 2);
         assert_eq!(run.messages[1].role, "user");
-        // An app from before `nextSeq`.
+        // An app from before `nextSeq` and `model`.
         assert_eq!(run.next_seq, None);
+        assert_eq!(run.model, None);
+    }
+
+    #[test]
+    fn a_claimed_run_carries_the_owners_model_or_none() {
+        let run: ClaimedRun = serde_json::from_value(json!({
+            "id": "run_1", "model": "sonnet", "action": { "name": "Say hello" }, "messages": [],
+        }))
+        .unwrap();
+        assert_eq!(run.model.as_deref(), Some("sonnet"));
+
+        let run: ClaimedRun = serde_json::from_value(json!({
+            "id": "run_1", "model": null, "action": { "name": "Say hello" }, "messages": [],
+        }))
+        .unwrap();
+        assert_eq!(run.model, None);
     }
 
     #[test]

@@ -499,6 +499,9 @@ fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &RunDirs) -> T
         mcp_servers,
         cwd: dirs.scratch.clone(),
         private_dir: dirs.root.clone(),
+        // The app stores a blank name as null; a blank one from anywhere else
+        // still means "no override", never an empty `--model`.
+        model: run.model.as_deref().map(str::trim).filter(|model| !model.is_empty()).map(str::to_owned),
     }
 }
 
@@ -581,7 +584,7 @@ impl Drop for RunDirs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_agent::claude::fixtures::{events_of, MCP_TOOL_CALL};
+    use crate::local_agent::claude::fixtures::{events_of, MCP_TOOL_CALL, MODEL_REFUSED};
     use crate::local_agent::testing::{
         claimed_run, offline, run_is_cancelled, Call, FakeApi, FakeClock, FakeDriver, FakeNotifier, Step, TestRoot,
     };
@@ -919,6 +922,58 @@ mod tests {
                 },
             }]
         );
+    }
+
+    #[test]
+    fn a_run_with_no_model_override_asks_for_none() {
+        let root = TestRoot::new("no-model");
+        let api = FakeApi::with_runs(vec![claimed_run("run_1")]);
+        let driver = FakeDriver::replaying(vec![events_of(MCP_TOOL_CALL)]);
+
+        work_next_run(&api, &driver, &context(&root)).unwrap();
+
+        assert_eq!(driver.requests().remove(0).request.model, None);
+    }
+
+    #[test]
+    fn the_owners_model_reaches_the_driver_as_the_app_sent_it() {
+        let root = TestRoot::new("model");
+        let run = ClaimedRun { model: Some("claude-sonnet-5-5".to_owned()), ..claimed_run("run_1") };
+        let api = FakeApi::with_runs(vec![run]);
+        let driver = FakeDriver::replaying(vec![events_of(MCP_TOOL_CALL)]);
+
+        work_next_run(&api, &driver, &context(&root)).unwrap();
+
+        assert_eq!(driver.requests().remove(0).request.model.as_deref(), Some("claude-sonnet-5-5"));
+    }
+
+    #[test]
+    fn a_blank_model_is_no_override() {
+        let root = TestRoot::new("blank-model");
+        let run = ClaimedRun { model: Some("   ".to_owned()), ..claimed_run("run_1") };
+        let api = FakeApi::with_runs(vec![run]);
+        let driver = FakeDriver::replaying(vec![events_of(MCP_TOOL_CALL)]);
+
+        work_next_run(&api, &driver, &context(&root)).unwrap();
+
+        assert_eq!(driver.requests().remove(0).request.model, None);
+    }
+
+    #[test]
+    fn a_model_the_cli_refuses_fails_the_run_and_says_why() {
+        let root = TestRoot::new("model-refused");
+        let run = ClaimedRun { model: Some("no-such-model-xyz".to_owned()), ..claimed_run("run_1") };
+        let api = FakeApi::with_runs(vec![run]);
+        let driver = FakeDriver::replaying(vec![events_of(MODEL_REFUSED)]);
+
+        let outcome = work_next_run(&api, &driver, &context(&root)).unwrap().unwrap();
+
+        assert_eq!(outcome.end, RunEnd::Reported(FinishStatus::Failed));
+        let finish = &api.finishes()[0];
+        assert_eq!(finish.status, FinishStatus::Failed);
+        let error = finish.error.as_deref().unwrap();
+        assert!(error.contains("There's an issue with the selected model (no-such-model-xyz)"), "{error}");
+        assert!(error.contains("Settings \u{2192} Assistant \u{2192} Delegation"), "{error}");
     }
 
     #[test]
