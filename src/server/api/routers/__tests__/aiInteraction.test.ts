@@ -6,7 +6,7 @@
  * other platforms are covered by `aiInteraction.integration.test.ts`.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { TRPCError } from "@trpc/server";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
@@ -93,6 +93,8 @@ describe("aiInteraction.logInteraction — a local agent's turn", () => {
     dbMock.aiInteractionHistory.create.mockResolvedValue({ id: "row_1" } as never);
   });
 
+  afterEach(() => vi.unstubAllEnvs());
+
   const caller = () => createMockCaller({ userId: USER_ID, db: dbMock });
 
   it("stores the turn for the caller, with the device and the CLI session", async () => {
@@ -114,6 +116,34 @@ describe("aiInteraction.logInteraction — a local agent's turn", () => {
       toolsUsed: ["list_actions"],
       pageContextType: "project",
     });
+  });
+
+  it("records it as own-key usage at no cost, on an install that meters", async () => {
+    vi.stubEnv("BILLING_MODE", "meter");
+    dbMock.workspaceUser.findUnique.mockResolvedValue({ role: "member", workspaceId: "ws_1" } as never);
+    dbMock.$transaction.mockResolvedValue([] as never);
+
+    await caller().aiInteraction.logInteraction({ ...localTurn, workspaceId: "ws_1" });
+
+    expect(dbMock.usageEvent.create.mock.calls.map(([call]) => call.data)).toEqual([
+      {
+        workspaceId: "ws_1",
+        source: "CHAT",
+        modelId: "claude-sonnet-5-5",
+        costMicros: 0,
+        onOwnKey: true,
+        refId: "row_1",
+      },
+    ]);
+    expect(dbMock.workspaceUsagePeriod.upsert).not.toHaveBeenCalled();
+  });
+
+  it("records no usage for another platform: its own route meters it", async () => {
+    vi.stubEnv("BILLING_MODE", "meter");
+
+    await caller().aiInteraction.logInteraction({ platform: "direct", userMessage: "Hi", aiResponse: "Hello." });
+
+    expect(dbMock.usageEvent.create).not.toHaveBeenCalled();
   });
 
   it("refuses a workspace the caller is not in", async () => {

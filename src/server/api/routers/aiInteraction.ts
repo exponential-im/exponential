@@ -2,6 +2,7 @@ import { z } from "zod";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { TRPCError } from "@trpc/server";
 import { getAiInteractionLogger, type AiInteractionData } from "~/server/services/AiInteractionLogger";
+import { recordLocalChatTurnUsage } from "~/server/services/billing/localChatUsage";
 import { assertWorkspaceMembership, getProjectAccess, hasProjectAccess } from "~/server/services/access";
 
 /**
@@ -104,6 +105,14 @@ export const aiInteractionRouter = createTRPCRouter({
 
       try {
         const interactionId = await logger.logInteraction(interactionData);
+        if (input.platform === "local-agent") {
+          await recordLocalChatTurnUsage(ctx.db, {
+            interactionId,
+            userId: ctx.session.user.id,
+            workspaceId: input.workspaceId,
+            model: input.model,
+          });
+        }
         return { success: true, interactionId };
       } catch (error) {
         console.error("[aiInteractionRouter] Failed to log interaction:", error);
