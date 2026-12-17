@@ -48,6 +48,7 @@ beforeEach(() => {
   db.projectDriver.count.mockResolvedValue(0);
   db.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) => fn(db)) as any);
   db.projectDriverDesk.findUnique.mockResolvedValue({ id: "desk" } as any);
+  db.$queryRaw.mockResolvedValue([] as any);
   db.projectDriver.upsert.mockResolvedValue({ enabled: true } as any);
   db.projectDriver.update.mockResolvedValue({ enabled: false } as any);
   project();
@@ -78,6 +79,16 @@ describe("enableDriver", () => {
     expect(db.projectDriverDesk.create).toHaveBeenCalledWith({
       data: { userId: DRI, workspaceId: WS, actionId: "act-1" },
     });
+  });
+
+  it("refuses when the DRI changed while the request was in flight", async () => {
+    // First read (eligibility) sees the caller as DRI; the read under the lock does not.
+    db.project.findUnique
+      .mockResolvedValueOnce({ id: PROJECT, driId: DRI, status: "ACTIVE", workspaceId: WS } as any)
+      .mockResolvedValueOnce({ driId: OTHER, status: "ACTIVE" } as any);
+    await expect(enableDriver(db, DRI, PROJECT)).rejects.toThrow(/Only the project's DRI/);
+    expect(db.$queryRaw).toHaveBeenCalled();
+    expect(db.projectDriver.upsert).not.toHaveBeenCalled();
   });
 
   it("refuses an Assistant", async () => {

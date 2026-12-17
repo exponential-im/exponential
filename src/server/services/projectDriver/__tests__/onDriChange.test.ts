@@ -25,6 +25,7 @@ beforeEach(() => {
   /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
   db.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) => fn(db)) as any);
   db.driverQuestion.updateMany.mockResolvedValue({ count: 0 });
+  db.$queryRaw.mockResolvedValue([]);
 });
 
 describe("onDriChange", () => {

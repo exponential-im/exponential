@@ -97,6 +97,16 @@ export async function enableDriver(db: Db, userId: string, projectId: string) {
   });
 
   return db.$transaction(async (tx) => {
+    // Lock the project row and check again: `onDriChange` takes the same lock,
+    // so a DRI change that lands while this request is in flight either sees
+    // the driver on (and turns it off) or makes this check refuse.
+    await lockProject(tx, projectId);
+    const current = await tx.project.findUnique({
+      where: { id: projectId },
+      select: { driId: true, status: true },
+    });
+    if (current?.driId !== userId) refuse("Only the project's DRI can turn on the driver.");
+    if (current.status !== "ACTIVE") refuse("The driver works only on an active project.");
     await ensureDesk(tx, userId, workspaceId, agent.shadowUserId);
     return tx.projectDriver.upsert({
       where: { projectId },
@@ -104,6 +114,11 @@ export async function enableDriver(db: Db, userId: string, projectId: string) {
       update: { enabled: true, enabledById: userId, enabledAt: new Date(), pausedReason: null },
     });
   });
+}
+
+/** Row lock on the project, shared with `onDriChange`. */
+export async function lockProject(tx: Prisma.TransactionClient, projectId: string) {
+  await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`;
 }
 
 /** The desk of (user, workspace), made with its standing Action when missing. */

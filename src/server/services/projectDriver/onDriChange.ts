@@ -10,6 +10,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 
+import { lockProject } from "./toggle";
 import { emitAfterResponse } from "~/server/services/notifications/emit/emitAfterResponse";
 import { emitNotification } from "~/server/services/notifications/emit/emitNotification";
 import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
@@ -21,6 +22,9 @@ export async function onDriChange(
 ): Promise<boolean> {
   if (input.previousDriId === input.newDriId) return false;
   const turnedOff = await db.$transaction(async (tx) => {
+    // Same lock as `enableDriver`, so an enable by the previous DRI that is in
+    // flight either finishes first (and is turned off here) or sees the new DRI.
+    await lockProject(tx, input.projectId);
     const off = await tx.projectDriver.updateMany({
       where: { projectId: input.projectId, enabled: true },
       data: { enabled: false, pausedReason: "dri_changed" },
