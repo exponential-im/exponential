@@ -554,9 +554,15 @@ describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix ro
     db.matrixRoomOutbox.findFirst.mockResolvedValue(PLACE as never);
     db.matrixRoomOutbox.create.mockResolvedValue({ id: "row-1" } as never);
 
+    db.actionComment.findMany.mockResolvedValue([
+      { content: "And for Monday?", authorId: "owner-1", author: { name: "James" } },
+    ] as never);
+
     const key = runner(db);
     const claimed = await key.agentRun.claim({ runnerId: RUNNER });
     expect(claimed?.id).toBe(RUN);
+    // A follow-up written while the run was queued is in the brief.
+    expect(claimed?.messages.at(-1)?.content).toContain("And for Monday?");
     // The runner knows a Room run by its source (no wiki), and the brief carries the room's rules.
     expect(claimed?.action.source).toBe("matrix");
     expect(claimed?.messages.at(-1)?.content).toContain("This question came from a Matrix team room.");
