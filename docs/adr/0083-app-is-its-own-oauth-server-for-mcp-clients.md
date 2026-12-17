@@ -29,7 +29,8 @@ and must be able to offer the same sign-in.
    cannot change a token's audience. The discovery documents live at the well-known paths, and
    the 401 from `/api/mcp` points at the protected-resource metadata. `MCP_OAUTH_MODE`
    (`off` | `admin` | `on`) gates it all: off, the documents and OAuth routes 404; admin, only
-   app admins can approve.
+   app admins can approve; on, anyone can. Unset means `on` since the consent screen creates
+   the agent and connections can be disconnected (ticket `smoky.drift`); it meant `off` before.
 2. **Every client is public.** Clients register themselves and get a `client_id`, never a
    secret, or use the URL of a client ID metadata document they publish as their `client_id`
    (fetched through the outbound SSRF guard, cached for 24 hours). PKCE with S256 is required on

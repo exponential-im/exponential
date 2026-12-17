@@ -169,10 +169,16 @@ describe("oauthConnection.approve", () => {
     await expect(approve({}, { isAdmin: false })).resolves.toHaveProperty("redirectTo");
   });
 
-  it.each([undefined, "off"] as const)("does not exist with MCP_OAUTH_MODE=%s", async (mode) => {
-    envOverrides.MCP_OAUTH_MODE = mode;
+  it("does not exist with MCP_OAUTH_MODE=off", async () => {
+    envOverrides.MCP_OAUTH_MODE = "off";
 
     await expectRefused(approve(), "NOT_FOUND");
+  });
+
+  it("lets anyone approve with MCP_OAUTH_MODE unset: unset means on", async () => {
+    envOverrides.MCP_OAUTH_MODE = undefined;
+
+    await expect(approve({}, { isAdmin: false })).resolves.toHaveProperty("redirectTo");
   });
 
   it.each([

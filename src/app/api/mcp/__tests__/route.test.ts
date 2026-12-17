@@ -157,7 +157,7 @@ const globalFetch = vi.fn();
 beforeEach(() => {
   vi.clearAllMocks();
   envOverrides.MCP_ALLOWED_ORIGINS = undefined;
-  envOverrides.MCP_OAUTH_MODE = undefined;
+  envOverrides.MCP_OAUTH_MODE = "off";
   resetOAuthTokenRow();
   resetRunRow();
   db.agentRun.findFirst.mockImplementation(({ where }: { where: RunWhere }) =>
@@ -491,7 +491,7 @@ describe("POST /api/mcp protocol edges", () => {
 describe("POST /api/mcp 401 challenge with OAuth on", () => {
   const RESOURCE_METADATA = 'resource_metadata="https://app.example.test/.well-known/oauth-protected-resource/api/mcp"';
 
-  it.each(["admin", "on"] as const)("points a client with no credential at the metadata (MCP_OAUTH_MODE=%s)", async (mode) => {
+  it.each(["admin", "on", undefined] as const)("points a client with no credential at the metadata (MCP_OAUTH_MODE=%s)", async (mode) => {
     envOverrides.MCP_OAUTH_MODE = mode;
 
     const res = await POST(mcpRequest(rpc("tools/list"), {}));
@@ -564,7 +564,7 @@ describe("POST /api/mcp with an OAuth access token", () => {
   });
 
   it("is not accepted at all while MCP_OAUTH_MODE is off", async () => {
-    envOverrides.MCP_OAUTH_MODE = undefined;
+    envOverrides.MCP_OAUTH_MODE = "off";
 
     const res = await POST(mcpRequest(rpc("tools/list"), bearer(OAUTH_TOKEN)));
 

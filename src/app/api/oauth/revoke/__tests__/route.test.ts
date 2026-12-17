@@ -155,8 +155,8 @@ describe("POST /api/oauth/revoke", () => {
     expect(res.headers.get("access-control-allow-methods")).toBe("POST");
   });
 
-  it.each([undefined, "off"] as const)("is 404 with MCP_OAUTH_MODE=%s", async (mode) => {
-    envOverrides.MCP_OAUTH_MODE = mode;
+  it("is 404 with MCP_OAUTH_MODE=off", async () => {
+    envOverrides.MCP_OAUTH_MODE = "off";
 
     expect((await POST(revokeRequest({ token: ACCESS }))).status).toBe(404);
     expect(db.oAuthToken.deleteMany).not.toHaveBeenCalled();

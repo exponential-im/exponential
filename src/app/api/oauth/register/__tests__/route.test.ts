@@ -137,8 +137,8 @@ describe("POST /api/oauth/register", () => {
     expect(res.headers.get("access-control-allow-methods")).toBe("POST");
   });
 
-  it.each([undefined, "off"] as const)("is 404 with MCP_OAUTH_MODE=%s", async (mode) => {
-    envOverrides.MCP_OAUTH_MODE = mode;
+  it("is 404 with MCP_OAUTH_MODE=off", async () => {
+    envOverrides.MCP_OAUTH_MODE = "off";
 
     const res = await POST(register({ redirect_uris: ["https://a.example/cb"] }));
 

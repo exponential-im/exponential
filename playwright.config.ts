@@ -115,9 +115,9 @@ export default defineConfig({
       MATRIX_HOMESERVER_URL: E2E_MASTRA_STUB_URL,
       MATRIX_ACCESS_TOKEN: "e2e-matrix-token",
       MATRIX_SENTRY_ROOM_ID: "!e2e-ops:localhost",
-      // OAuth for MCP clients is on, and its issuer is this server, so the
-      // OAuth spec can connect a client end to end (oauth-connect.spec.ts).
-      MCP_OAUTH_MODE: "on",
+      // OAuth for MCP clients is on by default (MCP_OAUTH_MODE unset), and its
+      // issuer is this server, so oauth-connect.spec.ts can connect a client
+      // end to end as the fixture user, who is not an app admin.
       PORT: String(PORT),
     },
   },
