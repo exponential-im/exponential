@@ -32,11 +32,41 @@ describe("installationIdFromCredentials", () => {
 });
 
 describe("findOwnedProjectInstallation", () => {
+  const onProject = (createdById: string) => {
+    const db = mockDeep<PrismaClient>();
+    db.integration.findFirst.mockResolvedValue({
+      id: "int-1",
+      credentials: [metadata({ installationId: 42 })],
+      workflows: [{ projectId: "project-1" }],
+    } as never);
+    db.project.findUnique.mockResolvedValue({
+      createdById,
+      teamId: null,
+      workspaceId: null,
+      isPublic: false,
+      isRestricted: false,
+    } as never);
+    db.projectMember.findFirst.mockResolvedValue(null);
+    return db;
+  };
+
+  it("is found while the caller can edit the project that uses it", async () => {
+    expect(await findOwnedProjectInstallation(onProject("user-1"), "user-1", "int-1")).toEqual({
+      integrationId: "int-1",
+      installationId: 42,
+    });
+  });
+
+  it("is null once the caller can no longer edit that project", async () => {
+    expect(await findOwnedProjectInstallation(onProject("user-2"), "user-1", "int-1")).toBeNull();
+  });
+
   it("looks the integration up by its owner", async () => {
     const db = mockDeep<PrismaClient>();
     db.integration.findFirst.mockResolvedValue({
       id: "int-1",
       credentials: [metadata({ installationId: 42 })],
+      workflows: [],
     } as never);
 
     expect(await findOwnedProjectInstallation(db, "user-1", "int-1")).toEqual({
@@ -56,7 +86,7 @@ describe("findOwnedProjectInstallation", () => {
 
   it("is null when the integration has no installation", async () => {
     const db = mockDeep<PrismaClient>();
-    db.integration.findFirst.mockResolvedValue({ id: "int-1", credentials: [] } as never);
+    db.integration.findFirst.mockResolvedValue({ id: "int-1", credentials: [], workflows: [] } as never);
     expect(await findOwnedProjectInstallation(db, "user-1", "int-1")).toBeNull();
   });
 });

@@ -5,6 +5,7 @@
  * trusted beyond the integration id and the repository id.
  */
 import type { PrismaClient } from "@prisma/client";
+import { canEditProject, getProjectAccess } from "~/server/services/access";
 
 interface CredentialRow {
   keyType: string;
@@ -28,8 +29,9 @@ export function installationIdFromCredentials(
 
 /**
  * The caller's own GitHub project integration and its installation id. Null
- * when there is no such integration, it belongs to someone else, or it has no
- * installation: the caller gets the same answer in each case.
+ * when there is no such integration, it belongs to someone else, it has no
+ * installation, or the caller can no longer edit a project that uses it: the
+ * caller gets the same answer in each case.
  */
 export async function findOwnedProjectInstallation(
   db: PrismaClient,
@@ -41,9 +43,18 @@ export async function findOwnedProjectInstallation(
     select: {
       id: true,
       credentials: { select: { keyType: true, key: true } },
+      workflows: {
+        where: { projectId: { not: null } },
+        select: { projectId: true },
+      },
     },
   });
   if (!integration) return null;
+  // Connecting checked this once. The person may have lost access since.
+  const projectIds = new Set(integration.workflows.flatMap(({ projectId }) => projectId ?? []));
+  for (const projectId of projectIds) {
+    if (!canEditProject(await getProjectAccess(db, userId, projectId))) return null;
+  }
   const installationId = installationIdFromCredentials(integration.credentials);
   return installationId ? { integrationId: integration.id, installationId } : null;
 }

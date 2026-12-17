@@ -67,11 +67,27 @@ function accountErrorUrl(message: string): string {
   return `${BASE_URL}/settings/integrations?error=${encodeURIComponent(message)}`;
 }
 
+/**
+ * Every way out of the flow drops the cookie, so a nonce is used once. Only
+ * the step to GitHub's OAuth page keeps it.
+ */
+function leave(target: string): NextResponse {
+  const response = NextResponse.redirect(target);
+  response.cookies.set(GITHUB_INSTALL_COOKIE, "", {
+    path: GITHUB_INSTALL_COOKIE_PATH,
+    maxAge: 0,
+  });
+  return response;
+}
+
 export async function GET(request: NextRequest) {
   const isDev = process.env.NODE_ENV !== "production";
   // One id for the whole request, so the catch block's log lines can be matched
   // to the ones above them.
   const requestId = crypto.randomUUID().slice(0, 8);
+  // The installation this request marked as being processed. The URL does not
+  // name it on the way back from GitHub's OAuth step.
+  let claimedInstallation: string | undefined;
   try {
     if (isDev) {
       console.log(
@@ -96,15 +112,13 @@ export async function GET(request: NextRequest) {
     const session = await auth();
 
     if (!session?.user?.id) {
-      return NextResponse.redirect(
-        `${BASE_URL}/auth/signin?error=unauthorized`,
-      );
+      return leave(`${BASE_URL}/auth/signin?error=unauthorized`);
     }
 
     // L1 prerequisite: without the GitHub App env the SDK can't mint an
     // installation token. Degrade gracefully instead of throwing a 500.
     if (!isGithubAppConfigured()) {
-      return NextResponse.redirect(
+      return leave(
         (await workspaceReturnUrl(
           url.searchParams.get("state"),
           session.user.id,
@@ -128,7 +142,7 @@ export async function GET(request: NextRequest) {
     // GitHub reports a refused or failed install as `error`, usually with no
     // installation_id, so this is checked before the schema requires one.
     if (params.error) {
-      return NextResponse.redirect(
+      return leave(
         (await workspaceReturnUrl(params.state, session.user.id, "failed")) ??
           accountErrorUrl("GitHub reported that the install did not complete"),
       );
@@ -137,15 +151,6 @@ export async function GET(request: NextRequest) {
     const validatedParams = callbackSchema.parse(params);
     const { state } = validatedParams;
 
-    /** Every way out of the flow drops the cookie, so a nonce is used once. */
-    const leave = (target: string) => {
-      const response = NextResponse.redirect(target);
-      response.cookies.set(GITHUB_INSTALL_COOKIE, "", {
-        path: GITHUB_INSTALL_COOKIE_PATH,
-        maxAge: 0,
-      });
-      return response;
-    };
     const sessionUserId = session.user.id;
     const refuse = async (message: string) =>
       leave(
@@ -244,6 +249,7 @@ export async function GET(request: NextRequest) {
 
     // Mark this installation as being processed
     processedInstallations.add(installation_id);
+    claimedInstallation = installation_id;
 
     // Parse state to get project / workspace context if provided
     let projectId: string | undefined = undefined;
@@ -399,12 +405,9 @@ export async function GET(request: NextRequest) {
       error,
     );
 
-    // Clean up processed installation on error
-    const url = new URL(request.url);
-    const installation_id = url.searchParams.get("installation_id");
-    if (installation_id && processedInstallations.has(installation_id)) {
-      processedInstallations.delete(installation_id);
-    }
+    // Let the person try again: without this, the next attempt would count as
+    // a repeat of this one and save nothing.
+    if (claimedInstallation) processedInstallations.delete(claimedInstallation);
 
     // A workspace install goes back to its workspace with a fixed "failed"
     // notice; the detail stays in the log above. Looking the workspace up can
@@ -414,12 +417,12 @@ export async function GET(request: NextRequest) {
       const session = await auth();
       const workspaceUrl = session?.user?.id
         ? await workspaceReturnUrl(
-            url.searchParams.get("state"),
+            new URL(request.url).searchParams.get("state"),
             session.user.id,
             "failed",
           )
         : null;
-      if (workspaceUrl) return NextResponse.redirect(workspaceUrl);
+      if (workspaceUrl) return leave(workspaceUrl);
     } catch (lookupError) {
       console.error(
         `[GitHub Callback ${requestId}] Could not resolve the workspace to return to:`,
@@ -428,8 +431,6 @@ export async function GET(request: NextRequest) {
     }
 
     // The exception is logged above; its text is not shown to the user.
-    return NextResponse.redirect(
-      accountErrorUrl("GitHub couldn't be connected. Please try again."),
-    );
+    return leave(accountErrorUrl("GitHub couldn't be connected. Please try again."));
   }
 }
