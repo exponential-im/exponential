@@ -5,6 +5,7 @@ import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { getActionAccess, canViewAction, buildActionEditWhere } from "~/server/services/access";
 import { appendRunEvent, appendRunEvents } from "~/server/services/agentRuns/events";
 import { onRunFinished } from "~/server/services/agentRuns/finish";
+import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
 import { recordLocalRunUsage } from "~/server/services/agentRuns/localUsage";
 import { requireAgentKeyPrincipal, requireClaimedRunForRunner } from "~/server/services/agentRuns/callbacks";
 import {
@@ -261,6 +262,8 @@ export const agentRunRouter = createTRPCRouter({
           });
           throw err;
         }
+        // A Room run (Matrix room relay): the room's ⏳ becomes 👀.
+        await recordRoomRunChange(ctx.db, { runId: run.id, kind: "claimed" });
         return {
           id: run.id,
           actionId: run.actionId,
@@ -289,6 +292,12 @@ export const agentRunRouter = createTRPCRouter({
             workspaceId: run.action.workspaceId,
             projectId: run.action.projectId,
             project: run.action.project,
+            /**
+             * Where the Action came from. A runner treats `"matrix"` as a
+             * Room run (ADR-0094): the whole room reads its answer, so the
+             * desktop runner gives it no local wiki.
+             */
+            source: run.action.source,
           },
           owner: run.agent.owner,
           /** The persona, the scope's AI instructions and the brief, as the hosted executor sends them. */

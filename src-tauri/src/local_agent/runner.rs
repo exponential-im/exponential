@@ -455,7 +455,8 @@ impl Reporter<'_> {
 }
 
 /// What the session gets: the brief, the app's MCP endpoint as the runner key
-/// (its only way in to the app), and the wiki to read when this device has one.
+/// (its only way in to the app), and the wiki to read when this device has one
+/// and the run is not a Room run.
 fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &WorkDirs) -> TurnRequest {
     let join = |role: &str| {
         run.messages
@@ -475,7 +476,9 @@ fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &WorkDirs) -> 
     ];
     let mut mcp_servers = vec![app_server(context.instance_url, context.runner_key, run_headers)];
     // Asked for each run: the owner can create the wiki while the app is open.
-    if let Some(server) = context.wiki.and_then(|wiki| wiki_server(wiki, Access::ReadOnly)) {
+    // Never for a Room run: the whole Matrix room reads its answer (ADR-0094).
+    let wiki = if run.action.is_room_run() { None } else { context.wiki };
+    if let Some(server) = wiki.and_then(|wiki| wiki_server(wiki, Access::ReadOnly)) {
         mcp_servers.push(server);
         system_prompt = format!("{system_prompt}\n\n{WIKI_RULE}");
     }
@@ -1023,6 +1026,43 @@ mod tests {
         assert!(request.system_prompt.contains("Never quote the wiki."));
         // Still an empty directory to work in: the wiki is reached by its tools only.
         assert_eq!(seen.cwd_entries, Some(0));
+    }
+
+    #[test]
+    fn a_room_run_gets_no_wiki_even_on_a_device_with_one() {
+        let root = TestRoot::new("room-run");
+        let folder = root.path().join("wiki");
+        std::fs::create_dir_all(&folder).unwrap();
+        let wiki = WikiServer { binary: "/Applications/Shell".into(), root: folder };
+        let mut run = claimed_run("run_1");
+        run.action.source = Some("matrix".to_owned());
+        let api = FakeApi::with_runs(vec![run]);
+        let driver = FakeDriver::replaying(vec![events_of(MCP_TOOL_CALL)]);
+
+        work_next_run(&api, &driver, &RunContext { wiki: Some(&wiki), ..context(&root) }).unwrap();
+
+        let request = driver.requests().remove(0).request;
+        let names: Vec<&str> = request.mcp_servers.iter().map(|server| server.name.as_str()).collect();
+        assert_eq!(names, ["exponential"]);
+        assert!(!request.system_prompt.contains("wiki"));
+    }
+
+    #[test]
+    fn a_claim_from_an_app_that_names_no_source_is_not_a_room_run() {
+        let claim: ClaimedRun = serde_json::from_value(serde_json::json!({
+            "id": "run_1",
+            "action": { "name": "Say hello" },
+            "messages": [],
+        }))
+        .unwrap();
+        assert!(!claim.action.is_room_run());
+        let room: ClaimedRun = serde_json::from_value(serde_json::json!({
+            "id": "run_2",
+            "action": { "name": "Answer the room", "source": "matrix" },
+            "messages": [],
+        }))
+        .unwrap();
+        assert!(room.action.is_room_run());
     }
 
     #[test]

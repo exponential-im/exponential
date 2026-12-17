@@ -16,7 +16,7 @@ use super::runner::Clock;
 pub fn claimed_run(id: &str) -> ClaimedRun {
     ClaimedRun {
         id: id.to_owned(),
-        action: ClaimedAction { name: "Say hello".to_owned() },
+        action: ClaimedAction { name: "Say hello".to_owned(), source: None },
         messages: vec![
             Message { role: "system".to_owned(), content: "You are Aria.".to_owned() },
             Message { role: "system".to_owned(), content: "Workspace instructions.".to_owned() },

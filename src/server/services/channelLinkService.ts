@@ -21,6 +21,7 @@ import { TRPCError } from "@trpc/server";
 
 import { getWorkspaceMembership } from "~/server/services/access/resolvers/workspaceResolver";
 import { EMAIL_IN_PROVIDER } from "~/lib/emailIn/address";
+import { ASSISTANT_LINK_KIND } from "~/server/services/matrixRoomRelay/constants";
 
 export interface CreateChannelLinkInput {
   userId: string;
@@ -59,8 +60,10 @@ export async function resolveChannelLink(
 ) {
   // The unique is `(provider, externalId, direction, kind)` since D-0055, so a room
   // may also have outbound rows; the inbound one is the only one this path wants.
+  // An Assistant link (Matrix room relay, ADR-0094) is inbound too, but it
+  // routes mentions to an Assistant, never summaries: it is not this path's row.
   const link = await db.channelLink.findFirst({
-    where: { provider, externalId, direction: INBOUND },
+    where: { provider, externalId, direction: INBOUND, kind: { not: ASSISTANT_LINK_KIND } },
   });
   if (!link || !link.isActive) return null;
   // Only an *explicitly* outbound row is excluded. Anything else — the "inbound"
@@ -104,6 +107,7 @@ export async function createChannelLink(
       provider: input.provider,
       externalId: input.externalId,
       direction: INBOUND,
+      kind: { not: ASSISTANT_LINK_KIND },
     },
     select: { id: true },
   });
@@ -146,7 +150,12 @@ export async function listChannelLinks(
   // Email-in links are left out: their externalId is the address token, and a
   // project's address is for that project's insiders only (`emailIn.get`).
   return db.channelLink.findMany({
-    where: { workspaceId: args.workspaceId, provider: { not: EMAIL_IN_PROVIDER } },
+    // Assistant links are managed in the Matrix room settings (ADR-0094).
+    where: {
+      workspaceId: args.workspaceId,
+      provider: { not: EMAIL_IN_PROVIDER },
+      kind: { not: ASSISTANT_LINK_KIND },
+    },
     orderBy: { createdAt: "desc" },
   });
 }

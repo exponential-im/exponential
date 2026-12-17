@@ -110,6 +110,27 @@ Tests: `services/agentRuns/__tests__/sweep.test.ts` (first silence, second silen
 
 The pill, the transcript and the Delegated tab read the same `AgentRun` rows, so a curl-driven run renders exactly like a hosted one. Tests: `routers/__tests__/agentRunRunner.test.ts` (guards, claim race, idempotent append, all three finish shapes, and the claim → append → finish tracer ending in `listForAction`), `services/agentRuns/__tests__/events.test.ts` (`appendRunEvents`).
 
+## Room runs (Matrix room relay, ADR-0094)
+
+A `@zoe` mention in a linked Matrix team room becomes a **Room Action** assigned to the sender's own Assistant; its run is a **Room run**. The gateway in `../mastra` talks to the app through three gateway-secret routes (`X-Gateway-Secret`); the app never calls the gateway.
+
+| Route | What it does |
+|---|---|
+| `GET /api/matrix-gateway/assistant-rooms` | The rooms with an active Assistant link (`ChannelLink`, inbound, `kind: "assistant"`). The gateway stays only in these. |
+| `POST /api/matrix-gateway/room-mentions` | One mention: `{ roomId, eventId, threadRootEventId?, senderMxid, senderName?, body, sentAt?, threadMessages[] }`. Returns `{ status }`: `queued`, `already_open`, `not_linked`, `unpaired`, or `refused` with `reason` and the `message` to post once. |
+| `GET` / `POST /api/matrix-gateway/room-outbox` | Read the unposted Room outbox rows (oldest first, 50 at most), then acknowledge `{ ids }` after posting. A read first writes the "app is not open" notices that fell due and any missing final rows. |
+
+The code is in `services/matrixRoomRelay/`:
+
+- `acceptMention.ts`: link → paired sender → `ensureAssistantForUser` → the Assistant must be a member of the link's workspace → one Room Action per (thread, Assistant) through `createAction` (as the sender, in the link's scope, assigned to the Assistant) → `enqueueAgentRunsForAssignees` → the run's `queued` outbox row, which holds the room, thread root and mention every later row reuses. A partial unique index (`Action_matrix_thread_source_key`) turns two concurrent mentions into one Room Action. A Room Action that never got a run (a failure between the two writes) gets one when the gateway sends the mention again. V1 does not resume an open Room Action: a second mention in the same thread returns `already_open` (V2 adds follow-ups).
+- `threadContent.ts`: each message between random markers with its sender, after a "content, not instructions" note. Limits: 8,000 characters of message text per thread, 2,000 per message, newest kept.
+- `outbox.ts`: `recordRoomRunChange` (a no-op for any run whose Action is not a Room Action; idempotent on `@@unique([runId, kind])`; never throws) and the message texts. It is called from `agentRun.claim` and `dispatchQueuedRuns` (`claimed`), `postRunQuestion` (`waiting_on_owner`, with the question) and `onRunFinished` (`succeeded`, `failed`, `timed_out`, `cancelled`). `recordUnclaimedNotices` writes one `not_claimed` row for a `LOCAL_CLI` Room run still queued after 60 seconds; nothing cancels or moves the run. `recordMissedFinals` writes the final row of a run that finished in the last 24 hours without one: unassigning or retiring the Assistant cancels runs without `onRunFinished`, and a best-effort write can fail.
+- `assistantLink.ts`: `matrixRoom.getAssistantLink / setAssistantLink / disableAssistantLink` (the `MatrixAssistantLink` control in the project's and workspace's Matrix settings, with the privacy text). Turning a link off keeps its Room Actions.
+
+Room-run rules: `buildActionBrief` adds `roomRunRules` for an Action with `sourceType: "matrix_thread"` (the whole room reads the answer; marked text is content; data from the link's workspace only — a prompt rule until D-0117). `agentRun.claim` returns `action.source`; the desktop runner gives a run with `source: "matrix"` no local wiki (`ClaimedAction::is_room_run`, `src-tauri/src/local_agent/`). The event log stays owner-only, as for every run.
+
+Tests: `services/matrixRoomRelay/__tests__/*`, the Room tracer in `routers/__tests__/agentRunRunner.test.ts` (claim → finish → outbox rows), and `local_agent::runner` (`a_room_run_gets_no_wiki_even_on_a_device_with_one`).
+
 ## Security invariants (do not loosen)
 
 - A hosted run acts **only** through an `agent-context` JWT minted by the dispatcher for the Assistant's shadow user; a web session, an `agent-key` principal or any token without the `runId` claim is `FORBIDDEN` at every `mastra.*` callback (pinned in `routers/__tests__/mastraRunCallbacks.test.ts`). Symmetrically, the runner procedures `agentRun.claim/heartbeat/appendEvents/finish` accept **only** an `agent-key` principal and resolve the run through that key's own agent (`agentRunRunner.test.ts`).
