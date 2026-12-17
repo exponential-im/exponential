@@ -1,5 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MICROSOFT_LOGIN_ENABLED } from "~/server/auth/signInMethods";
+import {
+  defaultYouTubeSummaryDeps,
+  isYouTubeSummaryConfigured,
+} from "~/server/services/youtubeSummary/youtubeSummary";
 import { resolveSetupStatus, type SetupItemId } from "../setupStatus";
+
+// The job builds a real Anthropic client when a key is set; the SDK refuses to
+// construct one under happy-dom. Only whether a client exists matters here.
+vi.mock("@anthropic-ai/sdk", () => ({ default: class {} }));
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function item(env: Record<string, string>, id: SetupItemId) {
   const found = resolveSetupStatus({ NODE_ENV: "production", ...env }).items.find((entry) => entry.id === id);
@@ -63,6 +76,42 @@ describe("resolveSetupStatus", () => {
     expect(item({ ANTHROPIC_API_KEY: "a" }, "youtube").state).toBe("off");
     expect(item({ ANTHROPIC_API_KEY: "a", SUPADATA_API_KEY: "s" }, "youtube").state).toBe("on");
     expect(item({ GEMINI_API_KEY: "g" }, "youtube").state).toBe("on");
+  });
+
+  it("agrees with the YouTube articles job on every key combination, blank keys included", () => {
+    const values = [undefined, "", "  ", "key"];
+    for (const anthropic of values) {
+      for (const supadata of values) {
+        for (const gemini of values) {
+          const env: Record<string, string | undefined> = {
+            NODE_ENV: "production",
+            ANTHROPIC_API_KEY: anthropic,
+            SUPADATA_API_KEY: supadata,
+            GEMINI_API_KEY: gemini,
+          };
+          vi.stubEnv("ANTHROPIC_API_KEY", anthropic ?? "");
+          vi.stubEnv("SUPADATA_API_KEY", supadata ?? "");
+          vi.stubEnv("GEMINI_API_KEY", gemini ?? "");
+          const job = isYouTubeSummaryConfigured(defaultYouTubeSummaryDeps());
+          const card = resolveSetupStatus(env).items.find((entry) => entry.id === "youtube");
+          expect({ anthropic, supadata, gemini, on: card?.state === "on" }).toEqual({
+            anthropic,
+            supadata,
+            gemini,
+            on: job,
+          });
+        }
+      }
+    }
+  });
+
+  it("offers only the OAuth providers /signin offers", () => {
+    const oauth = item({}, "oauth");
+    const providerCount = MICROSOFT_LOGIN_ENABLED ? 3 : 2;
+    expect(oauth.variableSets).toHaveLength(providerCount);
+    expect(oauth.label).toBe(
+      MICROSOFT_LOGIN_ENABLED ? "Sign in with Google, Discord or Microsoft" : "Sign in with Google or Discord",
+    );
   });
 
   it("never carries a variable's value, only its name", () => {

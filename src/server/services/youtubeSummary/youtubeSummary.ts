@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { isYouTubeSummaryConfiguredByKeys, readEnvKey } from "./configured";
 
 /**
  * A YouTube video → an article to read instead of watching, for Reading-list
@@ -97,8 +98,7 @@ export interface YouTubeSummaryDeps {
 
 /** A key from the environment, treating an empty value as unset. */
 function envKey(name: string): string | null {
-  const value = process.env[name]?.trim();
-  return value ? value : null;
+  return readEnvKey(process.env, name);
 }
 
 export function defaultYouTubeSummaryDeps(): YouTubeSummaryDeps {
@@ -113,8 +113,11 @@ export function defaultYouTubeSummaryDeps(): YouTubeSummaryDeps {
 
 /** Whether any source could run. When false, saving a video does nothing extra. */
 export function isYouTubeSummaryConfigured(deps: YouTubeSummaryDeps): boolean {
-  const supadata = Boolean(deps.supadataApiKey && deps.anthropic);
-  return supadata || Boolean(deps.geminiApiKey);
+  return isYouTubeSummaryConfiguredByKeys({
+    hasAnthropic: deps.anthropic !== null,
+    supadataApiKey: deps.supadataApiKey,
+    geminiApiKey: deps.geminiApiKey,
+  });
 }
 
 /**
