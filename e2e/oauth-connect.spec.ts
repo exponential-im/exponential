@@ -104,4 +104,44 @@ test.describe("Connect an MCP client with OAuth", () => {
     await card.getByRole("button", { name: /Delete agent/ }).click();
     await expect(page.getByText(clientName)).toHaveCount(0);
   });
+
+  test("connecting the same client again reuses its agent and sets its workspaces", async ({ page, request }) => {
+    const clientName = `E2E OAuth reconnect ${Date.now()}`;
+
+    // First connection: the "other" workspace only.
+    const first = await startConnecting(page, request, clientName);
+    await expect(page.getByRole("heading", { name: `Set up an agent for ${clientName}` })).toBeVisible({
+      timeout: FIRST_PAINT_TIMEOUT,
+    });
+    await page.getByRole("checkbox", { name: fixture.otherWorkspaceName, exact: true }).check();
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("button", { name: `Approve ${clientName}` }).click();
+    await first.callback;
+    await page.unroute(`${REDIRECT_URI}**`);
+
+    // The client registers again, as clients do: a new client_id, the same name and redirect.
+    const second = await startConnecting(page, request, clientName);
+    await expect(page.getByRole("heading", { name: `Reconnect ${clientName}` })).toBeVisible({
+      timeout: FIRST_PAINT_TIMEOUT,
+    });
+    await expect(page.getByLabel("Agent name")).toHaveCount(0);
+    const other = page.getByRole("checkbox", { name: fixture.otherWorkspaceName, exact: true });
+    await expect(other).toBeChecked();
+    await page.getByRole("checkbox", { name: fixture.workspaceName, exact: true }).check();
+    await test.info().attach("oauth-consent-reconnect", { body: await page.screenshot(), contentType: "image/png" });
+    await page.getByRole("button", { name: `Approve ${clientName}` }).click();
+
+    const code = (await second.callback).searchParams.get("code") ?? "";
+    const { tools } = await exchangeAndListTools(request, { clientId: second.clientId, verifier: second.verifier, code });
+    expect(tools.status()).toBe(200);
+
+    // One agent, not two, now in both workspaces. Then clean up.
+    await page.goto("/settings/agents");
+    const cards = page.locator(".mantine-Paper-root").filter({ hasText: clientName });
+    await expect(cards).toHaveCount(1, { timeout: FIRST_PAINT_TIMEOUT });
+    await expect(cards.getByText(fixture.otherWorkspaceName, { exact: true })).toBeVisible();
+    await expect(cards.getByText(fixture.workspaceName, { exact: true })).toBeVisible();
+    await cards.getByRole("button", { name: /Delete agent/ }).click();
+    await expect(page.getByText(clientName)).toHaveCount(0);
+  });
 });

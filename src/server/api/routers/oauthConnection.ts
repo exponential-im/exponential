@@ -3,8 +3,10 @@
  * procedure is `humanOnlyProcedure`: an agent credential, an OAuth access
  * token included, can never grant access to anything.
  *
- * `approve` creates an External agent for the client, named after it, in the
- * workspaces the person picks on the consent page.
+ * `approve` creates an External agent for the client the first time, named
+ * after it, in the workspaces the person picks on the consent page. When the
+ * same client connects again, it reuses that agent and makes its workspaces
+ * the ones picked this time.
  */
 
 import { TRPCError } from "@trpc/server";
@@ -21,7 +23,7 @@ import { clientKeyFor } from "~/server/mcp/oauth/clients";
 import { mcpOAuthMode } from "~/server/mcp/oauth/metadata";
 import { lockConnection } from "~/server/mcp/oauth/tokenGrant";
 import { createExternalAgent } from "~/server/services/externalAgentCreate";
-import { requireDelegableWorkspaces } from "~/server/services/externalAgentAccess";
+import { requireDelegableWorkspaces, setAgentWorkspaces } from "~/server/services/externalAgentAccess";
 import {
   AUTHORIZATION_CODE_LIFETIME_MS,
   AUTHORIZATION_CODE_PREFIX,
@@ -32,16 +34,17 @@ const approveInput = z.object({
   request: authorizeParamsSchema,
   // At least one: an agent in no workspace connects and then sees nothing.
   workspaceIds: z.array(z.string().min(1).max(64)).min(1).max(100),
-  /** The new agent's name; the client's name when blank. */
+  /** The new agent's name; the client's name when blank. Ignored on reconnect. */
   agentName: z.string().trim().max(100).optional(),
 });
 
 export const oauthConnectionRouter = createTRPCRouter({
   /**
-   * Approve an authorization request (Agent PRD, D11): re-validate it, create
-   * the External agent the client acts as, with the chosen workspaces, bind
-   * the connection to it, and return the client's redirect URI carrying a
-   * one-time code, `state` and `iss`.
+   * Approve an authorization request (Agent PRD, D11): re-validate it, find
+   * the person's connection to this client or create it with a new External
+   * agent, give that agent exactly the chosen workspaces, clear any
+   * disconnect, and return the client's redirect URI carrying a one-time
+   * code, `state` and `iss`.
    */
   approve: humanOnlyProcedure
     .input(approveInput)
@@ -74,35 +77,32 @@ export const oauthConnectionRouter = createTRPCRouter({
       const code = generateOAuthSecret(AUTHORIZATION_CODE_PREFIX);
 
       await ctx.db.$transaction(async (tx) => {
-        // A new agent has no key: the connection's OAuth tokens are its only credential.
-        const agent = await createExternalAgent(tx, { ownerId, name: agentName, workspaceIds });
-
         const existing = await tx.oAuthConnection.findUnique({
           where: { ownerId_clientKey: { ownerId, clientKey } },
-          select: { id: true, agentId: true },
+          select: { id: true, agent: { select: { shadowUserId: true } } },
         });
 
         let connectionId: string;
         if (existing) {
-          // Under the connection lock, so a refresh can't add a pair mid-rebind.
+          // Reconnecting: the same agent, with exactly the workspaces chosen
+          // this time (D11 step 3). Under the connection lock, so a refresh
+          // can't run against a half-updated connection.
           await lockConnection(tx, existing.id);
-          // Rebinding to another agent must not carry the old agent's tokens over.
-          if (existing.agentId !== agent.id) {
-            await tx.oAuthToken.deleteMany({ where: { connectionId: existing.id } });
-            await tx.oAuthAuthorizationCode.deleteMany({ where: { connectionId: existing.id } });
-          }
+          await setAgentWorkspaces(tx, existing.agent.shadowUserId, workspaceIds);
           await tx.oAuthConnection.update({
             where: { id: existing.id },
             data: {
               clientId: request.client.id,
               clientName: request.client.name,
-              agentId: agent.id,
               resource: request.resource,
               disconnectedAt: null,
             },
           });
           connectionId = existing.id;
         } else {
+          // First connection: a new agent named after the client. It has no
+          // key: the connection's OAuth tokens are its only credential.
+          const agent = await createExternalAgent(tx, { ownerId, name: agentName, workspaceIds });
           const created = await tx.oAuthConnection.create({
             data: {
               ownerId,

@@ -225,3 +225,80 @@ describe("oauthConnection.approve refusals write nothing", () => {
     expectNothingWritten();
   });
 });
+
+describe("oauthConnection.approve when the client connected before", () => {
+  const OWNER_MEMBERSHIPS = [
+    { workspaceId: "ws-personal", role: "owner" },
+    { workspaceId: "ws-team", role: "member" },
+  ];
+
+  beforeEach(() => {
+    db.oAuthConnection.findUnique.mockResolvedValue({ id: "conn-1", agent: { shadowUserId: "shadow-old" } } as never);
+    db.workspaceUser.deleteMany.mockResolvedValue({ count: 1 });
+    db.projectMember.deleteMany.mockResolvedValue({ count: 0 });
+    // The owner's memberships for the delegation check; the agent's own for the sync.
+    db.workspaceUser.findMany.mockImplementation(((args: { where: { userId: string } }) =>
+      Promise.resolve(
+        args.where.userId === "shadow-old"
+          ? [{ workspaceId: "ws-personal" }, { workspaceId: "ws-old" }]
+          : OWNER_MEMBERSHIPS,
+      )) as never);
+  });
+
+  it("reuses the connection's agent: no new agent, no new connection", async () => {
+    await approve({ agentName: "Ignored on reconnect" });
+
+    expect(db.user.create).not.toHaveBeenCalled();
+    expect(db.externalAgent.create).not.toHaveBeenCalled();
+    expect(db.oAuthConnection.create).not.toHaveBeenCalled();
+    expect(db.oAuthAuthorizationCode.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ connectionId: "conn-1" }) as unknown }),
+    );
+  });
+
+  it("makes the agent's workspaces exactly the chosen set", async () => {
+    await approve({ workspaceIds: ["ws-personal", "ws-team"] });
+
+    // ws-team is added at member…
+    expect(db.workspaceUser.upsert).toHaveBeenCalledTimes(1);
+    expect(db.workspaceUser.upsert).toHaveBeenCalledWith({
+      where: { userId_workspaceId: { userId: "shadow-old", workspaceId: "ws-team" } },
+      create: { userId: "shadow-old", workspaceId: "ws-team", role: "member" },
+      update: { role: "member" },
+    });
+    // …ws-old goes, with the agent's project grants in it; ws-personal stays.
+    expect(db.workspaceUser.deleteMany).toHaveBeenCalledTimes(1);
+    expect(db.workspaceUser.deleteMany).toHaveBeenCalledWith({ where: { userId: "shadow-old", workspaceId: "ws-old" } });
+    expect(db.projectMember.deleteMany).toHaveBeenCalledWith({
+      where: { userId: { in: ["shadow-old"] }, project: { workspaceId: "ws-old" } },
+    });
+  });
+
+  it("clears disconnectedAt and keeps the agent, under the connection's lock", async () => {
+    await approve();
+
+    expect(db.oAuthConnection.update).toHaveBeenCalledWith({
+      where: { id: "conn-1" },
+      data: {
+        clientId: CLIENT.id,
+        clientName: "Claude",
+        resource: "https://app.example.test/api/mcp",
+        disconnectedAt: null,
+      },
+    });
+    expect(db.$queryRaw.mock.calls[0]?.slice(1)).toEqual(["conn-1"]);
+    // Same agent, so the client's existing tokens stay valid.
+    expect(db.oAuthToken.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("still refuses a workspace the person cannot delegate, and changes nothing", async () => {
+    db.workspaceUser.findMany.mockImplementation(((args: { where: { userId: string } }) =>
+      Promise.resolve(args.where.userId === "shadow-old" ? [] : [{ workspaceId: "ws-personal", role: "viewer" }])) as never);
+    db.workspace.findMany.mockResolvedValue([{ name: "Personal" }] as never);
+
+    await expectRefused(approve({ workspaceIds: ["ws-personal"] }), "FORBIDDEN");
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.workspaceUser.upsert).not.toHaveBeenCalled();
+    expect(db.oAuthConnection.update).not.toHaveBeenCalled();
+  });
+});

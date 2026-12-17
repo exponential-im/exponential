@@ -12,7 +12,7 @@ import {
   authorizeParamsSchema,
   validateAuthorizeRequest,
 } from "~/server/mcp/oauth/authorizeRequest";
-import { describeRedirectTarget } from "~/server/mcp/oauth/clients";
+import { clientKeyFor, describeRedirectTarget } from "~/server/mcp/oauth/clients";
 import { mcpOAuthMode } from "~/server/mcp/oauth/metadata";
 import { AuthorizeForm } from "./AuthorizeForm";
 import "~/styles/auth-surface.css";
@@ -61,8 +61,10 @@ function Refused({ message }: { message: string }) {
 
 /**
  * The OAuth consent page for MCP clients (hosted MCP Agent PRD, D11). An app
- * that got a 401 from `/api/mcp` sends the person here; they name the External
- * agent the app will act as, pick its workspaces, and approve or deny.
+ * that got a 401 from `/api/mcp` sends the person here. The first time, they
+ * name the External agent the app will act as and pick its workspaces; when
+ * the app connects again, it reconnects to that agent and they confirm or
+ * change its workspaces. Then they approve or deny.
  *
  * Outside the `(sidemenu)` group and off the public route list: a signed-out
  * visitor is sent through sign-in by the middleware and returns to this same
@@ -99,11 +101,26 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Se
   if (validation.kind === "redirect-error") redirect(validation.redirectTo);
   const { request } = validation;
 
-  // The workspaces the agent may be given: the server refuses any other.
-  const memberships = await db.workspaceUser.findMany({
-    where: { userId: session.user.id },
-    select: { role: true, workspace: { select: { id: true, name: true, type: true } } },
-  });
+  const [memberships, existing] = await Promise.all([
+    // The workspaces the agent may be given: the server refuses any other.
+    db.workspaceUser.findMany({
+      where: { userId: session.user.id },
+      select: { role: true, workspace: { select: { id: true, name: true, type: true } } },
+    }),
+    // A connection to this client already: approving reconnects it to its agent.
+    db.oAuthConnection.findUnique({
+      where: { ownerId_clientKey: { ownerId: session.user.id, clientKey: clientKeyFor(request.client) } },
+      select: {
+        agent: {
+          select: {
+            name: true,
+            _count: { select: { keys: true, oauthConnections: true } },
+            shadowUser: { select: { workspaceMemberships: { select: { workspaceId: true } } } },
+          },
+        },
+      },
+    }),
+  ]);
   const workspaces = memberships
     .filter((membership) => canDelegateFromRole(membership.role))
     .map(({ workspace }) => ({ id: workspace.id, name: workspace.name, isPersonal: workspace.type === "personal" }))
@@ -117,6 +134,16 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Se
         clientName={request.client.name}
         returnTo={describeRedirectTarget(request.redirectUri)}
         workspaces={workspaces}
+        reconnect={
+          existing
+            ? {
+                agentName: existing.agent.name,
+                workspaceIds: existing.agent.shadowUser.workspaceMemberships.map((m) => m.workspaceId),
+                keys: existing.agent._count.keys,
+                otherApps: existing.agent._count.oauthConnections - 1,
+              }
+            : null
+        }
         canApprove={mode === "on" || session.user.isAdmin}
         denyHref={authorizeErrorRedirect(
           request.redirectUri,

@@ -12,6 +12,16 @@ export interface ConsentWorkspace {
   isPersonal: boolean;
 }
 
+/** The agent an earlier connection of this app acts as, when there is one. */
+export interface ConsentReconnect {
+  agentName: string;
+  /** The agent's workspaces now; ticked to start with. */
+  workspaceIds: string[];
+  /** Keys the agent also has, and other apps connected as it: they see the same workspaces. */
+  keys: number;
+  otherApps: number;
+}
+
 interface AuthorizeFormProps {
   /** The authorization request exactly as received; `approve` re-validates it server-side. */
   request: AuthorizeParams;
@@ -19,6 +29,8 @@ interface AuthorizeFormProps {
   /** Where approving sends the person, as the server describes the redirect URI. */
   returnTo: string;
   workspaces: ConsentWorkspace[];
+  /** Set when this app connected before: approving reconnects it to the same agent. */
+  reconnect: ConsentReconnect | null;
   /** False while `MCP_OAUTH_MODE` is `admin` and the person is not an admin. */
   canApprove: boolean;
   /** The client's redirect URI carrying `access_denied`, built by the server. */
@@ -26,28 +38,35 @@ interface AuthorizeFormProps {
 }
 
 /**
- * Two steps: `setup` names the agent the app acts as and picks its
- * workspaces, `review` says what approving does. Nothing is written until
- * Approve, which creates the agent and the connection together.
+ * A first connection takes two steps: `setup` names the agent the app acts as
+ * and picks its workspaces, `review` says what approving does. Nothing is
+ * written until Approve, which creates the agent and the connection together.
+ * An app that connected before gets one screen instead: it reconnects to the
+ * same agent, with its workspaces ticked to start with.
  */
 type Step = "setup" | "review";
 
 const NAME_MAX = 100;
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function AuthorizeForm({
   request,
   clientName,
   returnTo,
   workspaces,
+  reconnect,
   canApprove,
   denyHref,
 }: AuthorizeFormProps) {
   const [step, setStep] = useState<Step>("setup");
   const [newName, setNewName] = useState(clientName.slice(0, NAME_MAX));
-  // A lone workspace is the only possible answer, so it starts ticked.
-  const [workspaceIds, setWorkspaceIds] = useState<string[]>(
-    workspaces.length === 1 && workspaces[0] ? [workspaces[0].id] : [],
-  );
+  // On reconnect the agent's current workspaces start ticked; on a first
+  // connection a lone workspace does, as the only possible answer.
+  const [workspaceIds, setWorkspaceIds] = useState<string[]>(() => {
+    if (reconnect) return workspaces.filter((w) => reconnect.workspaceIds.includes(w.id)).map((w) => w.id);
+    return workspaces.length === 1 && workspaces[0] ? [workspaces[0].id] : [];
+  });
   const [error, setError] = useState<string | null>(null);
   const [isNavigating, setIsNavigating] = useState(false);
 
@@ -102,6 +121,67 @@ export function AuthorizeForm({
   const chosen = workspaces.filter((workspace) => workspaceIds.includes(workspace.id));
   const name = newName.trim();
 
+  const workspacePicker = (
+    <fieldset className="consent-agents">
+      <legend className="field__label">Which workspaces can it see?</legend>
+      {workspaces.map((workspace) => (
+        <label key={workspace.id} className="consent-agent">
+          <input
+            type="checkbox"
+            checked={workspaceIds.includes(workspace.id)}
+            onChange={(event) =>
+              setWorkspaceIds((ids) =>
+                event.target.checked ? [...ids, workspace.id] : ids.filter((id) => id !== workspace.id),
+              )
+            }
+          />
+          <span className="consent-agent__text">
+            <span className="consent-agent__name">{workspace.name}</span>
+            {workspace.isPersonal && <span className="consent-agent__desc">Your personal workspace</span>}
+          </span>
+        </label>
+      ))}
+      <p className="field__hint">Pick at least one. You can change this later in Settings → Agents.</p>
+    </fieldset>
+  );
+
+  if (reconnect) {
+    const sharedWith = [
+      reconnect.keys > 0 ? count(reconnect.keys, "key", "keys") : null,
+      reconnect.otherApps > 0 ? count(reconnect.otherApps, "other connected app", "other connected apps") : null,
+    ].filter(Boolean);
+    return (
+      <form
+        className="verify-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setError(null);
+          approve.mutate({ request, workspaceIds: chosen.map((workspace) => workspace.id) });
+        }}
+      >
+        <h2 className="consent-heading">Reconnect {clientName}</h2>
+        <p className="consent-intro">
+          {clientName} connected before, as your agent <b>{reconnect.agentName}</b>. Approving connects it again,
+          to the same agent. It can see the workspaces ticked below: change them if you like.
+        </p>
+        {sharedWith.length > 0 && (
+          <p className="auth-note">
+            <b>{reconnect.agentName}</b> also has {sharedWith.join(" and ")}. The workspaces you choose here apply
+            to {sharedWith.length > 1 || reconnect.keys + reconnect.otherApps > 1 ? "them" : "it"} too.
+          </p>
+        )}
+        {workspacePicker}
+        {errorBox}
+
+        {returnNote}
+        <button type="submit" className="btn-primary" disabled={isBusy || chosen.length === 0}>
+          {isBusy ? "Connecting…" : `Approve ${clientName}`}
+        </button>
+        {deny}
+      </form>
+    );
+  }
+
   if (step === "setup") {
     return (
       <form
@@ -135,27 +215,7 @@ export function AuthorizeForm({
           <p className="field__hint">You&apos;ll see this name next to everything {clientName} creates.</p>
         </div>
 
-        <fieldset className="consent-agents">
-          <legend className="field__label">Which workspaces can it see?</legend>
-          {workspaces.map((workspace) => (
-            <label key={workspace.id} className="consent-agent">
-              <input
-                type="checkbox"
-                checked={workspaceIds.includes(workspace.id)}
-                onChange={(event) =>
-                  setWorkspaceIds((ids) =>
-                    event.target.checked ? [...ids, workspace.id] : ids.filter((id) => id !== workspace.id),
-                  )
-                }
-              />
-              <span className="consent-agent__text">
-                <span className="consent-agent__name">{workspace.name}</span>
-                {workspace.isPersonal && <span className="consent-agent__desc">Your personal workspace</span>}
-              </span>
-            </label>
-          ))}
-          <p className="field__hint">Pick at least one. You can change this later in Settings → Agents.</p>
-        </fieldset>
+        {workspacePicker}
 
         <button type="submit" className="btn-primary" disabled={!name || chosen.length === 0}>
           Continue

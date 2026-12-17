@@ -122,6 +122,30 @@ describe("the consent page", () => {
     expectNoWrites();
   });
 
+  it("passes no reconnect details for a client the person never connected", async () => {
+    const form = findForm(await AuthorizePage({ searchParams: Promise.resolve(PARAMS) }));
+
+    expect(form?.props.reconnect).toBeNull();
+  });
+
+  it("passes the earlier connection's agent, its workspaces and what else uses it", async () => {
+    mockDb.oAuthConnection.findUnique.mockResolvedValue({
+      agent: {
+        name: "Claude",
+        _count: { keys: 1, oauthConnections: 2 },
+        shadowUser: { workspaceMemberships: [{ workspaceId: "ws-personal" }] },
+      },
+    } as never);
+
+    const form = findForm(await AuthorizePage({ searchParams: Promise.resolve(PARAMS) }));
+
+    expect(mockDb.oAuthConnection.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { ownerId_clientKey: { ownerId: "user-person", clientKey: "claude|claude.ai" } } }),
+    );
+    expect(form?.props.reconnect).toEqual({ agentName: "Claude", workspaceIds: ["ws-personal"], keys: 1, otherApps: 1 });
+    expectNoWrites();
+  });
+
   it("offers only the workspaces the person can delegate", async () => {
     mockDb.workspaceUser.findMany.mockResolvedValue([
       { role: "owner", workspace: { id: "ws-personal", name: "Personal", type: "personal" } },
