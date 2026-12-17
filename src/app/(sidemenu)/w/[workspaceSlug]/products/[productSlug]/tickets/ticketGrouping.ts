@@ -67,6 +67,10 @@ export interface GroupableTicket {
     /** The epic's Pillars: its tickets are under them too. */
     tags?: Array<{ tag: { id: string; name: string; category?: string | null } }> | null;
   } | null;
+  feature?: {
+    /** The feature's Pillars: its tickets are under them too. */
+    tags?: Array<{ tag: { id: string; name: string; category?: string | null } }> | null;
+  } | null;
   type?: string | null;
   assignee?: { name?: string | null } | null;
   tags?: Array<{ tag: { id: string; name: string; category?: string | null } }> | null;
@@ -108,9 +112,9 @@ function bucketsForTicket(
       return [{ key: name, label: name }];
     }
     case "pillar": {
-      // A ticket is under its own Pillars and its epic's (a read rule; ADR-0086).
+      // A ticket is under its own Pillars, its epic's and its feature's (a read rule; ADR-0086).
       const pillars = new Map<string, string>();
-      for (const x of [...(t.tags ?? []), ...(t.epic?.tags ?? [])]) {
+      for (const x of [...(t.tags ?? []), ...(t.epic?.tags ?? []), ...(t.feature?.tags ?? [])]) {
         if (x.tag.category === PILLAR_CATEGORY) pillars.set(x.tag.id, x.tag.name);
       }
       if (pillars.size === 0) return [{ key: NO_PILLAR_KEY, label: NO_PILLAR_LABEL }];

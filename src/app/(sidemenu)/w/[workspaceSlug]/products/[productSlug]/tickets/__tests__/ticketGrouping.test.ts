@@ -135,6 +135,28 @@ describe("groupTickets — pillar through the epic", () => {
   });
 });
 
+describe("groupTickets — pillar through the feature", () => {
+  it("puts a ticket under its feature's Pillars too, once each, and never under its labels", () => {
+    const tickets = [
+      {
+        id: "t1",
+        tags: [],
+        epic: { name: "Observability", tags: [pillar("p-devops", "DevOps")] },
+        feature: { tags: [pillar("p-devops", "DevOps"), pillar("p-rel", "Reliability")] },
+      },
+      { id: "t2", tags: [], epic: null, feature: { tags: [pillar("p-rel", "Reliability")] } },
+      { id: "t3", tags: [], epic: null, feature: { tags: [label("frontend")] } },
+    ];
+
+    const groups = groupTickets(tickets, "pillar");
+
+    expect(labels(groups)).toEqual(["DevOps", "Reliability", NO_PILLAR_LABEL]);
+    expect(idsIn(groups[0]!)).toEqual(["t1"]);
+    expect(idsIn(groups[1]!)).toEqual(["t1", "t2"]);
+    expect(idsIn(groups[2]!)).toEqual(["t3"]);
+  });
+});
+
 describe("parseGroupBy", () => {
   it("reads the retired 'area' grouping as 'pillar'", () => {
     expect(parseGroupBy("area")).toBe("pillar");

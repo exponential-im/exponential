@@ -5,7 +5,10 @@
  *
  * Membership on the page is a read rule, never a write: an item belongs to a
  * Pillar when it carries the Pillar's tag itself, or when its Project or Epic
- * does. Adding or removing a container's Pillar never touches its contents.
+ * does. A Ticket also belongs when its Feature does: the page has no Features
+ * section yet, so such a Ticket is listed as loose work, or under "filed here"
+ * when it sits in an Epic the page does not list. Adding or removing a
+ * container's Pillar never touches its contents.
  * A Decision belongs only when it carries the tag itself.
  *
  * Every section is filtered with the existing access builders, so a viewer
@@ -469,6 +472,11 @@ export async function getPillarPage(input: PillarPageInput) {
     ? {}
     : { status: { notIn: [...CLOSED_TICKET_STATUSES] } };
   const carriesTag = { some: { tagId } };
+  // A ticket is under the Pillar when it, or its Feature, carries the tag. Its
+  // Epic's tag is handled by the epics section.
+  const ticketCarriesTag: Prisma.TicketWhereInput = {
+    OR: [{ tags: carriesTag }, { feature: { tags: carriesTag } }],
+  };
   const [projectAccess, sharedResources] = await Promise.all([
     buildWorkspaceProjectAccessWhere(db, userId, workspaceId),
     buildSharedResourceWhere(db, userId, { workspaceId }),
@@ -615,7 +623,7 @@ export async function getPillarPage(input: PillarPageInput) {
     }),
     db.ticket.findMany({
       where: {
-        AND: [ticketAccess, ticketStatus, { product: { workspaceId } }, { tags: carriesTag }, { epicId: null }],
+        AND: [ticketAccess, ticketStatus, { product: { workspaceId } }, ticketCarriesTag, { epicId: null }],
       },
       select: ticketSelect,
       orderBy: [{ priority: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
@@ -643,7 +651,7 @@ export async function getPillarPage(input: PillarPageInput) {
           ticketAccess,
           ticketStatus,
           { product: { workspaceId } },
-          { tags: carriesTag },
+          ticketCarriesTag,
           { epicId: { not: null } },
           { NOT: { epic: shownEpic } },
         ],

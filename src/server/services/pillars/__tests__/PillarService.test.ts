@@ -452,7 +452,12 @@ describe("getPillarPage", () => {
       expect.arrayContaining([
         { ticketAccess: true },
         { product: { workspaceId: WS } },
-        { tags: { some: { tagId: "tag-devops" } } },
+        {
+          OR: [
+            { tags: { some: { tagId: "tag-devops" } } },
+            { feature: { tags: { some: { tagId: "tag-devops" } } } },
+          ],
+        },
         { epicId: null },
       ]),
     );
@@ -571,6 +576,7 @@ describe("getPillarPage", () => {
     );
     expect(db.ticket.findMany.mock.calls[1]![0]!.where!.AND).toEqual(
       expect.arrayContaining([
+        { OR: [{ tags: carries }, { feature: { tags: carries } }] },
         { epicId: { not: null } },
         { NOT: { epic: { tags: carries, status: { notIn: ["DONE", "CANCELLED"] } } } },
       ]),

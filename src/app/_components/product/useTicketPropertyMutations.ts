@@ -21,8 +21,10 @@ interface TicketPropertyLookups {
   members: Array<{
     user: { id: string; name: string | null; email?: string | null; image?: string | null };
   }>;
-  features?: Array<NonNullable<TicketDetail["feature"]>>;
-  epics?: Array<NonNullable<TicketDetail["epic"]>>;
+  // The pickers' rows: a ticket's epic and feature carry their Pillars too,
+  // but those arrive with the refetch.
+  features?: Array<Omit<NonNullable<TicketDetail["feature"]>, "tags">>;
+  epics?: Array<Omit<NonNullable<TicketDetail["epic"]>, "tags">>;
   cycles?: Array<{
     id: string;
     name: string;
@@ -125,12 +127,13 @@ export function useTicketPropertyMutations(
         if (vars.featureId !== undefined) {
           const f = lookups.features?.find((x) => x.id === vars.featureId);
           next.featureId = vars.featureId ?? null;
-          next.feature = vars.featureId && f ? { id: f.id, name: f.name, status: f.status } : null;
+          // Its Pillars arrive with the refetch.
+          next.feature = vars.featureId && f ? { id: f.id, name: f.name, status: f.status, tags: [] } : null;
         }
         if (vars.epicId !== undefined) {
           const e = lookups.epics?.find((x) => x.id === vars.epicId);
           next.epicId = vars.epicId ?? null;
-          next.epic = vars.epicId && e ? { id: e.id, name: e.name, status: e.status } : null;
+          next.epic = vars.epicId && e ? { id: e.id, name: e.name, status: e.status, tags: [] } : null;
         }
         if (vars.cycleId !== undefined) {
           const c = lookups.cycles?.find((x) => x.id === vars.cycleId);
@@ -157,7 +160,8 @@ export function useTicketPropertyMutations(
         }
         if (vars.featureId !== undefined) {
           const f = resolve(vars.featureId, lookups.features?.find((x) => x.id === vars.featureId));
-          r.feature = vars.featureId && f ? { id: f.id, name: f.name } : null;
+          // The feature's Pillars arrive with the refetch.
+          r.feature = vars.featureId && f ? { id: f.id, name: f.name, tags: [] } : null;
         }
         if (vars.epicId !== undefined) {
           const e = resolve(vars.epicId, lookups.epics?.find((x) => x.id === vars.epicId));
