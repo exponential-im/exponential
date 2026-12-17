@@ -19,6 +19,7 @@ const runSelect = {
   status: true,
   summary: true,
   error: true,
+  executor: true,
   agent: {
     select: {
       name: true,
@@ -61,18 +62,30 @@ export function speakerPrefix(run: Pick<OutboxRun, "agent">): string {
  * does not hold yet (the question of an ask).
  */
 export function composeOutboxBody(run: OutboxRun, kind: RoomOutboxKind, detail?: string | null): string | null {
+  const link = `[Open the Action](${roomActionUrl(run)})`;
+  const owner = run.agent.owner.name ?? "The owner";
   switch (kind) {
+    // Reactions only: ⏳ while queued, 👀 once a runner has it. A cancel
+    // only clears them.
     case "queued":
     case "claimed":
+    case "cancelled":
       return null;
+    case "not_claimed":
+      return (
+        `${owner}'s Exponential app is not open. I've kept this question, and it runs when the app opens. ` +
+        `${link} to run it in the cloud instead.`
+      );
+    case "waiting_on_owner":
+      return `${speakerPrefix(run)} asks: ${detail?.trim() ?? "a question"}\n\n[Answer in Exponential](${roomActionUrl(run)})`;
     case "succeeded": {
       const summary = run.summary?.trim();
-      return summary
-        ? `${speakerPrefix(run)}: ${summary}`
-        : `${speakerPrefix(run)}: I finished, but I wrote no summary. [Open the Action](${roomActionUrl(run)})`;
+      return summary ? `${speakerPrefix(run)}: ${summary}` : `${speakerPrefix(run)}: I finished, but I wrote no summary. ${link}`;
     }
-    default:
-      return null;
+    case "failed":
+      return `${speakerPrefix(run)} could not finish: ${run.error?.trim() ?? "the run failed"}. ${link}`;
+    case "timed_out":
+      return `${speakerPrefix(run)} stopped: ${run.error?.trim() ?? "the run went silent"}. ${link}`;
   }
 }
 
@@ -141,6 +154,37 @@ export async function recordRoomRunChange(
       });
     return null;
   }
+}
+
+/** How long a queued local room run waits for a runner before the room hears that the app is not open. */
+export const NOT_CLAIMED_AFTER_MS = 60_000;
+
+/**
+ * The "app is not open" notice: one `not_claimed` row for every Room run on
+ * the owner's machine (`LOCAL_CLI`) still queued 60 seconds after it was
+ * made. Called each time the gateway reads the outbox (every 5 seconds), so
+ * the notice is due within seconds of the minute. It never cancels or moves
+ * the run: the run waits for the app, or for "Run it in the cloud instead".
+ * A hosted run needs no notice: no app has to be open for it.
+ */
+export async function recordUnclaimedNotices(db: Db, now = new Date()): Promise<number> {
+  const due = await db.agentRun.findMany({
+    where: {
+      status: "QUEUED",
+      executor: "LOCAL_CLI",
+      createdAt: { lte: new Date(now.getTime() - NOT_CLAIMED_AFTER_MS) },
+      action: { sourceType: ROOM_ACTION_SOURCE_TYPE },
+      roomOutbox: { none: { kind: "not_claimed" } },
+    },
+    orderBy: { createdAt: "asc" },
+    take: OUTBOX_READ_LIMIT,
+    select: { id: true },
+  });
+  let written = 0;
+  for (const { id } of due) {
+    if (await recordRoomRunChange(db, { runId: id, kind: "not_claimed" })) written += 1;
+  }
+  return written;
 }
 
 export interface OutboxRow {

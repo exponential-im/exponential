@@ -514,7 +514,7 @@ describe("tracer: claim → appendEvents → finish, then the pill reads the res
 });
 
 describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix room relay, ADR-0094)", () => {
-  it("claim, then finish: the run's summary becomes an outbox row in the mention's thread", async () => {
+  it("claim, then finish: a claimed row, then the run's summary as an outbox row in the mention's thread", async () => {
     // The real finish hook, so the outbox write it makes is exercised.
     const actual = await vi.importActual<typeof import("~/server/services/agentRuns/finish")>(
       "~/server/services/agentRuns/finish",
@@ -528,6 +528,8 @@ describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix ro
       claimedBy: null, startedAt: null, finishedAt: null, lastEventAt: null, summary: null, error: null,
       toolCallCount: 0, requestedById: "ada",
     };
+    // A question instead of an answer also reaches the thread (the shared ask path).
+    db.user.findUniqueOrThrow.mockResolvedValue({ id: "ada", name: "Ada" } as never);
     const roomRun = () => ({
       ...row,
       agent: { id: AGENT.id, ownerId: "owner-1", shadowUserId: SHADOW, name: "Aria", owner: { name: "James" }, assistant: { name: "Aria" } },
@@ -551,6 +553,11 @@ describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix ro
 
     const key = runner(db);
     expect((await key.agentRun.claim({ runnerId: RUNNER }))?.id).toBe(RUN);
+    // The claim: the room's ⏳ becomes 👀.
+    expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith({
+      data: { runId: RUN, actionId: ACTION, ...PLACE, kind: "claimed", body: null },
+      select: { id: true },
+    });
     await key.agentRun.finish({ runId: RUN, runnerId: RUNNER, status: "SUCCEEDED", summary: "Budget, then hiring." });
 
     expect(row.status).toBe("SUCCEEDED");
@@ -562,6 +569,34 @@ describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix ro
         kind: "succeeded",
         body: "**Aria** (James's assistant): Budget, then hiring.",
       },
+      select: { id: true },
+    });
+  });
+
+  it("finish WAITING_ON_OWNER on a Room run posts the question in the thread", async () => {
+    const PLACE = { roomId: "!team:syntro.fi", threadRootEventId: "$root", mentionEventId: "$mention" };
+    db.agentRun.findFirst.mockResolvedValue({
+      id: RUN, actionId: ACTION, agentId: AGENT.id, status: "RUNNING", executor: "LOCAL_CLI",
+      claimedBy: RUNNER, requestedById: "ada", toolCallCount: 0,
+    } as never);
+    db.agentRun.findUnique.mockResolvedValue({
+      id: RUN, actionId: ACTION, status: "WAITING_ON_OWNER", summary: null, error: null, executor: "LOCAL_CLI",
+      agent: { name: "Aria", owner: { name: "James" }, assistant: { name: "Aria" } },
+      action: { sourceType: "matrix_thread", sourceId: "!team:syntro.fi:$root:asst-1", workspace: { slug: "acme" }, project: null },
+    } as never);
+    db.user.findUniqueOrThrow.mockResolvedValue({ id: "ada", name: "Ada" } as never);
+    db.actionComment.create.mockResolvedValue({ id: "c-1", content: "", actionId: ACTION, authorId: SHADOW } as never);
+    db.matrixRoomOutbox.findFirst.mockResolvedValue(PLACE as never);
+    db.matrixRoomOutbox.create.mockResolvedValue({ id: "row-2" } as never);
+
+    await runner(db).agentRun.finish({ runId: RUN, runnerId: RUNNER, status: "WAITING_ON_OWNER", question: "Room A or B?" });
+
+    expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        ...PLACE,
+        kind: "waiting_on_owner",
+        body: expect.stringMatching(/^\*\*Aria\*\* \(James's assistant\) asks: Room A or B\?/),
+      }),
       select: { id: true },
     });
   });

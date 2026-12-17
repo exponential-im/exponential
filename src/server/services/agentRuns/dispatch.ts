@@ -8,6 +8,7 @@ import { readGenerateUsage } from "~/server/services/billing/mastraUsage";
 import { recordTurnUsage } from "~/server/services/billing/usage";
 import { logOnce } from "~/server/utils/logOnce";
 import { onRunFinished } from "./finish";
+import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
 
 /**
  * The hosted executor (ADR-0067, Agent PRD D4). Claims one QUEUED run at a
@@ -91,6 +92,7 @@ export async function dispatchQueuedRuns(
     });
     if (claim.count !== 1) continue;
     result.claimed += 1;
+    await recordRoomRunChange(db, { runId: id, kind: "claimed" });
 
     try {
       const outcome = await runOne(db, id);

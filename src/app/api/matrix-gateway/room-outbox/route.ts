@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "~/server/db";
-import { acknowledgeRoomOutbox, readRoomOutbox } from "~/server/services/matrixRoomRelay/outbox";
+import { acknowledgeRoomOutbox, readRoomOutbox, recordUnclaimedNotices } from "~/server/services/matrixRoomRelay/outbox";
 import { checkGatewaySecret } from "~/server/utils/gatewaySecret";
 
 /**
@@ -13,12 +13,14 @@ import { checkGatewaySecret } from "~/server/utils/gatewaySecret";
  *   POST { ids }   -> { acknowledged } marks rows as posted
  *
  * The gateway reads every 5 seconds and acknowledges each row after it posts
- * it. Authenticated by the shared gateway secret (`X-Gateway-Secret`).
+ * it. A read first writes the "app is not open" notices that fell due. Authenticated by the shared gateway secret (`X-Gateway-Secret`).
  */
 export async function GET(request: NextRequest) {
   const denied = checkGatewaySecret(request, "matrix-room-outbox");
   if (denied) return denied;
   try {
+    // The 60-second "app is not open" notices fall due as the gateway reads.
+    await recordUnclaimedNotices(db);
     const rows = await readRoomOutbox(db);
     return NextResponse.json({ rows });
   } catch (error) {

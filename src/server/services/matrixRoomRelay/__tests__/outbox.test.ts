@@ -9,7 +9,8 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 
 vi.mock("~/server/utils/reportHandledErrorServer", () => ({ reportHandledErrorServer: vi.fn() }));
 
-const { recordRoomRunChange, readRoomOutbox, acknowledgeRoomOutbox } = await import("../outbox");
+const { recordRoomRunChange, readRoomOutbox, acknowledgeRoomOutbox, recordUnclaimedNotices, composeOutboxBody } =
+  await import("../outbox");
 
 const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
 const ROOM = "!team:syntro.fi";
@@ -17,6 +18,7 @@ const roomRun = {
   id: "run-1",
   actionId: "action-1",
   status: "SUCCEEDED",
+  executor: "LOCAL_CLI",
   summary: "Friday: budget, hiring.",
   error: null,
   agent: { name: "Aria", owner: { name: "James" }, assistant: { name: "Aria" } },
@@ -76,6 +78,64 @@ describe("recordRoomRunChange", () => {
   it("never throws: the run's own state write must not fail because of the relay", async () => {
     db.agentRun.findUnique.mockRejectedValue(new Error("db down"));
     await expect(recordRoomRunChange(db, { runId: "run-1", kind: "succeeded" })).resolves.toBeNull();
+  });
+});
+
+describe("what each change posts", () => {
+  const run = roomRun as never;
+  const url = "/w/acme/actions/action-1";
+
+  it("queued, claimed and cancelled are reactions only", () => {
+    expect(composeOutboxBody(run, "queued")).toBeNull();
+    expect(composeOutboxBody(run, "claimed")).toBeNull();
+    expect(composeOutboxBody(run, "cancelled")).toBeNull();
+  });
+
+  it("not claimed: the owner's app is not open, the question is kept, with a link to run it in the cloud", () => {
+    const body = composeOutboxBody(run, "not_claimed")!;
+    expect(body).toContain("James's Exponential app is not open. I've kept this question, and it runs when the app opens.");
+    expect(body).toContain(url);
+    expect(body).toContain("run it in the cloud instead");
+  });
+
+  it("waiting on the owner: the question, under the Assistant's name", () => {
+    expect(composeOutboxBody(run, "waiting_on_owner", "Which room, A or B?")).toMatch(
+      /^\*\*Aria\*\* \(James's assistant\) asks: Which room, A or B\?\n\n\[Answer in Exponential\]\(.*\/w\/acme\/actions\/action-1\)$/,
+    );
+  });
+
+  it("failed and timed out: the reason and a link to the Room Action", () => {
+    const failed = composeOutboxBody({ ...roomRun, error: "Mastra returned 500" } as never, "failed")!;
+    expect(failed).toMatch(/^\*\*Aria\*\* \(James's assistant\) could not finish: Mastra returned 500\. \[Open the Action\]/);
+    expect(failed).toContain(url);
+    const timedOut = composeOutboxBody({ ...roomRun, error: "No heartbeat for 5 minutes" } as never, "timed_out")!;
+    expect(timedOut).toContain("stopped: No heartbeat for 5 minutes.");
+    expect(timedOut).toContain(url);
+  });
+});
+
+describe("recordUnclaimedNotices", () => {
+  it("writes one notice for each local Room run still queued after 60 seconds, and never touches the run", async () => {
+    const now = new Date("2026-12-17T10:01:00Z");
+    db.agentRun.findMany.mockResolvedValue([{ id: "run-1" }] as never);
+    db.matrixRoomOutbox.findFirst.mockResolvedValue(PLACE as never);
+
+    expect(await recordUnclaimedNotices(db, now)).toBe(1);
+    expect(db.agentRun.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        status: "QUEUED",
+        executor: "LOCAL_CLI",
+        createdAt: { lte: new Date("2026-12-17T10:00:00Z") },
+        action: { sourceType: "matrix_thread" },
+        roomOutbox: { none: { kind: "not_claimed" } },
+      },
+    }));
+    expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ kind: "not_claimed", mentionEventId: "$mention" }),
+    }));
+    // Never cancelled, never moved: the run waits for the app or for the owner's choice.
+    expect(db.agentRun.updateMany).not.toHaveBeenCalled();
+    expect(db.agentRun.update).not.toHaveBeenCalled();
   });
 });
 

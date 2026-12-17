@@ -5,6 +5,7 @@ import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { getActionAccess, canViewAction, buildActionEditWhere } from "~/server/services/access";
 import { appendRunEvent, appendRunEvents } from "~/server/services/agentRuns/events";
 import { onRunFinished } from "~/server/services/agentRuns/finish";
+import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
 import { recordLocalRunUsage } from "~/server/services/agentRuns/localUsage";
 import { requireAgentKeyPrincipal, requireClaimedRunForRunner } from "~/server/services/agentRuns/callbacks";
 import {
@@ -261,6 +262,8 @@ export const agentRunRouter = createTRPCRouter({
           });
           throw err;
         }
+        // A Room run (Matrix room relay): the room's ⏳ becomes 👀.
+        await recordRoomRunChange(ctx.db, { runId: run.id, kind: "claimed" });
         return {
           id: run.id,
           actionId: run.actionId,
