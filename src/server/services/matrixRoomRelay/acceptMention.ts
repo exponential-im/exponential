@@ -8,6 +8,7 @@ import { SHARED_MATRIX_INTEGRATION_WHERE } from "~/server/utils/matrixGatewayInt
 import { ASSISTANT_LINK_KIND, ROOM_ACTION_SOURCE, ROOM_ACTION_SOURCE_TYPE } from "./constants";
 import { recordRoomRunChange, roomActionUrl } from "./outbox";
 import { roomActionSourceId } from "./sourceId";
+import { formatThreadContent, newContentMarker, roomMessageSchema, threadWithMention } from "./threadContent";
 
 const MXID = z.string().regex(/^@[^:\s]+:\S+$/, "a full Matrix user ID");
 const EVENT_ID = z.string().regex(/^\$\S+$/, "a Matrix event ID");
@@ -23,8 +24,12 @@ export const roomMentionSchema = z.object({
   senderName: z.string().max(200).nullish(),
   /** The mention's text, as sent. */
   body: z.string().min(1).max(20_000),
+  /** When the mention was sent (ms since the epoch). */
+  sentAt: z.number().int().nonnegative().nullish(),
+  /** The thread's earlier messages, oldest first, as the gateway read them. */
+  threadMessages: z.array(roomMessageSchema).max(200).default([]),
 });
-export type RoomMention = z.infer<typeof roomMentionSchema>;
+export type RoomMention = z.input<typeof roomMentionSchema>;
 
 /**
  * What became of one mention. The gateway answers in the thread for every
@@ -122,7 +127,16 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
       { db, actor: { userId: senderId, isAdmin: false, tokenType: "matrix-gateway" } },
       {
         name: roomActionName(mention.body),
-        description: mention.body,
+        description: formatThreadContent(
+          threadWithMention(mention.threadMessages ?? [], {
+            eventId: mention.eventId,
+            senderMxid: mention.senderMxid,
+            senderName: mention.senderName,
+            body: mention.body,
+            sentAt: mention.sentAt,
+          }),
+          newContentMarker(),
+        ),
         workspaceId: link.workspaceId,
         ...(link.projectId ? { projectId: link.projectId } : {}),
         assigneeIds: [principal.shadowUserId],
