@@ -3,6 +3,16 @@ import { emitNotification } from "~/server/services/notifications/emit/emitNotif
 import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
 import { recordActivity } from "~/server/services/activity/recordActivity";
 import { AGENT_RUN_SOURCE } from "~/server/services/timeEntry/dayReport";
+import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
+import type { RoomOutboxKind } from "~/server/services/matrixRoomRelay/constants";
+
+/** The Room outbox row a terminal status writes (Matrix room relay, ADR-0094). */
+const ROOM_OUTBOX_KIND: Record<"SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED", RoomOutboxKind> = {
+  SUCCEEDED: "succeeded",
+  FAILED: "failed",
+  TIMED_OUT: "timed_out",
+  CANCELLED: "cancelled",
+};
 
 /**
  * What happens once a run reaches a terminal status (ADR-0067, Agent PRD
@@ -16,6 +26,10 @@ import { AGENT_RUN_SOURCE } from "~/server/services/timeEntry/dayReport";
  *
  * WAITING_ON_OWNER is not a finish: its notification is the Mention the
  * ask-owner comment emits.
+ *
+ * A run on a Room Action also writes its Room outbox row here, so the answer
+ * (or the failure) reaches the Matrix thread whichever path finished it: the
+ * runner, the hosted dispatcher, the sweep or a cancel.
  */
 export async function onRunFinished(db: PrismaClient, runId: string): Promise<void> {
   const run = await db.agentRun.findUnique({
@@ -33,6 +47,8 @@ export async function onRunFinished(db: PrismaClient, runId: string): Promise<vo
   });
   if (!run) return;
   if (run.status === "QUEUED" || run.status === "RUNNING" || run.status === "WAITING_ON_OWNER") return;
+
+  await recordRoomRunChange(db, { runId: run.id, kind: ROOM_OUTBOX_KIND[run.status] });
 
   const outcome = run.status === "SUCCEEDED" ? "finished" : "stopped";
   const workspaceId = run.action.workspaceId ?? run.action.project?.workspaceId ?? null;

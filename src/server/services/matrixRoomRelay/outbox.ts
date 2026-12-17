@@ -1,0 +1,186 @@
+import { Prisma, type PrismaClient } from "@prisma/client";
+import { getPublicBaseUrlFromEnv } from "~/lib/urls";
+import { OUTBOX_READ_LIMIT, ROOM_ACTION_SOURCE_TYPE, type RoomOutboxKind } from "./constants";
+import { parseRoomActionSourceId } from "./sourceId";
+
+type Db = PrismaClient | Prisma.TransactionClient;
+
+/** Where in the room a run's posts go: the room, the thread and the mention the reactions go on. */
+export interface RoomThreadPlace {
+  roomId: string;
+  threadRootEventId: string;
+  mentionEventId: string;
+}
+
+/** The run, as the outbox needs it to place and word a row. */
+const runSelect = {
+  id: true,
+  actionId: true,
+  status: true,
+  summary: true,
+  error: true,
+  agent: {
+    select: {
+      name: true,
+      owner: { select: { name: true } },
+      assistant: { select: { name: true } },
+    },
+  },
+  action: {
+    select: {
+      sourceType: true,
+      sourceId: true,
+      workspace: { select: { slug: true } },
+      project: { select: { workspace: { select: { slug: true } } } },
+    },
+  },
+} satisfies Prisma.AgentRunSelect;
+
+type OutboxRun = Prisma.AgentRunGetPayload<{ select: typeof runSelect }>;
+
+/** The link to the Room Action that every notice and failure carries. */
+export function roomActionUrl(run: {
+  actionId: string;
+  action: { workspace: { slug: string } | null; project: { workspace: { slug: string } | null } | null };
+}): string {
+  const slug = run.action.workspace?.slug ?? run.action.project?.workspace?.slug ?? null;
+  const base = getPublicBaseUrlFromEnv().replace(/\/$/, "");
+  return slug ? `${base}/w/${slug}/actions/${run.actionId}` : `${base}/actions/${run.actionId}`;
+}
+
+/** "**Aria** (James's assistant):" — every relay message starts with it. */
+export function speakerPrefix(run: Pick<OutboxRun, "agent">): string {
+  const assistant = run.agent.assistant?.name ?? run.agent.name;
+  const owner = run.agent.owner.name ?? "its owner";
+  return `**${assistant}** (${owner}'s assistant)`;
+}
+
+/**
+ * What the gateway posts for one change, or null when the change is a
+ * reaction only. `detail` is the text the change carries that the run row
+ * does not hold yet (the question of an ask).
+ */
+export function composeOutboxBody(run: OutboxRun, kind: RoomOutboxKind, detail?: string | null): string | null {
+  switch (kind) {
+    case "queued":
+    case "claimed":
+      return null;
+    case "succeeded": {
+      const summary = run.summary?.trim();
+      return summary
+        ? `${speakerPrefix(run)}: ${summary}`
+        : `${speakerPrefix(run)}: I finished, but I wrote no summary. [Open the Action](${roomActionUrl(run)})`;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * The place a run posts in: given (the mention that queued it), else the
+ * place of the run's first outbox row, else the thread its Room Action names
+ * (the root is then the mention too).
+ */
+async function resolvePlace(db: Db, run: OutboxRun, given?: RoomThreadPlace): Promise<RoomThreadPlace | null> {
+  if (given) return given;
+  const first = await db.matrixRoomOutbox.findFirst({
+    where: { runId: run.id },
+    orderBy: { createdAt: "asc" },
+    select: { roomId: true, threadRootEventId: true, mentionEventId: true },
+  });
+  if (first) return first;
+  const key = run.action.sourceId ? parseRoomActionSourceId(run.action.sourceId) : null;
+  if (!key) return null;
+  return { roomId: key.roomId, threadRootEventId: key.threadRootEventId, mentionEventId: key.threadRootEventId };
+}
+
+/**
+ * Record one change of a run in the Room outbox, when the run works a Room
+ * Action; a no-op for every other run. Idempotent (`@@unique([runId, kind])`):
+ * a change written twice — a retried finish, two sweeps — is one row.
+ *
+ * Best-effort by contract: the relay must never break a run's own state
+ * write, so a failure is reported and swallowed. Returns the row id, or null
+ * when nothing was written.
+ */
+export async function recordRoomRunChange(
+  db: Db,
+  input: { runId: string; kind: RoomOutboxKind; place?: RoomThreadPlace; detail?: string | null },
+): Promise<string | null> {
+  try {
+    const run = await db.agentRun.findUnique({ where: { id: input.runId }, select: runSelect });
+    if (run?.action.sourceType !== ROOM_ACTION_SOURCE_TYPE) return null;
+    const place = await resolvePlace(db, run, input.place);
+    if (!place) return null;
+    const row = await db.matrixRoomOutbox.create({
+      data: {
+        runId: run.id,
+        actionId: run.actionId,
+        ...place,
+        kind: input.kind,
+        body: composeOutboxBody(run, input.kind, input.detail),
+      },
+      select: { id: true },
+    });
+    return row.id;
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return null;
+    // Loaded here, not at the top: the reporter imports the app's db client,
+    // and the finish hook (which calls this) is loaded by many unit tests.
+    console.error("[matrixRoomRelay] outbox write failed:", err);
+    await import("~/server/utils/reportHandledErrorServer")
+      .then(({ reportHandledErrorServer }) =>
+        reportHandledErrorServer(err, {
+          area: "matrixRoomRelay.outbox",
+          kind: "RECORD_FAILED",
+          context: { runId: input.runId, kind: input.kind },
+        }),
+      )
+      .catch(() => {
+        /* reporting is best-effort */
+      });
+    return null;
+  }
+}
+
+export interface OutboxRow {
+  id: string;
+  runId: string;
+  actionId: string;
+  roomId: string;
+  threadRootEventId: string;
+  mentionEventId: string;
+  kind: string;
+  body: string | null;
+  createdAt: Date;
+}
+
+/** The unposted rows, oldest first, for the gateway to post. */
+export async function readRoomOutbox(db: Db, limit = OUTBOX_READ_LIMIT): Promise<OutboxRow[]> {
+  return db.matrixRoomOutbox.findMany({
+    where: { postedAt: null },
+    orderBy: { createdAt: "asc" },
+    take: limit,
+    select: {
+      id: true,
+      runId: true,
+      actionId: true,
+      roomId: true,
+      threadRootEventId: true,
+      mentionEventId: true,
+      kind: true,
+      body: true,
+      createdAt: true,
+    },
+  });
+}
+
+/** Mark rows as posted. A row posted twice stays posted once. Returns how many changed. */
+export async function acknowledgeRoomOutbox(db: Db, ids: string[], now = new Date()): Promise<number> {
+  if (ids.length === 0) return 0;
+  const result = await db.matrixRoomOutbox.updateMany({
+    where: { id: { in: ids }, postedAt: null },
+    data: { postedAt: now },
+  });
+  return result.count;
+}

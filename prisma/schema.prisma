@@ -465,11 +465,41 @@ model AgentRun {
   predecessor AgentRun?      @relation("AgentRunResume", fields: [predecessorId], references: [id], onDelete: SetNull)
   successors  AgentRun[]     @relation("AgentRunResume")
   events      AgentRunEvent[]
+  roomOutbox  MatrixRoomOutbox[]
 
   @@index([actionId, createdAt])
   @@index([agentId, status])
   @@index([requestedById, reviewedAt])
   @@index([status, lastEventAt])
+}
+
+/// Room outbox (Matrix room relay, ADR-0094): one row per change of a Room
+/// run, for the Matrix gateway to post in the room's thread. The app writes a
+/// row when the run is queued, claimed, not claimed after 60 seconds, waiting
+/// on its owner or finished; the gateway reads unposted rows every 5 seconds
+/// and stamps `postedAt` once it has posted. The rows wait here, so nothing is
+/// lost while the gateway restarts. `@@unique([runId, kind])` makes every
+/// write idempotent: a change is recorded once per run.
+model MatrixRoomOutbox {
+  id                String    @id @default(cuid())
+  runId             String
+  actionId          String
+  /// The Matrix room, the thread's root event and the mention the reactions go on.
+  roomId            String
+  threadRootEventId String
+  mentionEventId    String
+  /// queued | claimed | not_claimed | waiting_on_owner | succeeded | failed | timed_out | cancelled
+  kind              String
+  /// Markdown to post in the thread. Null when the change is only a reaction.
+  body              String?   @db.Text
+  createdAt         DateTime  @default(now())
+  postedAt          DateTime?
+
+  run AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, kind])
+  @@index([postedAt, createdAt])
+  @@index([actionId])
 }
 
 /// Append-only event log of a run, written by the app on every tool callback

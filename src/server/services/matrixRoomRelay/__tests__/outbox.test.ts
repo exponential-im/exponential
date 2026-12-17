@@ -1,0 +1,103 @@
+/**
+ * The Room outbox (ADR-0094): one row per change of a Room run, placed in
+ * the mention's thread, idempotent per (run, change), and a no-op for a run
+ * that works any other Action. Mocked Prisma.
+ */
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
+import { Prisma, type PrismaClient } from "@prisma/client";
+
+vi.mock("~/server/utils/reportHandledErrorServer", () => ({ reportHandledErrorServer: vi.fn() }));
+
+const { recordRoomRunChange, readRoomOutbox, acknowledgeRoomOutbox } = await import("../outbox");
+
+const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
+const ROOM = "!team:syntro.fi";
+const roomRun = {
+  id: "run-1",
+  actionId: "action-1",
+  status: "SUCCEEDED",
+  summary: "Friday: budget, hiring.",
+  error: null,
+  agent: { name: "Aria", owner: { name: "James" }, assistant: { name: "Aria" } },
+  action: {
+    sourceType: "matrix_thread",
+    sourceId: `${ROOM}:$root:asst-1`,
+    workspace: { slug: "acme" },
+    project: null,
+  },
+};
+const PLACE = { roomId: ROOM, threadRootEventId: "$root", mentionEventId: "$mention" };
+
+beforeEach(() => {
+  mockReset(db);
+  db.agentRun.findUnique.mockResolvedValue(roomRun as never);
+  db.matrixRoomOutbox.create.mockResolvedValue({ id: "row-1" } as never);
+});
+
+describe("recordRoomRunChange", () => {
+  it("writes nothing for a run that works another kind of Action", async () => {
+    db.agentRun.findUnique.mockResolvedValue({ ...roomRun, action: { ...roomRun.action, sourceType: null } } as never);
+    expect(await recordRoomRunChange(db, { runId: "run-1", kind: "succeeded" })).toBeNull();
+    expect(db.matrixRoomOutbox.create).not.toHaveBeenCalled();
+  });
+
+  it("places a later change where the run's first row is, and posts the summary under the Assistant's and owner's names", async () => {
+    db.matrixRoomOutbox.findFirst.mockResolvedValue(PLACE as never);
+
+    expect(await recordRoomRunChange(db, { runId: "run-1", kind: "succeeded" })).toBe("row-1");
+    expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith({
+      data: {
+        runId: "run-1",
+        actionId: "action-1",
+        ...PLACE,
+        kind: "succeeded",
+        body: "**Aria** (James's assistant): Friday: budget, hiring.",
+      },
+      select: { id: true },
+    });
+  });
+
+  it("falls back to the Room Action's thread when the run has no row yet", async () => {
+    db.matrixRoomOutbox.findFirst.mockResolvedValue(null);
+    await recordRoomRunChange(db, { runId: "run-1", kind: "queued" });
+    expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ roomId: ROOM, threadRootEventId: "$root", mentionEventId: "$root", body: null }),
+    }));
+  });
+
+  it("records a change once: a second write of the same change is a no-op", async () => {
+    db.matrixRoomOutbox.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError("unique", { code: "P2002", clientVersion: "x" }),
+    );
+    expect(await recordRoomRunChange(db, { runId: "run-1", kind: "succeeded", place: PLACE })).toBeNull();
+  });
+
+  it("never throws: the run's own state write must not fail because of the relay", async () => {
+    db.agentRun.findUnique.mockRejectedValue(new Error("db down"));
+    await expect(recordRoomRunChange(db, { runId: "run-1", kind: "succeeded" })).resolves.toBeNull();
+  });
+});
+
+describe("read and acknowledge", () => {
+  it("reads unposted rows oldest first", async () => {
+    db.matrixRoomOutbox.findMany.mockResolvedValue([] as never);
+    await readRoomOutbox(db);
+    expect(db.matrixRoomOutbox.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { postedAt: null },
+      orderBy: { createdAt: "asc" },
+      take: 50,
+    }));
+  });
+
+  it("stamps only rows not yet posted", async () => {
+    db.matrixRoomOutbox.updateMany.mockResolvedValue({ count: 1 } as never);
+    const now = new Date("2026-12-17T10:00:00Z");
+    expect(await acknowledgeRoomOutbox(db, ["row-1", "row-2"], now)).toBe(1);
+    expect(db.matrixRoomOutbox.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["row-1", "row-2"] }, postedAt: null },
+      data: { postedAt: now },
+    });
+    expect(await acknowledgeRoomOutbox(db, [])).toBe(0);
+  });
+});

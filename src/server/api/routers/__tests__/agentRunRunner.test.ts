@@ -41,6 +41,9 @@ const mentionMock = vi.fn();
 vi.mock("~/server/services/notifications/emit/mentionAdapters", () => ({
   emitActionCommentMention: (...args: unknown[]) => mentionMock(...args),
 }));
+vi.mock("~/server/services/notifications/emit/emitNotification", () => ({
+  emitNotification: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("~/server/services/activity/recordActivity", () => ({
   recordActivity: vi.fn().mockResolvedValue(true),
 }));
@@ -507,5 +510,59 @@ describe("tracer: claim → appendEvents → finish, then the pill reads the res
     // The owner opens the action: the pill's fields are there.
     const runs = await createMockCaller({ userId: "owner-1", db }).agentRun.listForAction({ actionId: ACTION });
     expect(runs[0]).toMatchObject({ id: RUN, status: "SUCCEEDED", toolCallCount: 2, summary: "Done.", readyToClose: true, isOwner: true });
+  });
+});
+
+describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix room relay, ADR-0094)", () => {
+  it("claim, then finish: the run's summary becomes an outbox row in the mention's thread", async () => {
+    // The real finish hook, so the outbox write it makes is exercised.
+    const actual = await vi.importActual<typeof import("~/server/services/agentRuns/finish")>(
+      "~/server/services/agentRuns/finish",
+    );
+    finishMock.mockImplementation((...args: unknown[]) =>
+      actual.onRunFinished(...(args as Parameters<typeof actual.onRunFinished>)),
+    );
+    const PLACE = { roomId: "!team:syntro.fi", threadRootEventId: "$root", mentionEventId: "$mention" };
+    const row: Record<string, unknown> = {
+      id: RUN, actionId: ACTION, agentId: AGENT.id, status: "QUEUED", executor: "LOCAL_CLI",
+      claimedBy: null, startedAt: null, finishedAt: null, lastEventAt: null, summary: null, error: null,
+      toolCallCount: 0, requestedById: "ada",
+    };
+    const roomRun = () => ({
+      ...row,
+      agent: { id: AGENT.id, ownerId: "owner-1", shadowUserId: SHADOW, name: "Aria", owner: { name: "James" }, assistant: { name: "Aria" } },
+      action: {
+        name: "Friday agenda", workspaceId: "ws-1", project: null,
+        sourceType: "matrix_thread", sourceId: "!team:syntro.fi:$root:asst-1", workspace: { slug: "acme" },
+      },
+    });
+    db.agentRun.findFirst.mockImplementation((() => Promise.resolve({ ...row })) as never);
+    db.agentRun.findUniqueOrThrow.mockResolvedValue(briefRow as never);
+    db.agentRun.findUnique.mockImplementation((() => Promise.resolve(roomRun())) as never);
+    db.agentRun.updateMany.mockImplementation(((args: { where: { status?: string }; data: Record<string, unknown> }) => {
+      if (args.where.status && args.where.status !== row.status) return Promise.resolve({ count: 0 });
+      Object.assign(row, args.data);
+      return Promise.resolve({ count: 1 });
+    }) as never);
+    db.timeEntry.upsert.mockResolvedValue({} as never);
+    // The run's queued row, written when the mention was accepted, places every later row.
+    db.matrixRoomOutbox.findFirst.mockResolvedValue(PLACE as never);
+    db.matrixRoomOutbox.create.mockResolvedValue({ id: "row-1" } as never);
+
+    const key = runner(db);
+    expect((await key.agentRun.claim({ runnerId: RUNNER }))?.id).toBe(RUN);
+    await key.agentRun.finish({ runId: RUN, runnerId: RUNNER, status: "SUCCEEDED", summary: "Budget, then hiring." });
+
+    expect(row.status).toBe("SUCCEEDED");
+    expect(db.matrixRoomOutbox.create).toHaveBeenCalledWith({
+      data: {
+        runId: RUN,
+        actionId: ACTION,
+        ...PLACE,
+        kind: "succeeded",
+        body: "**Aria** (James's assistant): Budget, then hiring.",
+      },
+      select: { id: true },
+    });
   });
 });
