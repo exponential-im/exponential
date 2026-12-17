@@ -34,9 +34,9 @@ No web-app changes beyond the Settings button; the server contract (`agentRun.*`
    tokens, and a local-agent marker (new `source` value or executor field — decide in build).
 6. **Waiting runs**: native notification on pickup; a "Run it in the cloud instead" action on a
    waiting `LOCAL_CLI` run (switches that run to Mastra, only when the instance has it).
-7. **Model override** (built in #1099): optional free-text "Model" on the Assistant's delegation
-   settings, stored as `ExternalAgent.localModel` (blank is `null`) and returned by
-   `agentRun.claim` as `model`. Passed unvalidated as one argument, `--model=<name>`; no
+7. **Model override** (built in #1099): optional "Model" on the Assistant's delegation
+   settings (a list of Claude Code's short names, and "Other…" for any name), stored as
+   `ExternalAgent.localModel` (blank is `null`) and returned by `agentRun.claim` as `model`. Passed unvalidated as one argument, `--model=<name>`; no
    `--model` when there is none. A name the CLI refuses fails the run with its own message.
    Assigned runs only; V2 decides the drawer.
 
