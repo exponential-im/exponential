@@ -17,6 +17,11 @@ vi.mock("~/server/services/activity/recordActivity", () => ({
   recordActivity: (...args: unknown[]) => activityMock(...args),
 }));
 
+const followUpMock = vi.fn().mockResolvedValue(null);
+vi.mock("~/server/services/matrixRoomRelay/followUpRun", () => ({
+  startRoomFollowUpRun: (...args: unknown[]) => followUpMock(...args),
+}));
+
 const { onRunFinished } = await import("../finish");
 
 const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
@@ -75,6 +80,16 @@ describe("onRunFinished", () => {
       },
       update: {},
     });
+  });
+
+  it("offers the ended run to the room relay for a follow-up, and never a live one", async () => {
+    followUpMock.mockClear();
+    db.agentRun.findUnique.mockResolvedValue({ ...base, status: "WAITING_ON_OWNER" } as never);
+    await onRunFinished(db, "run-1");
+    expect(followUpMock).not.toHaveBeenCalled();
+    db.agentRun.findUnique.mockResolvedValue({ ...base, status: "SUCCEEDED" } as never);
+    await onRunFinished(db, "run-1");
+    expect(followUpMock).toHaveBeenCalledWith(db, "run-1");
   });
 
   it("FAILED / TIMED_OUT: outcome is 'stopped' and activity is 'failed'; time is still recorded", async () => {

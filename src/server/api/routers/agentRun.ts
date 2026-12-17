@@ -235,10 +235,14 @@ export const agentRunRouter = createTRPCRouter({
         // Build the brief before the guarded write: a failure here (a deleted
         // action, a bad row) must leave the run QUEUED for the next claim,
         // never stranded RUNNING until the sweep times it out.
+        //
+        // The start time is taken first: a room mention written while the
+        // brief is read counts as written after the start, so it gets a
+        // follow-up run and is never lost (Matrix room relay V2).
+        const now = new Date();
         const { run, system, scopeInstructions, brief } = await loadRunBrief(ctx.db, next.id, {
           closing: LOCAL_RUNNER_CLOSING,
         });
-        const now = new Date();
         const claimed = await ctx.db.agentRun.updateMany({
           // `executor` is in the guard too: the owner may have sent this run to
           // the hosted Assistant since the read above (`sendToHosted`).

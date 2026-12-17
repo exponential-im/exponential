@@ -41,15 +41,19 @@ export type RoomMentionRefusal = "assistant_not_member" | "forbidden" | "no_assi
  * What became of one mention. The gateway answers in the thread for every
  * status but `queued` and `joined` (the reactions show those): `unpaired`
  * with its pairing instructions, `refused` with `message`, once per thread.
- * `joined`: the mention is saved, and a run that is already there takes it.
+ * `joined`: the mention is saved, and a run that is already there, or the one
+ * after it, takes it. The gateway puts `reaction` on the mention.
  */
 export type RoomMentionResult =
   | { status: "not_linked" }
   | { status: "unpaired" }
   | { status: "refused"; reason: RoomMentionRefusal; message: string }
   | { status: "already_open"; actionId: string; actionUrl: string }
-  | { status: "joined"; actionId: string; actionUrl: string }
+  | { status: "joined"; actionId: string; actionUrl: string; reaction?: typeof WAITING_REACTION }
   | { status: "queued"; actionId: string; actionUrl: string; runIds: string[]; dispatchHosted: boolean };
+
+/** "I have this, and it waits": what the gateway shows for a queued run too. */
+const WAITING_REACTION = "⏳";
 
 /** The active Assistant link of a room: the relay works there only while one exists. */
 export async function findAssistantLink(db: PrismaClient, roomId: string) {
@@ -222,8 +226,9 @@ export async function acceptRoomMention(db: PrismaClient, mention: RoomMention):
           message: "You can no longer see the Action where this thread is saved, so I cannot take your question.",
         };
       case "taken":
-      case "joined":
         return { status: "joined", ...open };
+      case "joined":
+        return { status: "joined", ...open, reaction: WAITING_REACTION };
       case "started":
         return {
           status: "queued",

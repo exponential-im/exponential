@@ -119,7 +119,7 @@ describe("a mention after the last run finished", () => {
     db.agentRun.create.mockRejectedValue(
       new Prisma.PrismaClientKnownRequestError("unique", { code: "P2002", clientVersion: "x" }),
     );
-    expect(await acceptRoomMention(db, SECOND)).toMatchObject({ status: "joined" });
+    expect(await acceptRoomMention(db, SECOND)).toMatchObject({ status: "joined", reaction: "⏳" });
     expect(recordMock).not.toHaveBeenCalled();
   });
 });
@@ -144,6 +144,24 @@ describe("a mention while the run waits on its owner", () => {
     }));
     expect(recordMock).toHaveBeenCalledWith(db, { runId: "run-2", kind: "queued", place: PLACE });
     expect(result).toMatchObject({ status: "queued", runIds: ["run-2"], dispatchHosted: true });
+  });
+});
+
+describe("a mention while a run is live", () => {
+  it.each(["RUNNING", "QUEUED"])("%s: saves the comment, returns ⏳ and starts no second run", async (status) => {
+    lastRun(status);
+    const result = await acceptRoomMention(db, SECOND);
+    expect(commentMock).toHaveBeenCalledTimes(1);
+    expect(db.agentRun.create).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      status: "joined", reaction: "⏳", actionId: "action-1", actionUrl: expect.stringMatching(/\/actions\/action-1$/),
+    });
+  });
+
+  it("writes the comment before it reads the run, so a run that ends meanwhile cannot miss it", async () => {
+    lastRun("RUNNING");
+    await acceptRoomMention(db, SECOND);
+    expect(commentMock.mock.invocationCallOrder[0]).toBeLessThan(db.agentRun.findFirst.mock.invocationCallOrder[0]!);
   });
 });
 

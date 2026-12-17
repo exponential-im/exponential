@@ -8,7 +8,8 @@ import { checkGatewaySecret } from "~/server/utils/gatewaySecret";
  * POST /api/matrix-gateway/room-mentions — Matrix room relay (ADR-0094).
  *
  * The gateway sends one `@zoe` mention from a multi-user room. The app makes
- * (or finds) the Room Action and queues the run; the answer comes back
+ * (or finds) the Room Action and queues the run; a further mention in the
+ * thread continues the work. The answer comes back
  * through /api/matrix-gateway/room-outbox. Authenticated by the shared
  * gateway secret (`X-Gateway-Secret`).
  *
