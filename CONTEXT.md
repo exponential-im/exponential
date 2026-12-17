@@ -810,6 +810,22 @@ _Avoid_: Heartbeat (Paperclip's timer model), job, task, session (a chat **Threa
 An **Assistant** whose brain is a coding-agent CLI the owner installed and signed in to on one of their own machines (Claude Code first, then Codex), run by the desktop app on the owner's own subscription (decided 2026-12-02, [ADR-0091](docs/adr/0091-local-agents-run-the-users-own-cli.md)). It is the `LOCAL_CLI` executor with a brain behind it: it claims the Assistant's **Agent runs**, answers the Assistant drawer on that machine, and can be the local wiki's librarian. Exponential never holds the vendor credential, never installs or signs in the CLI, and never says "Sign in with Claude"; the user-facing label is "Run with my Claude Code" / "Run with my Codex". The drawer follows the Assistant's "Runs on" setting and names which brain is answering; a conversation goes on only on the device that has it, and is read-only elsewhere. Wiki chat stays hosted unless its owner picks the CLI for it. A run gets only the Exponential MCP tools, the CLI's own web search, and read-only access to the local wiki, in an empty scratch directory; only conversations the owner drives may write to the wiki.
 _Avoid_: Claude login, bring-your-own-subscription (we never touch the subscription), local model (that is an OpenAI-compatible endpoint, a different thing).
 
+**Room relay**:
+The Matrix room relay (decided 2026-12-17, [ADR-0094](docs/adr/0094-matrix-room-relay-answers-in-linked-rooms.md)): a `@zoe` mention in a linked Matrix team room becomes an **Agent run** of the sender's own **Assistant**, and the answer goes back to the same thread. Only rooms with an **Assistant link**, only paired senders (**Gateway pairing**), only the sender's own Assistant, and never an encrypted room. A message with no mention starts nothing.
+_Avoid_: Room capture or room summary (a separate feature), room bot, routing (the relay never picks an Assistant for a message).
+
+**Assistant link**:
+An inbound **Channel link** with `provider: "matrix"` and `kind: "assistant"`. It turns the **Room relay** on for one room and names the workspace (and, optionally, the project) where the room's threads with a mention are saved, so its members can read them. One per room; a scope shows one room at a time. Turning it off keeps the row and its **Room Actions**. Summary ingest never reads it.
+_Avoid_: Room binding (that is the outbound row for posting meeting summaries and decisions).
+
+**Room Action**:
+The **Action** the **Room relay** makes for one Matrix thread and one **Assistant**: `source: "matrix"`, `sourceType: "matrix_thread"`, `sourceId: "<roomId>:<rootEventId>:<assistantId>"`. Created as the sender, assigned to the sender's Assistant; its description holds the thread's messages between random content markers. A **Room run** is an Agent run of a Room Action.
+_Avoid_: Room task, thread action.
+
+**Room outbox**:
+The rows (`MatrixRoomOutbox`) the app writes when a **Room run** changes state: queued, claimed, not claimed after 60 seconds, waiting on owner, succeeded, failed, timed out, cancelled. One per (run, change). The Matrix gateway reads unposted rows every 5 seconds, posts them in the thread or sets the reaction (⏳, 👀), and marks them posted.
+_Avoid_: Notification (that is the in-app pipeline), webhook (the app never calls the gateway).
+
 **Local agent driver**:
 The adapter for one CLI inside the desktop shell. It answers five things and nothing vendor-specific leaks past it: is the CLI installed, is it signed in, run a turn (prompt, persona, MCP config, optional model), resume a session, and translate the CLI's events into the drawer's events (text, tool call, tool result, done, error). The drawer and the run-claim path never name a vendor.
 
