@@ -19,7 +19,7 @@ import {
   Tooltip,
 } from '@mantine/core';
 import { IconRobot, IconCheck, IconAlertCircle, IconCopy, IconTrash } from '@tabler/icons-react';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '~/trpc/react';
 import { useAiCapabilities } from '~/providers/AiCapabilitiesProvider';
 import { AiNotConfiguredNote } from '~/app/_components/ai/AiNotConfiguredNote';
@@ -65,8 +65,15 @@ export default function AssistantSettingsPage() {
   const [localModel, setLocalModel] = useState('');
   const [saved, setSaved] = useState(false);
 
-  // Populate the form when the Assistant loads.
+  // Populate the form when an Assistant loads: on the first load, and when a
+  // create turns "no Assistant" into one. Not on every refetch: the Model
+  // field and the executor save on their own and refetch `getMine`, and a
+  // refetch must not replace persona edits the owner has not saved yet.
+  const populatedFor = useRef<string | null | undefined>(undefined);
   useEffect(() => {
+    const key = assistant?.id ?? null;
+    if (populatedFor.current === key) return;
+    populatedFor.current = key;
     setName(assistant?.name ?? '');
     setEmoji(assistant?.emoji ?? '');
     setPersonality(assistant?.personality ?? '');
