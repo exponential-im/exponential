@@ -240,14 +240,19 @@ test("a conversation has one turn at a time, and its answer goes into no other c
   await expect(drawer.getByText(/Paris/)).toBeVisible();
 });
 
-test("a conversation that is open becomes read-only when a device goes on with it", async ({ page }) => {
+/** Have a hosted turn in a browser. */
+async function askInBrowser(page: Page) {
   await page.route("**/api/chat/stream", (route) =>
     route.fulfill({ status: 200, contentType: "text/plain; charset=utf-8", body: "Hosted answer." }),
   );
   const drawer = await openDrawer(page);
   await say(page, "Asked in a browser");
   await expect(drawer.getByText("Hosted answer.")).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  return drawer;
+}
 
+/** The Mac goes on with the conversation that is open, and the person comes back to this window. */
+async function goOnElsewhere(page: Page) {
   const openConversation = await page.evaluate(() => sessionStorage.getItem("agent-chat-conversation-id"));
   await db.aiInteractionHistory.create({
     data: {
@@ -259,11 +264,44 @@ test("a conversation that is open becomes read-only when a device goes on with i
       aiResponse: "Answered on the Mac",
     },
   });
-  // The person comes back to the window.
   await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+}
 
+test("a conversation that is open becomes read-only when a device goes on with it", async ({ page }) => {
+  const drawer = await askInBrowser(page);
+  await goOnElsewhere(page);
   await expect(drawer.getByText(`Continue on ${DEVICE}`)).toBeVisible();
   await expect(page.getByPlaceholder("Ask anything")).toHaveCount(0);
+});
+
+test("a conversation that becomes read-only stops listening", async ({ page }) => {
+  test.skip(!process.env.OPENAI_API_KEY, "voice and dictation need an OpenAI key on the server");
+  await page.addInitScript(() => {
+    const mics: MediaStream[] = [];
+    Object.assign(window, { __MICS__: mics });
+    navigator.mediaDevices.getUserMedia = async () => {
+      const { stream } = new AudioContext().createMediaStreamDestination();
+      mics.push(stream);
+      return stream;
+    };
+  });
+  // The voice session stays connecting; no audio leaves the test.
+  await page.route(/\/api\/trpc\/.*voice\.createSession/, () => undefined);
+  await page.route(/\/api\/trpc\/.*tools\.transcribe/, (route) => route.abort());
+  const mics = () =>
+    page.evaluate(() =>
+      (window as unknown as { __MICS__: MediaStream[] }).__MICS__.map((mic) => mic.getTracks()[0]?.readyState),
+    );
+
+  const drawer = await askInBrowser(page);
+  await drawer.getByTitle("Dictate — fill the message box").click();
+  await drawer.getByRole("button", { name: "Toggle voice mode" }).click();
+  await expect(drawer.getByLabel("Microphone is live")).toBeVisible();
+  expect(await mics()).toEqual(["live", "live"]);
+
+  await goOnElsewhere(page);
+  await expect(drawer.getByText(`Continue on ${DEVICE}`)).toBeVisible();
+  await expect.poll(mics).toEqual(["ended", "ended"]);
 });
 
 test("what the CLI says went wrong is shown, and nothing is sent to the hosted agent", async ({ page }) => {
