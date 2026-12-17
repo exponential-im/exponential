@@ -232,6 +232,31 @@ export async function buildContent(
         dedupeKey: `agent_run:${runId}:${recipientId}`,
       };
     }
+    case NOTIFICATION_CATEGORIES.PROJECT_DRIVER: {
+      const { projectId, reason } = input.subject;
+      const project = await db.project.findUnique({
+        where: { id: projectId },
+        select: {
+          name: true,
+          slug: true,
+          driId: true,
+          workspace: { select: { id: true, slug: true } },
+        },
+      });
+      // Only while the recipient is still the DRI: a later change tells the next one.
+      if (!project?.workspace || project.driId !== recipientId) return null;
+      const ws = project.workspace;
+      return {
+        category: NOTIFICATION_CATEGORIES.PROJECT_DRIVER,
+        title: `You are now the DRI of ${project.name}`,
+        message:
+          "The project driver was on for this project and is now off, because the DRI changed. You can turn it on from the project page.",
+        deeplink: `/w/${ws.slug}/projects/${project.slug}`,
+        metadata: { projectId, reason },
+        workspaceId: ws.id,
+        dedupeKey: `project_driver:${reason}:${projectId}:${recipientId}:${Date.now()}`,
+      };
+    }
     case NOTIFICATION_CATEGORIES.POSITION_ASSIGNED: {
       const { positionId, addedHolderUserIds } = input.subject;
       const [position, agents, actor] = await Promise.all([

@@ -28,6 +28,17 @@ export interface AgentRunSubject {
  * owner or admin appoints it, and can withdraw it. Human holders are not
  * notified by this category.
  */
+/**
+ * Project driver: a change the DRI must know about. V1: `dri_changed`, sent to
+ * the new DRI, who can turn the driver on again.
+ */
+export interface ProjectDriverSubject {
+  projectId: string;
+  /** The one person told. */
+  recipientUserId: string;
+  reason: "dri_changed";
+}
+
 export interface PositionAssignedSubject {
   positionId: string;
   /** Every holder added by this write (people and agents alike); only agents notify. */
@@ -301,6 +312,10 @@ export type EmitNotificationInput = {
   | {
       category: typeof NOTIFICATION_CATEGORIES.DECISION_APPROVAL;
       subject: DecisionApprovalSubject;
+    }
+  | {
+      category: typeof NOTIFICATION_CATEGORIES.PROJECT_DRIVER;
+      subject: ProjectDriverSubject;
     }
 );
 

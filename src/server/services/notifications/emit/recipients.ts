@@ -26,6 +26,9 @@ export async function resolveRecipients(
       if (!run) return [];
       return Array.from(new Set([run.requestedById, run.agent.ownerId].filter((id): id is string => !!id)));
     }
+    case NOTIFICATION_CATEGORIES.PROJECT_DRIVER:
+      // Project driver → the one person the change concerns (the new DRI).
+      return Promise.resolve([input.subject.recipientUserId]);
     case NOTIFICATION_CATEGORIES.POSITION_ASSIGNED: {
       // Position assigned → the owner of each newly added agent holder, once.
       const ids = Array.from(new Set(input.subject.addedHolderUserIds));

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { onDriChange } from "~/server/services/projectDriver/onDriChange";
 import { PILLAR_CATEGORY } from "~/types/tag";
 import { syncProjectCeremonies } from "~/server/services/ceremonies/projectCeremonies";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
@@ -642,7 +643,7 @@ export const projectRouter = createTRPCRouter({
       // already-completed project).
       const priorProject = await ctx.db.project.findUnique({
         where: { id },
-        select: { status: true, workspaceId: true },
+        select: { status: true, workspaceId: true, driId: true },
       });
 
       // A product can only be linked to a project in the same workspace.
@@ -721,6 +722,11 @@ export const projectRouter = createTRPCRouter({
         }
         return row;
       });
+
+      // A new DRI turns the project driver off (feature "Project driver").
+      if (driId !== undefined && priorProject && (driId ?? null) !== priorProject.driId) {
+        await onDriChange(ctx.db, { projectId: id, previousDriId: priorProject.driId, newDriId: driId ?? null });
+      }
 
       // Record a milestone activity event when a project is newly completed.
       // Fire-and-forget: recordActivity never throws, and a null workspaceId is
