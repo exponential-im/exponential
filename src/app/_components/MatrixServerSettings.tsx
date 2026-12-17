@@ -16,6 +16,7 @@ import { useDisclosure } from "@mantine/hooks";
 import { IconAlertTriangle, IconServer } from "@tabler/icons-react";
 import { MatrixRoomPicker } from "~/app/_components/matrix/MatrixRoomPicker";
 import { MatrixRoomBinding } from "~/app/_components/matrix/MatrixRoomBinding";
+import { MatrixAssistantLink } from "~/app/_components/matrix/MatrixAssistantLink";
 import { Panel } from "~/app/_components/ui";
 import { useState } from "react";
 import { api } from "~/trpc/react";
@@ -153,6 +154,19 @@ export function MatrixServerSettings({
             switch decisions off.
           </Text>
           <MatrixRoomBinding workspaceId={workspace.id} projectId={null} kind="decision" />
+        </Panel>
+      )}
+
+      {servers.length > 0 && (
+        <Panel radius="md" padding="sm" className="flex flex-col gap-1">
+          <Text size="sm" fw={600} className="text-text-primary">
+            Ask Zoe in a room
+          </Text>
+          <Text size="xs" className="text-text-muted">
+            A person who mentions @zoe in this room gets an answer from their own Assistant, in
+            the same thread. A project can link its own room instead.
+          </Text>
+          <MatrixAssistantLink workspaceId={workspace.id} projectId={null} />
         </Panel>
       )}
 

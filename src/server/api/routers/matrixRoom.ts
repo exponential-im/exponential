@@ -34,6 +34,11 @@ import { resolveMatrixDestination } from "~/server/services/matrix/resolveMatrix
 import { getMatrixClientForServer } from "~/server/services/matrix/matrixServer";
 import { lookupMemberMxids } from "~/server/services/matrix/memberMxids";
 import { reportHandledError } from "~/lib/reportHandledError";
+import {
+  disableAssistantLink,
+  getAssistantLink,
+  setAssistantLink,
+} from "~/server/services/matrixRoomRelay/assistantLink";
 
 /** Which producer's content a binding carries. Defaults to the pre-`kind` meaning. */
 const kindSchema = z.enum(OUTBOUND_KINDS).default(DEFAULT_OUTBOUND_KIND);
@@ -425,5 +430,59 @@ export const matrixRoomRouter = createTRPCRouter({
         },
       });
       return { removed: count };
+    }),
+
+  // ─── Assistant link (Matrix room relay, ADR-0094) ────────────────────────
+  // An inbound row, kind "assistant": a @zoe mention in this room goes to the
+  // sender's own Assistant, and the thread is saved in this scope. Who may
+  // change it is who may bind the scope's rooms (`assertCanBind`).
+
+  /** The room this scope's threads with a mention come from, and the scope's name for the privacy text. */
+  getAssistantLink: protectedProcedure
+    .input(z.object({ workspaceId: z.string(), projectId: z.string().nullable().optional() }))
+    .query(async ({ ctx, input }) => {
+      const membership = await getWorkspaceMembership(ctx.db, ctx.session.user.id, input.workspaceId);
+      if (!membership) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "You are not a member of this workspace." });
+      }
+      const projectId = input.projectId ?? null;
+      const [link, scope] = await Promise.all([
+        getAssistantLink(ctx.db, { workspaceId: input.workspaceId, projectId }),
+        projectId
+          ? ctx.db.project.findFirst({ where: { id: projectId, workspaceId: input.workspaceId }, select: { name: true } })
+          : ctx.db.workspace.findUnique({ where: { id: input.workspaceId }, select: { name: true } }),
+      ]);
+      return { link, scopeName: scope?.name ?? null };
+    }),
+
+  /** Turn the relay on for a room, saving its threads in this scope. */
+  setAssistantLink: humanOnlyProcedure
+    .input(
+      z.object({
+        workspaceId: z.string(),
+        projectId: z.string().nullable().optional(),
+        roomId: z.string().regex(/^!\S+:\S+$/, "Choose a Matrix room"),
+        roomName: z.string().max(200).nullable().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const projectId = input.projectId ?? null;
+      await assertCanBind(ctx.db, ctx.session.user.id, input.workspaceId, projectId);
+      return setAssistantLink(ctx.db, {
+        workspaceId: input.workspaceId,
+        projectId,
+        roomId: input.roomId,
+        roomName: input.roomName ?? null,
+        userId: ctx.session.user.id,
+      });
+    }),
+
+  /** Turn the relay off for this scope's room. The Room Actions made so far stay. */
+  disableAssistantLink: humanOnlyProcedure
+    .input(z.object({ workspaceId: z.string(), projectId: z.string().nullable().optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const projectId = input.projectId ?? null;
+      await assertCanBind(ctx.db, ctx.session.user.id, input.workspaceId, projectId);
+      return { disabled: await disableAssistantLink(ctx.db, { workspaceId: input.workspaceId, projectId }) };
     }),
 });
