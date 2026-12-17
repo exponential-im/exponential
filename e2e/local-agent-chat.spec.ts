@@ -124,7 +124,7 @@ test("a turn is answered on this device, and the header says so", async ({ page 
   });
 
   const drawer = await openDrawer(page);
-  await expect(drawer.getByTestId("zoe-brain")).toHaveText(`${FAKE_CLI_NAME} on ${DEVICE} ·`, {
+  await expect(drawer.getByTestId("chat-brain")).toHaveText("On this Mac · Sonnet", {
     timeout: FIRST_PAINT_TIMEOUT,
   });
   await say(page, "Add a comment to the action");
@@ -183,7 +183,7 @@ test("another device shows the conversation read-only", async ({ page }) => {
   // A browser: no desktop shell at all.
   const drawer = await openStoredConversation(page);
   await expect(drawer.getByText(`Continue on ${DEVICE}`)).toBeVisible();
-  await expect(drawer.getByTestId("zoe-brain")).toHaveText("Read-only ·");
+  await expect(drawer.getByTestId("chat-brain")).toHaveText("Read-only");
   await expect(page.getByPlaceholder("Ask anything")).toHaveCount(0);
   await attach(page, "read-only");
 
@@ -363,7 +363,18 @@ test("every other case is hosted, and the header says so", async ({ page }) => {
   );
 
   const drawer = await openDrawer(page);
-  await expect(drawer.getByTestId("zoe-brain")).toHaveText("Hosted ·", { timeout: FIRST_PAINT_TIMEOUT });
+  await expect(drawer.getByTestId("chat-brain")).toHaveText("Hosted · Mac unavailable", {
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+  await drawer.getByTestId("chat-brain").hover();
+  await expect(page.getByRole("tooltip")).toContainText("not one of your Assistant's keys");
+  await expect(page.getByRole("tooltip")).toHaveCSS("opacity", "1");
+  await attach(page, "hosted-instead");
+  // The narrow drawer keeps the first word and the colour.
+  await drawer.getByRole("button", { name: "Size S" }).click();
+  await expect(drawer.getByTestId("chat-brain")).toHaveText("Hosted");
+  await attach(page, "hosted-instead-narrow");
+  await drawer.getByRole("button", { name: "Size M" }).click();
   await say(page, "Hello");
 
   await expect(drawer.getByText("Hosted answer.")).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
@@ -387,10 +398,10 @@ test("wiki chat runs on this device when the person picks that, and is not store
 
   // Hosted stays the first choice.
   await picker.first().click();
-  await expect(drawer.getByTestId("zoe-brain")).toHaveText("Hosted ·");
+  await expect(drawer.getByTestId("chat-brain")).toHaveText("Hosted");
   await drawer.getByRole("button", { name: "Change agent" }).click();
   await picker.last().click();
-  await expect(drawer.getByTestId("zoe-brain")).toHaveText(`${FAKE_CLI_NAME} on ${DEVICE} ·`);
+  await expect(drawer.getByTestId("chat-brain")).toHaveText("On this Mac · Sonnet");
 
   await say(page, "What is the capital of France?");
   await expect(drawer.getByText("The capital of France is Paris.")).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
@@ -426,7 +437,7 @@ test("the full-page chat is answered on this device too", async ({ page }) => {
   await installLocalAgentShell(page, { keyId, deviceName: DEVICE });
 
   await page.goto(`/w/${fixture.workspaceSlug}/agent`);
-  await expect(page.getByTestId("agent-chat-brain")).toHaveText(` · ${FAKE_CLI_NAME} on ${DEVICE}`, {
+  await expect(page.getByRole("button", { name: /Active agent/ }).getByTestId("chat-brain")).toHaveText("On this Mac · Sonnet", {
     timeout: FIRST_PAINT_TIMEOUT,
   });
   await say(page, "What is the capital of France?");

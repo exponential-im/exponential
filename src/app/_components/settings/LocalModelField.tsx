@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { Select, Stack, TextInput } from '@mantine/core';
+import { LOCAL_MODELS } from '~/lib/localModels';
 
 /** Matches `assistant.update`'s `localModel` limit. */
 const MODEL_MAX = 200;
@@ -10,22 +11,9 @@ const MODEL_MAX = 200;
 const CLI_DEFAULT = '__cli_default__';
 const OTHER = '__other__';
 
-/**
- * Claude Code's own short names. Each one means the newest version that the
- * installed CLI knows, so this list does not age with every release. It is a
- * shortcut, not a check: the CLI vendor decides which models exist, and
- * "Other" takes any name (ADR-0091).
- */
-const MODELS = [
-  { value: 'haiku', label: 'Haiku' },
-  { value: 'sonnet', label: 'Sonnet' },
-  { value: 'opus', label: 'Opus' },
-  { value: 'fable', label: 'Fable' },
-];
-
 const OPTIONS = [
   { value: CLI_DEFAULT, label: 'CLI default' },
-  ...MODELS,
+  ...LOCAL_MODELS,
   { value: OTHER, label: 'Other…' },
 ];
 
@@ -47,7 +35,7 @@ export function LocalModelField({ value, isSaving, onSave }: LocalModelFieldProp
   /** What the owner typed and has not saved. Null shows the stored name. */
   const [draft, setDraft] = useState<string | null>(null);
 
-  const isStoredOther = value !== null && !MODELS.some((model) => model.value === value);
+  const isStoredOther = value !== null && !LOCAL_MODELS.some((model) => model.value === value);
   const showOther = isPickingOther || isStoredOther;
 
   const save = async (next: string | null) => {
