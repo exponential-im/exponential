@@ -130,4 +130,31 @@ export const oauthConnectionRouter = createTRPCRouter({
 
       return { redirectTo: authorizeSuccessRedirect(request.redirectUri, code.secret, request.state) };
     }),
+
+  /**
+   * Disconnect one of the person's connections (Agent PRD, D11): delete its
+   * tokens and codes and mark it disconnected, so the client's next request
+   * gets a 401. The agent and its workspaces stay, so its past work keeps its
+   * author and a reconnect reuses it; deleting the agent is a separate action.
+   * Works whatever `MCP_OAUTH_MODE` is: switching OAuth off must not leave a
+   * connection no one can cut.
+   */
+  disconnect: humanOnlyProcedure
+    .input(z.object({ connectionId: z.string().min(1).max(64) }))
+    .mutation(async ({ ctx, input }) => {
+      const connection = await ctx.db.oAuthConnection.findFirst({
+        where: { id: input.connectionId, ownerId: ctx.session.user.id },
+        select: { id: true },
+      });
+      if (!connection) throw new TRPCError({ code: "NOT_FOUND", message: "Connection not found" });
+
+      await ctx.db.$transaction(async (tx) => {
+        // Under the connection's lock, so a refresh in flight can't add a pair after the delete.
+        await lockConnection(tx, connection.id);
+        await tx.oAuthToken.deleteMany({ where: { connectionId: connection.id } });
+        await tx.oAuthAuthorizationCode.deleteMany({ where: { connectionId: connection.id } });
+        await tx.oAuthConnection.update({ where: { id: connection.id }, data: { disconnectedAt: new Date() } });
+      });
+      return { disconnected: true };
+    }),
 });

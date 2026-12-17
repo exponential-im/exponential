@@ -302,3 +302,60 @@ describe("oauthConnection.approve when the client connected before", () => {
     expect(db.oAuthConnection.update).not.toHaveBeenCalled();
   });
 });
+
+describe("oauthConnection.disconnect", () => {
+  const disconnect = (opts: { isAdmin?: boolean; tokenType?: string } = {}) =>
+    caller(opts).oauthConnection.disconnect({ connectionId: "conn-1" });
+
+  beforeEach(() => {
+    db.oAuthConnection.findFirst.mockResolvedValue({ id: "conn-1" } as never);
+  });
+
+  it("deletes the connection's tokens and codes and marks it disconnected, under its lock", async () => {
+    await expect(disconnect()).resolves.toEqual({ disconnected: true });
+
+    expect(db.oAuthConnection.findFirst).toHaveBeenCalledWith({
+      where: { id: "conn-1", ownerId: PERSON },
+      select: { id: true },
+    });
+    expect(db.$queryRaw.mock.calls[0]?.slice(1)).toEqual(["conn-1"]);
+    expect(db.oAuthToken.deleteMany).toHaveBeenCalledWith({ where: { connectionId: "conn-1" } });
+    expect(db.oAuthAuthorizationCode.deleteMany).toHaveBeenCalledWith({ where: { connectionId: "conn-1" } });
+    expect(db.oAuthConnection.update).toHaveBeenCalledWith({
+      where: { id: "conn-1" },
+      data: { disconnectedAt: expect.any(Date) as unknown },
+    });
+    expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(db.oAuthToken.deleteMany.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it("keeps the agent and its workspaces, so a reconnect reuses it", async () => {
+    await disconnect();
+
+    expect(db.externalAgent.delete).not.toHaveBeenCalled();
+    expect(db.externalAgent.deleteMany).not.toHaveBeenCalled();
+    expect(db.workspaceUser.deleteMany).not.toHaveBeenCalled();
+    expect(db.oAuthConnection.delete).not.toHaveBeenCalled();
+  });
+
+  it("refuses another person's connection and writes nothing", async () => {
+    db.oAuthConnection.findFirst.mockResolvedValue(null);
+
+    await expectRefused(disconnect(), "NOT_FOUND");
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.oAuthToken.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an agent principal: an app can't disconnect itself or another", async () => {
+    db.user.findUnique.mockResolvedValue({ isAgent: true } as never);
+    db.externalAgent.findUnique.mockResolvedValue({ id: "agent-x", ownerId: "owner" } as never);
+
+    await expectRefused(disconnect({ tokenType: "agent-key" }), "FORBIDDEN");
+    expect(db.oAuthToken.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("works with MCP_OAUTH_MODE=off, so switching OAuth off never strands a connection", async () => {
+    envOverrides.MCP_OAUTH_MODE = "off";
+
+    await expect(disconnect()).resolves.toEqual({ disconnected: true });
+  });
+});

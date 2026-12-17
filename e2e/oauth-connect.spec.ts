@@ -68,7 +68,10 @@ async function exchangeAndListTools(
 }
 
 test.describe("Connect an MCP client with OAuth", () => {
-  test("approving creates an agent named after the client, and its token lists tools", async ({ page, request }) => {
+  test("approving creates an agent named after the client, its token lists tools, and Disconnect cuts it off", async ({
+    page,
+    request,
+  }) => {
     const clientName = `E2E OAuth client ${Date.now()}`;
     const { clientId, verifier, callback } = await startConnecting(page, request, clientName);
 
@@ -90,7 +93,7 @@ test.describe("Connect an MCP client with OAuth", () => {
     const code = redirect.searchParams.get("code") ?? "";
     expect(code).toMatch(/^exp_oac_/);
 
-    const { tools } = await exchangeAndListTools(request, { clientId, verifier, code });
+    const { accessToken, tools } = await exchangeAndListTools(request, { clientId, verifier, code });
     expect(tools.status()).toBe(200);
     const listed = (await tools.json()) as { result?: { tools?: unknown[] } };
     expect(listed.result?.tools?.length ?? 0).toBeGreaterThan(0);
@@ -105,6 +108,18 @@ test.describe("Connect an MCP client with OAuth", () => {
     await expect(card.getByText("Connected with OAuth")).toHaveCount(2);
     await expect(card.getByText(/· connected .* · last used /)).toBeVisible();
     await card.screenshot({ path: test.info().outputPath("agent-card-connected.png") });
+
+    // Disconnect: the app's next call is refused, and the agent stays.
+    await card.getByRole("button", { name: `Disconnect ${clientName}` }).click();
+    await expect(card.getByText(/· disconnected /)).toBeVisible();
+    await expect(card.getByText("Connected with OAuth")).toHaveCount(1); // the section, no badge
+    const afterDisconnect = await request.post("/api/mcp", {
+      headers: { authorization: `Bearer ${accessToken}`, accept: "application/json, text/event-stream" },
+      data: { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    });
+    expect(afterDisconnect.status()).toBe(401);
+    await card.screenshot({ path: test.info().outputPath("agent-card-disconnected.png") });
+
     await card.getByRole("button", { name: /Delete agent/ }).click();
     await expect(page.getByText(clientName)).toHaveCount(0);
   });

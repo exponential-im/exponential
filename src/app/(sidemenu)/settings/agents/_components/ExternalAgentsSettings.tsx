@@ -130,6 +130,12 @@ export function ExternalAgentsSettings() {
       notifications.show({ title: 'Could not revoke key', message: error.message, color: 'red' }),
   });
 
+  const disconnect = api.oauthConnection.disconnect.useMutation({
+    onSuccess: async () => invalidate(),
+    onError: (error) =>
+      notifications.show({ title: 'Could not disconnect', message: error.message, color: 'red' }),
+  });
+
   const grantWorkspaces = api.externalAgent.grantWorkspaces.useMutation({
     onSuccess: async () => {
       closeGrantModal();
@@ -400,6 +406,24 @@ export function ExternalAgentsSettings() {
                             }`}
                       </Text>
                     </Text>
+                    {!connection.disconnectedAt && (
+                      <Tooltip
+                        label="Signs the app out: its next request fails. The agent and its workspaces stay, and the app can connect again."
+                        multiline
+                        w={280}
+                      >
+                        <Button
+                          size="compact-xs"
+                          variant="subtle"
+                          color="red"
+                          onClick={() => disconnect.mutate({ connectionId: connection.id })}
+                          loading={disconnect.isPending && disconnect.variables?.connectionId === connection.id}
+                          aria-label={`Disconnect ${connection.clientName}`}
+                        >
+                          Disconnect
+                        </Button>
+                      </Tooltip>
+                    )}
                   </Group>
                 ))}
               </Stack>
