@@ -80,8 +80,18 @@ export default function AssistantSettingsPage() {
     setInstructions(assistant?.instructions ?? '');
     setUserContext(assistant?.userContext ?? '');
     setDescription(assistant?.externalAgent.description ?? '');
-    setLocalModel(assistant?.externalAgent.localModel ?? '');
   }, [assistant]);
+
+  // The Model field follows the stored value while the owner has not edited
+  // it, so a change made in another tab or device shows here and a blur can
+  // never write an old value back over it. An edit in progress is kept.
+  const serverLocalModel = assistant?.externalAgent.localModel ?? '';
+  const syncedLocalModel = useRef('');
+  useEffect(() => {
+    const previous = syncedLocalModel.current;
+    syncedLocalModel.current = serverLocalModel;
+    setLocalModel((current) => (current === previous ? serverLocalModel : current));
+  }, [serverLocalModel]);
 
   const createMutation = api.assistant.create.useMutation({
     onSuccess: () => {
@@ -125,7 +135,7 @@ export default function AssistantSettingsPage() {
   const saveLocalModel = () => {
     if (!assistant) return;
     const next = localModel.trim();
-    if (next === (assistant.externalAgent.localModel ?? '')) return;
+    if (next === serverLocalModel) return;
     localModelMutation.mutate({ id: assistant.id, localModel: next === '' ? null : next });
   };
   const [runnerSecret, setRunnerSecret] = useState<string | null>(null);
