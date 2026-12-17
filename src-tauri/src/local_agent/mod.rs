@@ -242,6 +242,7 @@ impl Shared {
         turn: ChatTurn,
         page_url: &str,
         emit: impl Fn(ChatEvent) + Send + 'static,
+        wiki_changed: impl Fn() + Send + 'static,
     ) -> Result<(), String> {
         let Some(key) = self.current_key() else {
             return Err("this device holds no runner key".to_owned());
@@ -273,6 +274,7 @@ impl Shared {
                 key_id: &key.key_id,
                 runner_key: &key.secret,
                 wiki: shared.wiki.as_ref(),
+                wiki_changed: &wiki_changed,
                 work_root: &shared.work_root,
                 clock: &SystemClock,
                 quitting: &|| shared.is_quitting(),
@@ -375,11 +377,13 @@ pub fn local_agent_chat_turn(
     let page_url = window.url().map_err(|e| e.to_string())?;
     let app = window.app_handle().clone();
     let turn_id = turn.turn_id.clone();
-    agent.0.start_chat_turn(turn, page_url.as_str(), move |event| {
+    let wiki_app = app.clone();
+    let emit = move |event| {
         if let Err(e) = app.emit(chat::CHAT_EVENT, ChatPayload { turn_id: turn_id.clone(), event }) {
             eprintln!("[local-agent] could not tell the page about a turn: {e}");
         }
-    })
+    };
+    agent.0.start_chat_turn(turn, page_url.as_str(), emit, move || wiki::notify(&wiki_app, "commit", None))
 }
 
 /// Whether a session of the CLI on this device has this conversation. The page
@@ -816,7 +820,7 @@ mod tests {
     /// Start a turn on the page's site. The events arrive on the receiver.
     fn start_turn(shared: &Arc<Shared>, page_url: &str) -> Result<std::sync::mpsc::Receiver<ChatEvent>, String> {
         let (sender, events) = std::sync::mpsc::channel();
-        shared.start_chat_turn(chat_turn("conv_1"), page_url, move |event| drop(sender.send(event)))?;
+        shared.start_chat_turn(chat_turn("conv_1"), page_url, move |event| drop(sender.send(event)), || {})?;
         Ok(events)
     }
 

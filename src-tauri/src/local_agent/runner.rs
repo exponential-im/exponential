@@ -30,7 +30,7 @@ use super::notify::{self, Notifier};
 use super::run_api::{
     clip, ApiError, ClaimedRun, FinishInput, FinishStatus, RunApi, MAX_ERROR_CHARS, MAX_SUMMARY_CHARS,
 };
-use crate::wiki_mcp::{self, WikiServer};
+use crate::wiki_mcp::{self, Access, WikiServer};
 
 /// The name the session knows the app's MCP server by.
 pub const MCP_SERVER_NAME: &str = "exponential";
@@ -475,7 +475,7 @@ fn turn_request(context: &RunContext<'_>, run: &ClaimedRun, dirs: &WorkDirs) -> 
     ];
     let mut mcp_servers = vec![app_server(context.instance_url, context.runner_key, run_headers)];
     // Asked for each run: the owner can create the wiki while the app is open.
-    if let Some(server) = context.wiki.and_then(wiki_server) {
+    if let Some(server) = context.wiki.and_then(|wiki| wiki_server(wiki, Access::ReadOnly)) {
         mcp_servers.push(server);
         system_prompt = format!("{system_prompt}\n\n{WIKI_RULE}");
     }
@@ -506,9 +506,10 @@ pub(super) fn app_server(instance_url: &str, runner_key: &str, more_headers: Vec
     }
 }
 
-/// The local wiki, for the session to read. `None` when there is no wiki yet.
-pub(super) fn wiki_server(wiki: &WikiServer) -> Option<McpServer> {
-    let (command, args) = wiki.read_only_command()?;
+/// The local wiki, for the session to read, and to write where the owner drives
+/// it. `None` when there is no wiki yet.
+pub(super) fn wiki_server(wiki: &WikiServer, access: Access) -> Option<McpServer> {
+    let (command, args) = wiki.command(access)?;
     Some(McpServer {
         name: wiki_mcp::SERVER_NAME.to_owned(),
         // The wiki informs the work. A session can do without it.

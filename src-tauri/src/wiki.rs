@@ -19,7 +19,7 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 
@@ -193,6 +193,12 @@ pub fn resolve(root: &Path, rel: &str) -> WikiResult<PathBuf> {
         if probe.exists() {
             break probe;
         }
+        // A link that leads to nothing. Its name is taken, so the walk would
+        // pass it and judge the folder it is in, and a write would then create
+        // the file the link names, wherever that is.
+        if probe.symlink_metadata().is_ok() {
+            return Err(WikiError::OutsideWiki);
+        }
         if probe == canonical_root {
             return Err(WikiError::OutsideWiki);
         }
@@ -324,18 +330,38 @@ pub fn list_pages(root: &Path) -> WikiResult<Vec<WikiPage>> {
     Ok(pages)
 }
 
-/// Whether an existing path is a page, or a folder that can hold pages, once
-/// every link in it is followed. A link out of the wiki is not, and neither is
-/// one to a hidden file: `.git/config` can hold a credential, and a link named
-/// `alias.md` would otherwise open it.
-pub fn leads_to_wiki_content(root: &Path, rel: &str) -> bool {
-    let (Ok(path), Ok(root)) = (resolve(root, rel), root.canonicalize()) else { return false };
-    let Ok(real) = path.canonicalize() else { return false };
-    let Ok(inside) = real.strip_prefix(&root) else { return false };
-    let hidden = inside
+/// Where a path really leads once every link in it is followed, relative to the
+/// real root. The last parts of it need not exist yet. `None` for a path that
+/// leads out of the wiki, and for one that leads to a hidden file or folder:
+/// `.git/config` can hold a credential, and a link named `alias.md` would
+/// otherwise open it.
+fn real_place(root: &Path, rel: &str) -> Option<PathBuf> {
+    let path = resolve(root, rel).ok()?;
+    let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
+    let to_come = path.strip_prefix(existing).ok()?;
+    let real = existing.canonicalize().ok()?;
+    let inside = real.strip_prefix(root.canonicalize().ok()?).ok()?;
+    let place: PathBuf = inside.components().chain(to_come.components()).collect();
+    let hidden = place
         .components()
         .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.')));
-    !hidden && (real.is_dir() || real.extension().is_some_and(|e| e == "md"))
+    (!hidden).then_some(place)
+}
+
+fn is_named_as_page(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "md")
+}
+
+/// Whether an existing path is a page, or a folder that can hold pages.
+pub fn leads_to_wiki_content(root: &Path, rel: &str) -> bool {
+    let Some(real) = real_place(root, rel).map(|place| root.join(place)) else { return false };
+    real.is_dir() || (real.exists() && is_named_as_page(&real))
+}
+
+/// Whether a page can be written at a path: there is a page there, or nothing
+/// yet. Judged by the real file, as `leads_to_wiki_content` does.
+pub fn can_hold_page(root: &Path, rel: &str) -> bool {
+    real_place(root, rel).is_some_and(|place| is_named_as_page(&place) && !root.join(place).is_dir())
 }
 
 fn collect_pages(root: &Path, dir: &Path, out: &mut Vec<WikiPage>) -> WikiResult<()> {
@@ -823,6 +849,17 @@ pub fn wiki_commit_turn(
 }
 
 pub fn commit_turn(root: &Path, message: &str) -> WikiResult<CommitResult> {
+    // Two conversations can end at the same time, and git refuses the second
+    // of two commits that overlap.
+    static COMMITTING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = COMMITTING.lock().unwrap_or_else(PoisonError::into_inner);
+
+    // A folder that lost its `.git` can sit inside another repository, and git
+    // would make the commit there.
+    if !root.join(".git").exists() {
+        git(root, &["init", "--quiet"])?;
+    }
+
     git(root, &["add", "-A"])?;
 
     // `diff --cached --quiet` exits non-zero exactly when something is staged.
@@ -1018,7 +1055,7 @@ pub struct WikiChanged {
 /// file three pages from the chat drawer and the list sitting next to it went
 /// on showing the old wiki until you clicked away and back. Best-effort by
 /// design: a failed notification must not fail the write it is reporting.
-fn notify(app: &tauri::AppHandle, kind: &str, path: Option<String>) {
+pub fn notify(app: &tauri::AppHandle, kind: &str, path: Option<String>) {
     use tauri::Emitter;
     let _ = app.emit(CHANGED_EVENT, WikiChanged { kind: kind.to_string(), path });
 }
@@ -1109,6 +1146,32 @@ mod tests {
         let wiki = TempWiki::new("blank");
         assert_eq!(resolve(&wiki.root, ""), Err(WikiError::BadPath));
         assert_eq!(resolve(&wiki.root, "   "), Err(WikiError::BadPath));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_link_to_a_file_that_is_not_there_yet() {
+        // A write would follow it and create that file, outside the wiki.
+        let wiki = TempWiki::new("dangling");
+        let outside = std::env::temp_dir().join("exp-wiki-test-dangling-target.md");
+        let _ = std::fs::remove_file(&outside);
+        std::os::unix::fs::symlink(&outside, wiki.root.join("later.md")).expect("symlink");
+
+        assert_eq!(write_page(&wiki.root, "later.md", "escaped"), Err(WikiError::OutsideWiki));
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn a_wiki_that_lost_its_history_is_not_committed_to_the_repository_around_it() {
+        let outer = TempWiki::new("outer-repo");
+        git(&outer.root, &["init", "--quiet"]).expect("git init");
+        let root = outer.root.join("wiki");
+        std::fs::create_dir_all(&root).expect("wiki folder");
+        write_page(&root, "page.md", "Text").expect("write");
+
+        assert!(commit_turn(&root, "File a page").expect("commit").committed);
+        assert!(root.join(".git").exists());
+        assert!(git(&outer.root, &["rev-parse", "HEAD"]).is_err(), "the repository around it has no commit");
     }
 
     #[test]

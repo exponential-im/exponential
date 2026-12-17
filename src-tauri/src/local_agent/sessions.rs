@@ -69,7 +69,7 @@ impl ChatSessions {
         change(&mut held);
         // Not a reason to fail a turn: the answer is there, only the next
         // start of the app will not know the session.
-        if let Err(e) = write_whole(&self.file, &*held) {
+        if let Err(e) = write_whole(&self.file, &held) {
             eprintln!("[local-agent] could not keep the list of conversations: {e}");
         }
     }

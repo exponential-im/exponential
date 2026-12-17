@@ -130,25 +130,33 @@ Three rules the code keeps:
 - The CLI process does not outlive the app. Quitting stops it and sends no
   `finish`: the app's sweep ends the run.
 
-### How a run reads the wiki
+### How a session uses the wiki
 
 The shell binary has a second mode, which opens no window and serves the wiki as
 an MCP server on stdin and stdout (`src/wiki_mcp.rs`):
 
 ```bash
-exponential-beta --wiki-mcp --read-only --root /full/path/to/wiki
+exponential-beta --wiki-mcp --read-only --root /full/path/to/wiki    # an assigned run
+exponential-beta --wiki-mcp --read-write --root /full/path/to/wiki   # a conversation
 ```
 
-The runner puts this command in each run's MCP config, and the CLI starts it. A
-device without a wiki folder gets no wiki tools, and a run never creates one.
+The shell puts this command in the session's MCP config, and the CLI starts it. A
+device without a wiki folder gets no wiki tools, and a session never creates one.
 
-- The tools are `wiki_list_pages`, `wiki_search` and `wiki_read_page`. There is
-  no write tool, and the mode does not start without `--read-only`.
-- A session reads pages only. `.git/config` is inside the folder and can hold a
-  credential, so hidden files and files that are not markdown are refused.
-  A link is judged by the file it leads to, in all three tools.
-- The transcript that goes to the app names the page that was read. It never
-  carries the text of the tool's answer (`src/local_agent/events.rs`).
+- The tools are `wiki_list_pages`, `wiki_search` and `wiki_read_page`. Only a
+  conversation that the owner drives also gets `wiki_write_page`,
+  `wiki_rename_page` and `wiki_delete_page`. In a run these do not exist. The
+  mode does not start without one of the two flags.
+- A session reads and writes pages only. `.git/config` is inside the folder and
+  can hold a credential, and git runs what is in `.git/hooks`. So hidden files
+  and files that are not markdown are refused. A link is judged by the file it
+  leads to, in every tool. A link that leads to nothing is refused.
+- Everything one turn wrote is one commit, named after what the owner asked. The
+  shell makes it when the turn ends, also when the turn failed or was stopped
+  (`src/local_agent/chat.rs`). Like every wiki commit, it takes in whatever else
+  changed in the folder by then.
+- The transcript that a run sends to the app names the page that was read. It
+  never carries the text of the tool's answer (`src/local_agent/events.rs`).
 - The session is told never to quote the wiki where other people can read it.
   Nothing enforces that: a comment is not checked for wiki text.
 - What a session reads goes to the CLI's vendor, as everything in a session does.
