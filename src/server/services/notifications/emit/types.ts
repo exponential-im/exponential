@@ -35,6 +35,20 @@ export interface PositionAssignedSubject {
 }
 
 /**
+ * Project driver: a change the DRI must know about. V1: `dri_changed`, sent to
+ * the new DRI, who can turn the driver on again.
+ */
+export interface ProjectDriverSubject {
+  projectId: string;
+  /** The one person told. */
+  recipientUserId: string;
+  reason: "dri_changed";
+  previousDriId: string | null;
+  /** ISO time of the change, fixed when it happened: the dedupe key's event id. */
+  changedAt: string;
+}
+
+/**
  * Assignment: the item and the users just assigned to it. The item is an
  * action (V1) or a ticket; exactly one of `actionId` / `ticketId` is set, and
  * the content builder and access gate branch on which.
@@ -301,6 +315,10 @@ export type EmitNotificationInput = {
   | {
       category: typeof NOTIFICATION_CATEGORIES.DECISION_APPROVAL;
       subject: DecisionApprovalSubject;
+    }
+  | {
+      category: typeof NOTIFICATION_CATEGORIES.PROJECT_DRIVER;
+      subject: ProjectDriverSubject;
     }
 );
 

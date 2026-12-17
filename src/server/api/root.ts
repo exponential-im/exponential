@@ -94,6 +94,7 @@ import { blogCommentRouter } from "./routers/blogComment";
 import { goalCommentRouter } from "./routers/goalComment";
 import { goalUpdateRouter } from "./routers/goalUpdate";
 import { projectUpdateRouter } from "./routers/projectUpdate";
+import { projectDriverRouter } from "./routers/projectDriver";
 import { goalActivityRouter } from "./routers/goalActivity";
 import { crmApiRouter } from "./routers/crmApi";
 // Plugin system
@@ -211,6 +212,7 @@ export const appRouter = createTRPCRouter({
   goalComment: goalCommentRouter,
   goalUpdate: goalUpdateRouter,
   projectUpdate: projectUpdateRouter,
+  projectDriver: projectDriverRouter,
   goalActivity: goalActivityRouter,
   crmApi: crmApiRouter,
   auth: authRouter,

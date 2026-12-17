@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { notifyDriChanged, turnDriverOff } from "~/server/services/projectDriver/onDriChange";
 import { PILLAR_CATEGORY } from "~/types/tag";
 import { syncProjectCeremonies } from "~/server/services/ceremonies/projectCeremonies";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
@@ -642,7 +643,7 @@ export const projectRouter = createTRPCRouter({
       // already-completed project).
       const priorProject = await ctx.db.project.findUnique({
         where: { id },
-        select: { status: true, workspaceId: true },
+        select: { status: true, workspaceId: true, driId: true },
       });
 
       // A product can only be linked to a project in the same workspace.
@@ -677,6 +678,9 @@ export const projectRouter = createTRPCRouter({
       // project row and its meetings move together or not at all.
       const movesWorkspace =
         workspaceId !== undefined && workspaceId !== (priorProject?.workspaceId ?? null);
+      const driChanged =
+        driId !== undefined && priorProject != null && (driId ?? null) !== priorProject.driId;
+      let driverOffForNewDri = false;
       const updated = await ctx.db.$transaction(async (tx) => {
         const row = await tx.project.update({
           where: { id },
@@ -719,8 +723,20 @@ export const projectRouter = createTRPCRouter({
         if (movesWorkspace) {
           await rehomeProjectMeetings(tx, { projectId: id, workspaceId: row.workspaceId ?? null });
         }
+        // A new DRI, a move to another workspace, or the project no longer
+        // being active turns the project driver off in this same transaction
+        // (feature "Project driver").
+        if (driChanged) {
+          driverOffForNewDri = await turnDriverOff(tx, id, "dri_changed");
+        } else if (movesWorkspace || row.status !== "ACTIVE") {
+          await turnDriverOff(tx, id, "not_eligible");
+        }
         return row;
       });
+
+      if (driverOffForNewDri && priorProject) {
+        notifyDriChanged(ctx.db, { projectId: id, previousDriId: priorProject.driId, newDriId: driId ?? null });
+      }
 
       // Record a milestone activity event when a project is newly completed.
       // Fire-and-forget: recordActivity never throws, and a null workspaceId is

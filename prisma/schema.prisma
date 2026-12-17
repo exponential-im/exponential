@@ -85,6 +85,9 @@ model User {
   id                             String                          @id @default(cuid())
   name                           String?
   email                          String?                         @unique
+  projectDriversEnabled          ProjectDriver[]                 @relation("ProjectDriverEnabledBy")
+  projectDriverDesks             ProjectDriverDesk[]
+  driverQuestions                DriverQuestion[]
   emailVerified                  DateTime?
   image                          String?
   /// Opt-in vanity name for the Person page URL (`/people/<handle>`). Humans only, lowercase, unique across the install; freed at once when changed or cleared. Rules: `src/lib/personHandle.ts`.
@@ -641,6 +644,7 @@ model Workspace {
   id             String   @id @default(cuid())
   name           String
   slug           String   @unique
+  projectDriverDesks ProjectDriverDesk[]
   description    String?
   // Per-scope AI guidance ("Instructions" in the UI). Injected as DEMOTED
   // <user_data> context in the chat route, never as an authoritative system
@@ -1432,6 +1436,9 @@ model Action {
 
 
   decisionLinks DecisionLink[]
+  /// Set on the standing "Drive my projects" Action of a project driver desk.
+  driverDesk    ProjectDriverDesk?
+  driverWork    ProjectDriverWork[]
 
   @@index([projectId])
   @@index([createdById])
@@ -1641,6 +1648,10 @@ model Project {
 
   timeResolutionRules TimeResolutionRule[]
   pillarTags          ProjectTag[] // Pillars this project is filed under (ADR-0085)
+  /// Project driver (feature "Project driver"): its state, questions and work.
+  driver              ProjectDriver?
+  driverQuestions     DriverQuestion[]
+  driverWork          ProjectDriverWork[]
 
   @@index([name])
   @@index([status])
@@ -7283,4 +7294,106 @@ model CycleBriefExclusion {
 
   @@index([briefId])
   @@index([insightId])
+}
+
+// ─── Project driver (feature "Project driver") ──────────────────────────────
+
+/// The project driver's state for one project. The DRI turns it on; it stays
+/// off after the DRI changes until the new DRI turns it on again. The wake-up
+/// date is `Project.nextActionDate`, not a copy here.
+model ProjectDriver {
+  id              String           @id @default(cuid())
+  projectId       String           @unique
+  /// The DRI who turned it on.
+  enabledById     String
+  enabledAt       DateTime         @default(now())
+  enabled         Boolean          @default(true)
+  /// "dri_changed" | "allowance" | "not_eligible"; null while enabled.
+  pausedReason    String?
+  nextMove        String?          @db.Text
+  waitingOn       DriverWaitingOn?
+  waitingOnUserId String?
+  /// A party outside the workspace, e.g. "Infomaniak".
+  waitingOnText   String?
+  lastCheckedAt   DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  enabledBy User    @relation("ProjectDriverEnabledBy", fields: [enabledById], references: [id], onDelete: Cascade)
+
+  @@index([enabledById, enabled])
+}
+
+enum DriverWaitingOn {
+  DRI
+  MEMBER
+  OUTSIDE
+  ASSISTANT
+}
+
+/// One person's project check in one workspace: the standing Action
+/// "Drive my projects" and the daily claim.
+model ProjectDriverDesk {
+  id            String   @id @default(cuid())
+  /// The DRI.
+  userId        String
+  workspaceId   String
+  actionId      String   @unique
+  /// Local date "YYYY-MM-DD" in the DRI's time zone of the last started check: the claim.
+  lastCheckDate String?
+  failedDays    Int      @default(0)
+  createdAt     DateTime @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  action    Action    @relation(fields: [actionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+}
+
+/// A question for the DRI. `number` is per user and never reused (Q14).
+model DriverQuestion {
+  id             String               @id @default(cuid())
+  userId         String
+  number         Int
+  projectId      String
+  text           String               @db.Text
+  recommendation String               @db.Text
+  status         DriverQuestionStatus @default(OPEN)
+  answer         String?              @db.Text
+  timesShown     Int                  @default(0)
+  sourceRunId    String?
+  askedAt        DateTime             @default(now())
+  answeredAt     DateTime?
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, number])
+  @@index([userId, status])
+  @@index([projectId])
+}
+
+enum DriverQuestionStatus {
+  OPEN
+  ANSWERED
+  PARK_PROPOSED
+  PARKED
+  CANCELLED
+}
+
+/// A piece of work the driver started, for the daily and unreviewed limits.
+model ProjectDriverWork {
+  id        String   @id @default(cuid())
+  projectId String
+  actionId  String
+  runId     String?
+  startedAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  action  Action  @relation(fields: [actionId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, startedAt])
+  @@index([actionId])
 }
