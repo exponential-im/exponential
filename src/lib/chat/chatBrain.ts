@@ -75,7 +75,9 @@ export function chooseBrain(
 /** Why the CLI on this device does not answer, and what the owner can do. */
 function whyNotThisDevice({ driver, hasKey, keyRefused }: LocalAgentStatus): string {
   const hosted = "so Exponential's hosted agent answers.";
-  if (driver.state === 'not_installed') return `${driver.displayName} is not installed on this Mac, ${hosted}`;
+  if (driver.state === 'not_installed') {
+    return `${driver.displayName} is not installed on this Mac, ${hosted} Get it from Settings → AI assistant.`;
+  }
   if (driver.state === 'signed_out') {
     // The hint marks a command with backticks, for Settings.
     return `${driver.displayName} is signed out on this Mac, ${hosted} ${driver.signInHint.replaceAll('`', '')}`;
