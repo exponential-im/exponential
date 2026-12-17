@@ -137,8 +137,10 @@ Three rules the code keeps:
 ### A conversation
 
 When the Assistant runs on "My machine" and the CLI is ready, the Assistant drawer
-and the full-page chat answer through this device. The header says so ("Claude
-Code on <device>"), and says "Hosted" in every other case. The page asks for one
+and the full-page chat answer through this device. A badge in the header
+says so ("On this Mac · Sonnet"), and says "Hosted" in every other case. When the
+owner chose this Mac and it cannot answer, the badge is a warning, and its tooltip
+gives the reason. The page asks for one
 turn with `local_agent_chat_turn`, and what the session does comes back on the
 event `local-agent://chat` (`src/local_agent/chat.rs`).
 

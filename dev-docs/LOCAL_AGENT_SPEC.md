@@ -47,8 +47,9 @@ Agent-run time and an own-key `UsageEvent`.
 ## Slice 2 — the drawer on the local agent
 
 1. The drawer gets a second transport beside `/api/chat/stream`, chosen by the Assistant's
-   "Runs on" setting when the shell's driver is ready; elsewhere it uses Mastra. Header label:
-   "Claude Code on <device>" / "Hosted". Built in `src/lib/chat/chatBrain.ts` (who answers) and
+   "Runs on" setting when the shell's driver is ready; elsewhere it uses Mastra. Header badge
+   (`BrainBadge`): "On this Mac · <model>" / "Hosted", with a warning when the owner chose this
+   Mac and it cannot answer. Built in `src/lib/chat/chatBrain.ts` (who answers) and
    `streamLocalAgentChat.ts` (the transport). A turn that failed is not tried on the other brain.
 2. Transcripts are stored by the app as a thread kind that records device + CLI session id;
    the next turn on that device resumes the session, other devices show it read-only with

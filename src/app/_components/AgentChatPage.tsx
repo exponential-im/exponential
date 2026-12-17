@@ -9,7 +9,8 @@ import { useWorkspace } from '~/providers/WorkspaceProvider';
 import { useAiCapabilities } from '~/providers/AiCapabilitiesProvider';
 import { useChatBrain } from '~/hooks/useChatBrain';
 import { useConversationDevice } from '~/hooks/useConversationDevice';
-import { brainLabel, HOSTED_BRAIN } from '~/lib/chat/chatBrain';
+import { HOSTED_BRAIN } from '~/lib/chat/chatBrain';
+import { BrainBadge } from './agent/BrainBadge';
 import { messagesFromHistory } from '~/lib/chat/localConversation';
 import { AiNotConfiguredNote } from '~/app/_components/ai/AiNotConfiguredNote';
 import { Avatar, Menu } from '@mantine/core';
@@ -47,17 +48,11 @@ function AgentHeader({
                 : getInitials(activeAgentName)}
             </Avatar>
             <div className="flex flex-col items-start">
-              <span className="text-sm font-medium text-text-primary">
+              <span className="flex items-center gap-1.5 text-sm font-medium text-text-primary">
                 {activeAgentName}
+                <BrainBadge brain={brain} isReadOnly={isElsewhere} />
               </span>
-              <span className="text-xs text-text-muted">
-                Active agent
-                {isElsewhere ? (
-                  <span data-testid="agent-chat-brain"> · Read-only</span>
-                ) : (
-                  brain && <span data-testid="agent-chat-brain"> · {brainLabel(brain)}</span>
-                )}
-              </span>
+              <span className="text-xs text-text-muted">Active agent</span>
             </div>
             <IconChevronDown size={16} className="text-text-muted ml-2" />
           </button>

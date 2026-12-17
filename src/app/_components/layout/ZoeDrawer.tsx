@@ -32,7 +32,8 @@ import {
 import { api } from "~/trpc/react";
 import { reportHandledError } from "~/lib/reportHandledError";
 import { resolveChatWorkspaceId } from "~/lib/chat/chatWorkspace";
-import { brainLabel, HOSTED_BRAIN } from "~/lib/chat/chatBrain";
+import { HOSTED_BRAIN } from "~/lib/chat/chatBrain";
+import { BrainBadge } from "~/app/_components/agent/BrainBadge";
 import { messagesFromHistory } from "~/lib/chat/localConversation";
 import { useChatBrain, useDeviceBrain } from "~/hooks/useChatBrain";
 import { useConversationDevice } from "~/hooks/useConversationDevice";
@@ -312,13 +313,11 @@ function ZoeChatDrawer() {
                   <IconSparkles size={13} />
                 </span>
                 <span className="min-w-0">
-                  <div className={classes.zoeHeadTitle}>{activeAgentName}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`${classes.zoeHeadTitle} truncate`}>{activeAgentName}</span>
+                    <BrainBadge brain={brain} isReadOnly={isElsewhere} isCompact={drawerSize === "s" && !maximised} />
+                  </div>
                   <div className={`${classes.zoeHeadThread} truncate`}>
-                    {isElsewhere ? (
-                      <span data-testid="zoe-brain">Read-only · </span>
-                    ) : (
-                      brain && <span data-testid="zoe-brain">{brainLabel(brain)} · </span>
-                    )}
                     {conversationId ? "Resumed thread" : "New thread"}
                     {customAssistant && activeAgentName === customAssistant.name
                       ? " · your assistant"
