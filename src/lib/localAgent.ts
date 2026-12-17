@@ -42,6 +42,11 @@ export interface LocalAgentChatTurn {
   /** Made by the page; every event of the turn carries it. */
   turnId: string;
   conversationId: string;
+  /**
+   * The librarian of the local wiki gets the wiki's tools and none of the
+   * app's, and keeps no session: it is told the whole conversation each turn.
+   */
+  talkingTo: "assistant" | "wiki";
   message: string;
   systemPrompt: string;
   /** What was said before this message, oldest first. */

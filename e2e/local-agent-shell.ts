@@ -25,6 +25,8 @@ export interface FakeShellOptions {
   driverState?: "ready" | "signed_out" | "not_installed";
   /** The conversations a session on this device has, besides those it works itself. */
   holds?: string[];
+  /** This device has a local wiki. */
+  hasWiki?: boolean;
   /** The session each turn replays, in order; the last one repeats. */
   sessions?: RecordedSession[];
 }
@@ -38,7 +40,7 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
     (recorded[name] ?? []).map((event) => (event.type === "done" ? { ...event, keyId: options.keyId } : event)),
   );
   await page.addInitScript(
-    ({ status, sessions, holds }) => {
+    ({ status, sessions, holds, hasWiki }) => {
       const held = new Set(holds);
       const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
       const handlers = new Map<number, (message: unknown) => void>();
@@ -76,6 +78,8 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
                 void answer(turn.turnId);
                 return null;
               }
+              case "wiki_status":
+                return { root: "/Users/test/wiki", exists: hasWiki, git: hasWiki, pageCount: hasWiki ? 3 : 0 };
               case "local_agent_holds_conversation":
                 return held.has(String(args?.conversationId));
               default:
@@ -88,6 +92,7 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
     {
       sessions,
       holds: options.holds ?? [],
+      hasWiki: options.hasWiki ?? false,
       status: {
         driver: {
           state: options.driverState ?? "ready",
@@ -106,6 +111,7 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
 
 export interface SeenTurn {
   conversationId: string;
+  talkingTo: string;
   message: string;
   systemPrompt: string;
   history: { role: string; content: string; known: boolean }[];

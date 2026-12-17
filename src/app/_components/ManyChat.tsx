@@ -35,11 +35,12 @@ import { DraftDecisionsReviewCard } from './decisions/DraftDecisionsReviewCard';
 import { useAgentModal, type ChatMessage, type PageContext } from '~/providers/AgentModalProvider';
 import { useWorkspace } from '~/providers/WorkspaceProvider';
 import { trimByTokenBudget } from '~/lib/trim-conversation';
-import { classifyStreamError, describeStreamError } from '~/lib/chat/streamProtocol';
+import { classifyStreamError, describeStreamError, LocalAgentChatError } from '~/lib/chat/streamProtocol';
 import { reportHandledError } from '~/lib/reportHandledError';
 import { cardFromToolCalls } from '~/lib/chat/cardFromToolCalls';
 import { streamChatResponse, type ChatStreamUpdate } from '~/lib/chat/streamChatResponse';
 import { createLocalWikiStreamer, streamLocalWikiChat } from '~/lib/chat/streamLocalWikiChat';
+import { localWikiPrompt } from '~/lib/chat/localWikiPrompt';
 import { localTurnFrom, streamLocalAgentChat, type LocalAgentTurnRecord, type LocalTurnMessage } from '~/lib/chat/streamLocalAgentChat';
 import { LOCAL_AGENT_PLATFORM, localAgentSource, markTurnOnDevice } from '~/lib/chat/localConversation';
 import { HOSTED_BRAIN } from '~/lib/chat/chatBrain';
@@ -50,8 +51,10 @@ import { getLocalAgentBridge } from '~/lib/localAgent';
 import {
   LOCAL_WIKI_AGENT_ID,
   LOCAL_WIKI_AGENT_NAME,
+  LOCAL_WIKI_ON_DEVICE_AGENT_ID,
   buildWikiClientTools,
   getWikiBridge,
+  isLocalWikiAgent,
   type WikiStatus,
 } from '~/lib/localWiki';
 import { preprocessAgentMarkdown, linkifyBareUrls } from '~/lib/chat/agentMarkdown';
@@ -504,7 +507,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
 
   // Fetch the user's custom assistant (if configured)
   const { data: customAssistant } = api.assistant.getMine.useQuery();
-  const { resolveBrain, forgetBrain } = useChatBrain(customAssistant);
+  const { resolveBrain, resolveDeviceBrain, forgetBrain } = useChatBrain(customAssistant);
 
   // Use prop if provided, otherwise fall back to pageContext (auto-detected from current page)
   const projectId = projectIdProp ?? (pageContext?.data?.projectId as string | undefined);
@@ -704,7 +707,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
   // which is the state on every surface that isn't the Tauri shell, since there
   // is nothing to look at.
   const [wikiStatus, setWikiStatus] = useState<WikiStatus | undefined>(undefined);
-  const localWikiSelected = defaultAgentId === LOCAL_WIKI_AGENT_ID;
+  const localWikiSelected = isLocalWikiAgent(defaultAgentId);
 
   // Ask (without creating) whenever the librarian is selected. Re-checked on
   // selection rather than cached for the session, so deleting the wiki folder by
@@ -1337,7 +1340,7 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // Get agent name for display — use custom assistant name if active
       // The librarian is injected into the picker client-side (it only exists
       // where its tools can run), so it is deliberately absent from mastraAgents.
-      const agentName = targetAgentId === LOCAL_WIKI_AGENT_ID
+      const agentName = isLocalWikiAgent(targetAgentId)
         ? LOCAL_WIKI_AGENT_NAME
         : assistant && targetAgentId === 'assistantAgent'
         ? assistant.name
@@ -1461,28 +1464,40 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
       // Mastra directly and executes them here; routing it through
       // /api/chat/stream would both break the tools (that protocol is one-shot)
       // and put wiki content through Vercel, which is the thing we're avoiding.
-      const wikiBridge = targetAgentId === LOCAL_WIKI_AGENT_ID ? getWikiBridge() : null;
-      if (targetAgentId === LOCAL_WIKI_AGENT_ID && !wikiBridge) {
+      const wikiBridge = isLocalWikiAgent(targetAgentId) ? getWikiBridge() : null;
+      if (isLocalWikiAgent(targetAgentId) && !wikiBridge) {
         throw new Error('The local wiki is only available in the desktop app.');
       }
 
       // The Assistant answers on this device when its owner set that up and the
       // CLI is ready here (ADR-0091). Everyone else's turn, and every other
       // agent's, is hosted. There is no second attempt on the other brain: the
-      // header says which one answers, so it must be true.
-      const brain = targetAgentId === 'assistantAgent' ? await resolveBrain(assistant) : HOSTED_BRAIN;
+      // header says which one answers, so it must be true. Wiki chat is on the
+      // device when its owner picked that.
+      const isWikiOnDevice = targetAgentId === LOCAL_WIKI_ON_DEVICE_AGENT_ID;
+      const brain = isWikiOnDevice
+        ? await resolveDeviceBrain(assistant)
+        : targetAgentId === 'assistantAgent' ? await resolveBrain(assistant) : HOSTED_BRAIN;
+      if (!brain) throw new LocalAgentChatError('it is not ready. See Settings → Assistant.');
       const localAgent = brain.kind === 'local' ? getLocalAgentBridge() : null;
 
       const streamResult: ChatStreamUpdate & { turn?: LocalAgentTurnRecord } = brain.kind === 'local' && localAgent
         ? await (async () => {
-            const serverPrompt = await utils.assistant.getLocalChatPrompt.fetch(
-              { workspaceId: workspaceId ?? undefined, projectId, timezone: browserTimeZone() },
-              // It states the time, so it is asked for again each turn.
-              { staleTime: 0 },
-            );
+            const basePrompt = isWikiOnDevice
+              ? localWikiPrompt(new Date(), browserTimeZone())
+              : await utils.assistant.getLocalChatPrompt.fetch(
+                  { workspaceId: workspaceId ?? undefined, projectId, timezone: browserTimeZone() },
+                  // It states the time, so it is asked for again each turn.
+                  { staleTime: 0 },
+                );
             return streamLocalAgentChat(
               localAgent,
-              { conversationId, model: brain.model, ...localTurnFrom(coreMessages, serverPrompt) },
+              {
+                conversationId,
+                talkingTo: isWikiOnDevice ? 'wiki' : 'assistant',
+                model: brain.model,
+                ...localTurnFrom(coreMessages, basePrompt),
+              },
               { onUpdate: renderUpdate },
             );
           })()
@@ -1511,7 +1526,9 @@ export default function ManyChat({ initialMessages, githubSettings, buttons, pro
           })()
         : await streamChatResponse(streamPayload, { onUpdate: renderUpdate });
       const fullResponse = streamResult.displayText;
-      const localTurn = streamResult.turn;
+      // Wiki chat is not stored, on this brain or the hosted one: the app says
+      // that the wiki is not sent to its servers, and the answers quote it.
+      const localTurn = isWikiOnDevice ? undefined : streamResult.turn;
       const hasAnswer = fullResponse.trim() !== '' || streamResult.toolCalls.length > 0;
       let interactionId = streamResult.interactionId;
       if (localTurn) {

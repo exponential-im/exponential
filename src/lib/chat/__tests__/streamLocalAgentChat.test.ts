@@ -19,6 +19,7 @@ const RECORDED = JSON.parse(
 
 const TURN: Omit<LocalAgentChatTurn, 'turnId'> = {
   conversationId: 'conv_1',
+  talkingTo: 'assistant' as const,
   message: 'Hi',
   systemPrompt: 'You are Aria.',
   history: [],

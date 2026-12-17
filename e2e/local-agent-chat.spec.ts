@@ -239,3 +239,41 @@ test("every other case is hosted, and the header says so", async ({ page }) => {
   expect(await turnsAskedOf(page)).toEqual([]);
   await attach(page, "hosted-turn");
 });
+
+test("wiki chat runs on this device when the person picks that, and is not stored", async ({ page }) => {
+  // Also for an Assistant that is hosted: who answers wiki chat is its own choice.
+  await db.externalAgent.update({ where: { id: agentId }, data: { executor: "MASTRA" } });
+  await installLocalAgentShell(page, { keyId, deviceName: DEVICE, hasWiki: true });
+  const storedBefore = await db.aiInteractionHistory.count({ where: { systemUserId: userId } });
+
+  const drawer = await openDrawer(page);
+  await drawer.getByRole("button", { name: "Change agent" }).click();
+  const picker = page.getByRole("menuitem", { name: /Local wiki/ });
+  await expect(picker).toHaveText([/Local wiki$/, new RegExp(`Local wiki with ${FAKE_CLI_NAME}$`)], {
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+  await attach(page, "wiki-picker");
+
+  // Hosted stays the first choice.
+  await picker.first().click();
+  await expect(drawer.getByTestId("zoe-brain")).toHaveText("Hosted ·");
+  await drawer.getByRole("button", { name: "Change agent" }).click();
+  await picker.last().click();
+  await expect(drawer.getByTestId("zoe-brain")).toHaveText(`${FAKE_CLI_NAME} on ${DEVICE} ·`);
+
+  await say(page, "What is the capital of France?");
+  await expect(drawer.getByText("The capital of France is Paris.")).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  await attach(page, "wiki-turn");
+  await say(page, "Thank you");
+  await expect.poll(async () => (await turnsAskedOf(page)).length).toBe(2);
+
+  const [first, second] = await turnsAskedOf(page);
+  expect(first).toMatchObject({ talkingTo: "wiki", message: "What is the capital of France?", model: "sonnet" });
+  expect(first?.systemPrompt).toContain("You are the librarian");
+  // No session keeps this conversation, so each turn tells all of it.
+  expect(second?.history.map(({ role, known }) => ({ role, known }))).toEqual([
+    { role: "user", known: false },
+    { role: "assistant", known: false },
+  ]);
+  expect(await db.aiInteractionHistory.count({ where: { systemUserId: userId } })).toBe(storedBefore);
+});

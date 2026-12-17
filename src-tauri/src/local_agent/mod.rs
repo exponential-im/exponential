@@ -957,20 +957,12 @@ mod tests {
     #[test]
     #[ignore = "needs a running app, a runner key in a file and a signed-in CLI"]
     fn live_smoke_works_the_queued_runs() {
-        let url = std::env::var("LOCAL_AGENT_SMOKE_URL").expect("set LOCAL_AGENT_SMOKE_URL");
-        let key_file = std::env::var("LOCAL_AGENT_SMOKE_KEY_FILE").expect("set LOCAL_AGENT_SMOKE_KEY_FILE");
-        let secret = std::fs::read_to_string(key_file).expect("the key file must be readable");
+        let (url, secret) = smoke_app();
         let root = testing::TestRoot::new("live-smoke");
         let driver = claude::ClaudeCode::default();
         assert!(driver.detect().is_ready(), "the CLI is not ready: {:?}", driver.detect());
         let api = HttpRunApi::new(&url, secret.trim()).unwrap();
-        let wiki = std::env::var_os("LOCAL_AGENT_SMOKE_WIKI").map(|root| {
-            // The test binary is in `target/debug/deps`, the shell one level up.
-            let test_binary = std::env::current_exe().unwrap();
-            let binary = test_binary.parent().unwrap().parent().unwrap().join("exponential-beta");
-            assert!(binary.is_file(), "build the shell first: cargo build");
-            WikiServer { binary, root: root.into() }
-        });
+        let wiki = smoke_wiki();
         let context = RunContext {
             runner_id: "live-smoke",
             instance_url: url.trim_end_matches('/'),
@@ -989,6 +981,81 @@ mod tests {
         }
         println!("worked {worked} run(s)");
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none(), "a run directory was left behind");
+    }
+
+    /// The app to talk to, and a runner key of it.
+    fn smoke_app() -> (String, String) {
+        let url = std::env::var("LOCAL_AGENT_SMOKE_URL").expect("set LOCAL_AGENT_SMOKE_URL");
+        let key_file = std::env::var("LOCAL_AGENT_SMOKE_KEY_FILE").expect("set LOCAL_AGENT_SMOKE_KEY_FILE");
+        (url, std::fs::read_to_string(key_file).expect("the key file must be readable"))
+    }
+
+    fn smoke_wiki() -> Option<WikiServer> {
+        let root = std::env::var_os("LOCAL_AGENT_SMOKE_WIKI")?;
+        // The test binary is in `target/debug/deps`, the shell one level up.
+        let test_binary = std::env::current_exe().unwrap();
+        let binary = test_binary.parent().unwrap().parent().unwrap().join("exponential-beta");
+        assert!(binary.is_file(), "build the shell first: cargo build");
+        Some(WikiServer { binary, root: root.into() })
+    }
+
+    /// A conversation against a real app and the real CLI, with the variables
+    /// of `live_smoke`. It writes a page: name a scratch wiki.
+    #[test]
+    #[ignore = "needs a running app, a runner key in a file, a scratch wiki and a signed-in CLI"]
+    fn live_conversation_reads_the_app_remembers_and_writes_to_the_wiki() {
+        let (url, secret) = smoke_app();
+        let wiki = smoke_wiki().expect("set LOCAL_AGENT_SMOKE_WIKI to a scratch wiki");
+        wiki::init_at(&wiki.root).unwrap();
+        wiki::commit_turn(&wiki.root, "Before the test").unwrap();
+        let commits = || wiki::recent_changes(&wiki.root, 100).unwrap();
+        let before = commits().len();
+        let root = testing::TestRoot::new("live-conversation");
+        let sessions = ChatSessions::open(root.path().join("sessions.json"));
+        let context = ChatContext {
+            instance_url: url.trim_end_matches('/'),
+            key_id: "live",
+            runner_key: secret.trim(),
+            wiki: Some(&wiki),
+            wiki_changed: &|| println!("  (the wiki changed)"),
+            work_root: &root.path().join("work"),
+            sessions: &sessions,
+            chat_dir: &root.path().join("chat"),
+            clock: &SystemClock,
+            quitting: &|| false,
+            active: &ActiveChats::default(),
+        };
+        let driver = claude::ClaudeCode::default();
+        let say = |talking_to: chat::TalkingTo, message: &str| -> String {
+            println!("> {message}");
+            let answer = Mutex::new(String::new());
+            let turn = ChatTurn {
+                talking_to,
+                message: message.to_owned(),
+                system_prompt: "You are Pip. Answer in one sentence.".to_owned(),
+                ..chat_turn("live_conversation")
+            };
+            chat::work_turn(&driver, &context, &turn, &|event| {
+                println!("  {event:?}");
+                match event {
+                    ChatEvent::Text { text } => answer.lock().unwrap().push_str(&text),
+                    ChatEvent::Error { message } => panic!("the turn failed: {message}"),
+                    _ => {}
+                }
+            });
+            answer.into_inner().unwrap()
+        };
+
+        use chat::TalkingTo::{Assistant, Wiki};
+        say(Assistant, "List my workspaces with your tools. Also keep this word in mind: heliotrope.");
+        assert!(say(Assistant, "Which word did I ask you to keep in mind?").to_lowercase().contains("heliotrope"));
+        assert_eq!(commits().len(), before, "nothing was written yet");
+
+        say(Assistant, "Save to my wiki that Ada Lovelace prefers trains to planes.");
+        assert_eq!(commits().len(), before + 1);
+        assert!(say(Wiki, "How does Ada Lovelace like to travel?").to_lowercase().contains("train"));
+        assert_eq!(commits().len(), before + 1, "a question writes nothing");
+        println!("{:#?}", commits()[0]);
     }
 
     #[test]

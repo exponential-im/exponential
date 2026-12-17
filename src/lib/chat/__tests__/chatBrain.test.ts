@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LocalAgentStatus } from '../../localAgent';
-import { brainLabel, chooseBrain, type BrainAssistant } from '../chatBrain';
+import { brainLabel, chooseBrain, deviceBrain, type BrainAssistant } from '../chatBrain';
 
 const STATUS: LocalAgentStatus = {
   driver: {
@@ -46,5 +46,19 @@ describe('chooseBrain', () => {
 
     expect(brain).toEqual({ kind: 'hosted' });
     expect(brainLabel(brain)).toBe('Hosted');
+  });
+});
+
+describe('deviceBrain', () => {
+  it('can answer wiki chat also while the Assistant itself is hosted', () => {
+    expect(deviceBrain(assistant({ executor: 'MASTRA' }), STATUS)).toMatchObject({ kind: 'local', keyId: 'key_1' });
+  });
+
+  it.each([
+    ['the person has no Assistant', null, STATUS],
+    ['the CLI is signed out', assistant(), { ...STATUS, driver: { ...STATUS.driver, state: 'signed_out' as const } }],
+    ['this device works for another person’s Assistant', assistant({ keys: [{ id: 'key_0' }] }), STATUS],
+  ])('is null when %s', (_why, who, status) => {
+    expect(deviceBrain(who, status)).toBeNull();
   });
 });
