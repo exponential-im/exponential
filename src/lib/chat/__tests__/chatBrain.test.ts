@@ -50,7 +50,7 @@ describe('chooseBrain', () => {
     [
       'the CLI is not installed',
       { ...STATUS, driver: { ...STATUS.driver, state: 'not_installed' as const } },
-      /^Fake CLI is not installed on this Mac/,
+      /^Fake CLI is not installed on this Mac.* Get it from Settings → AI assistant\.$/,
     ],
     [
       'the CLI is signed out',
