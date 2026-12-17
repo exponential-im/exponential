@@ -104,6 +104,8 @@ async function openDrawer(page: Page) {
 async function say(page: Page, message: string) {
   const composer = page.getByPlaceholder("Ask anything");
   await composer.fill(message);
+  // A conversation has one turn at a time.
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: FIRST_PAINT_TIMEOUT });
   await composer.press("Enter");
 }
 
@@ -207,6 +209,63 @@ test("the device that has the conversation goes on with it, also under a new key
   expect(turn?.history.every(({ known }) => known)).toBe(true);
 });
 
+test("a conversation has one turn at a time, and its answer goes into no other conversation", async ({ page }) => {
+  await installLocalAgentShell(page, { keyId, deviceName: DEVICE, pace: 1500 });
+  const drawer = await openDrawer(page);
+  await say(page, "Which capital is on the Seine?");
+  await expect.poll(async () => (await turnsAskedOf(page)).length, { timeout: FIRST_PAINT_TIMEOUT }).toBe(1);
+
+  // A second message waits in the composer.
+  const composer = page.getByPlaceholder("Ask anything");
+  await composer.fill("And on the Thames?");
+  await composer.press("Enter");
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  await expect(composer).toHaveValue("And on the Thames?");
+
+  // The turn ends while another conversation is open.
+  const [turn] = await turnsAskedOf(page);
+  await drawer.getByRole("button", { name: "New thread" }).click();
+  const stored = () => db.aiInteractionHistory.count({ where: { conversationId: turn!.conversationId } });
+  await expect.poll(stored, { timeout: 20_000 }).toBe(1);
+  await expect(drawer.getByText(/Paris/)).toHaveCount(0);
+  expect(await turnsAskedOf(page)).toHaveLength(1);
+
+  await say(page, "Hello");
+  await expect.poll(async () => (await turnsAskedOf(page)).length).toBe(2);
+  expect((await turnsAskedOf(page))[1]).toMatchObject({ message: "Hello", history: [] });
+
+  // It is in its own conversation.
+  await drawer.getByRole("button", { name: "History" }).click();
+  await page.getByRole("menuitem", { name: /on the Seine/ }).click();
+  await expect(drawer.getByText(/Paris/)).toBeVisible();
+});
+
+test("a conversation that is open becomes read-only when a device goes on with it", async ({ page }) => {
+  await page.route("**/api/chat/stream", (route) =>
+    route.fulfill({ status: 200, contentType: "text/plain; charset=utf-8", body: "Hosted answer." }),
+  );
+  const drawer = await openDrawer(page);
+  await say(page, "Asked in a browser");
+  await expect(drawer.getByText("Hosted answer.")).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+
+  const openConversation = await page.evaluate(() => sessionStorage.getItem("agent-chat-conversation-id"));
+  await db.aiInteractionHistory.create({
+    data: {
+      conversationId: openConversation,
+      platform: "local-agent",
+      sourceId: `${keyId}:session`,
+      systemUserId: userId,
+      userMessage: "Asked on the Mac",
+      aiResponse: "Answered on the Mac",
+    },
+  });
+  // The person comes back to the window.
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+
+  await expect(drawer.getByText(`Continue on ${DEVICE}`)).toBeVisible();
+  await expect(page.getByPlaceholder("Ask anything")).toHaveCount(0);
+});
+
 test("what the CLI says went wrong is shown, and nothing is sent to the hosted agent", async ({ page }) => {
   await installLocalAgentShell(page, { keyId, sessions: ["modelRefused"] });
   let hostedTurns = 0;
@@ -276,6 +335,19 @@ test("wiki chat runs on this device when the person picks that, and is not store
     { role: "assistant", known: false },
   ]);
   expect(await db.aiInteractionHistory.count({ where: { systemUserId: userId } })).toBe(storedBefore);
+
+  // The answers quote the wiki, so a hosted agent is not told them.
+  let sent: unknown;
+  await page.route("**/api/chat/stream", (route) => {
+    sent = route.request().postDataJSON();
+    return route.fulfill({ status: 200, contentType: "text/plain; charset=utf-8", body: "Hosted answer." });
+  });
+  await drawer.getByRole("button", { name: "Change agent" }).click();
+  await page.getByRole("menuitem", { name: "Pip" }).click();
+  await say(page, "What next?");
+  await expect(drawer.getByText("Hosted answer.")).toBeVisible();
+  expect(JSON.stringify(sent)).toContain("What next?");
+  expect(JSON.stringify(sent)).not.toMatch(/France|Paris/);
 });
 
 test("the full-page chat is answered on this device too", async ({ page }) => {

@@ -16,7 +16,7 @@ export function localAgentSource(turn: { keyId: string; sessionId: string | null
 }
 
 /** The runner key of the device that worked a stored turn, or undefined when none did. */
-function deviceKeyOf(row: { platform: string; sourceId: string | null }): string | undefined {
+export function deviceKeyOf(row: { platform: string; sourceId: string | null }): string | undefined {
   if (row.platform !== LOCAL_AGENT_PLATFORM || !row.sourceId) return undefined;
   return row.sourceId.split(':')[0] ?? undefined;
 }
@@ -42,13 +42,6 @@ export function messagesFromHistory(turns: StoredTurn[]): ChatMessage[] {
       { type: 'ai' as const, content: turn.aiResponse, agentName: turn.agentName ?? undefined, ...onDevice },
     ];
   });
-}
-
-/** Mark the question and the answer of the turn that just ended on this device. */
-export function markTurnOnDevice(messages: ChatMessage[], deviceKeyId: string): ChatMessage[] {
-  const question = messages.map((message) => message.type).lastIndexOf('human');
-  if (question === -1) return messages;
-  return messages.map((message, index) => (index >= question ? { ...message, deviceKeyId } : message));
 }
 
 /**

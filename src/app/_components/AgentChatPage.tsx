@@ -149,6 +149,8 @@ function AgentChat({ scopeToWorkspace = false }: AgentChatPageProps) {
     {
       enabled: !!loadingConversationId,
       refetchOnWindowFocus: false,
+      // Not from the cache: the conversation may have gone on since it was read.
+      gcTime: 0,
     }
   );
 

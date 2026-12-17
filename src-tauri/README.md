@@ -154,7 +154,8 @@ The drawer's agent picker also offers "Local wiki with Claude Code", beside "Loc
 wiki", which stays hosted. That session gets the wiki and web search, and no tool
 of the app. It resumes nothing: each turn is told the whole conversation. Its
 turns are not stored in the app and not recorded as usage, because the app says
-that the wiki is not sent to its servers. It cannot open a link or a file outside
+that the wiki is not sent to its servers. For the same reason, the page does not
+tell these messages to another agent in the same thread. The session cannot open a link or a file outside
 the wiki, which the hosted librarian can.
 
 ### How a session uses the wiki

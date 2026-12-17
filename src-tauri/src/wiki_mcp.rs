@@ -733,6 +733,15 @@ mod tests {
         assert_eq!(wiki.read("people/ada.md"), "one");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_hidden_folder_stays_also_when_it_leads_to_a_page() {
+        let wiki = TempWiki::new("hidden-link");
+        std::os::unix::fs::symlink(wiki.root().join("people/ada.md"), wiki.root().join(".git/ada.md")).unwrap();
+
+        assert_out_of_reach(&wiki, &[".git/ada.md", "./.git/ada.md"]);
+    }
+
     #[test]
     fn a_file_the_page_list_leaves_out_is_not_overwritten_under_another_case() {
         // The Mac's file system finds `NOTES.MD` under the name `notes.md`.

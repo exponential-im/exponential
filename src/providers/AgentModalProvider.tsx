@@ -35,6 +35,13 @@ export interface ChatMessage {
    * device that worked it. The CLI's session there holds this message.
    */
   deviceKeyId?: string;
+  /** The turn that this question or answer belongs to (`~/lib/chat/turnMessages`). */
+  turnId?: string;
+  /**
+   * Said to or by the local wiki's librarian. Its answers quote the wiki, so
+   * they are never told to another agent.
+   */
+  isWikiChat?: boolean;
   /** 'voice' when this turn was spoken via voice mode (renders the 🎙 marker). */
   marker?: 'voice';
   /**

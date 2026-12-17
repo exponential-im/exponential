@@ -27,6 +27,8 @@ export interface FakeShellOptions {
   holds?: string[];
   /** This device has a local wiki. */
   hasWiki?: boolean;
+  /** Milliseconds between two events of a turn. */
+  pace?: number;
   /** The session each turn replays, in order; the last one repeats. */
   sessions?: RecordedSession[];
 }
@@ -40,7 +42,7 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
     (recorded[name] ?? []).map((event) => (event.type === "done" ? { ...event, keyId: options.keyId } : event)),
   );
   await page.addInitScript(
-    ({ status, sessions, holds, hasWiki }) => {
+    ({ status, sessions, holds, hasWiki, pace }) => {
       const held = new Set(holds);
       const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
       const handlers = new Map<number, (message: unknown) => void>();
@@ -50,7 +52,7 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
         const events = sessions[Math.min(turns, sessions.length - 1)] ?? [];
         turns += 1;
         for (const event of events) {
-          await new Promise((resolve) => setTimeout(resolve, 60));
+          await new Promise((resolve) => setTimeout(resolve, pace));
           handlers.forEach((handler) => handler({ payload: { turnId, event } }));
         }
       };
@@ -93,6 +95,7 @@ export async function installLocalAgentShell(page: Page, options: FakeShellOptio
       sessions,
       holds: options.holds ?? [],
       hasWiki: options.hasWiki ?? false,
+      pace: options.pace ?? 60,
       status: {
         driver: {
           state: options.driverState ?? "ready",

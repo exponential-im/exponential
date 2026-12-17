@@ -816,7 +816,7 @@ mod tests {
         rig.work(&driver, &ChatTurn { history: vec![said("Before.")], ..turn("One") });
         let known = |said: Said| Said { known: true, ..said };
         let history = vec![
-            said("Before."),
+            known(said("Before.")),
             known(said("One")),
             known(answered("Yes.")),
             // Another agent, or voice, in between.
@@ -832,6 +832,7 @@ mod tests {
         assert_eq!(requests[1].memory, Memory::Resume("s_1".to_owned()));
         assert!(requests[1].prompt.contains("Your owner: And you, @Paddy?\n\nYou: No."));
         assert!(!requests[1].prompt.contains("Yes."), "the session has its own answers");
+        assert!(!requests[1].prompt.contains("Before."), "its first turn was told that");
         assert!(requests[1].prompt.ends_with("Two"));
         assert_eq!(requests[2].memory, Memory::Keep, "another conversation has its own session");
         // The CLI finds a session by where it ran.

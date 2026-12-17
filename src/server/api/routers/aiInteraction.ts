@@ -2,6 +2,7 @@ import { z } from "zod";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { TRPCError } from "@trpc/server";
 import { getAiInteractionLogger, type AiInteractionData } from "~/server/services/AiInteractionLogger";
+import { deviceKeyOf, LOCAL_AGENT_PLATFORM } from "~/lib/chat/localConversation";
 import { recordLocalChatTurnUsage } from "~/server/services/billing/localChatUsage";
 import { assertWorkspaceMembership, getProjectAccess, hasProjectAccess } from "~/server/services/access";
 
@@ -298,6 +299,26 @@ export const aiInteractionRouter = createTRPCRouter({
           message: "Failed to get conversation history",
         });
       }
+    }),
+
+  /**
+   * The runner key of the device that worked the last local turn of a
+   * conversation (ADR-0091 §6). A page that has the conversation open asks,
+   * because another device may have gone on with it since.
+   */
+  getConversationDevice: protectedProcedure
+    .input(z.object({ conversationId: z.string().min(1) }))
+    .query(async ({ ctx, input }) => {
+      const lastLocalTurn = await ctx.db.aiInteractionHistory.findFirst({
+        where: {
+          conversationId: input.conversationId,
+          systemUserId: ctx.session.user.id,
+          platform: LOCAL_AGENT_PLATFORM,
+        },
+        orderBy: { createdAt: "desc" },
+        select: { platform: true, sourceId: true },
+      });
+      return { deviceKeyId: lastLocalTurn ? (deviceKeyOf(lastLocalTurn) ?? null) : null };
     }),
 
   /**

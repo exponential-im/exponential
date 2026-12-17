@@ -48,17 +48,17 @@ export function localTurnFrom(
     .filter((message) => message.role === 'system')
     .map((message) => message.content.trim())
     .filter(Boolean);
-  const said = messages.flatMap(({ role, content, deviceKeyId }) =>
-    role === 'system' ? [] : [{ role, content, known: deviceKeyId !== undefined }],
+  // A local turn is told all that was said before it. So the session knows
+  // everything up to the last one, also what other agents said.
+  const lastLocal = messages.map((message) => message.deviceKeyId !== undefined).lastIndexOf(true);
+  const said = messages.flatMap(({ role, content }, index) =>
+    role === 'system' ? [] : [{ role, content, known: index <= lastLocal }],
   );
   const message = said.pop()?.content ?? '';
   // The greeting the page shows before the person says anything is not part of
   // the conversation.
   const firstQuestion = said.findIndex(({ role }) => role === 'user');
   const history = firstQuestion === -1 ? [] : said.slice(firstQuestion);
-  // A Retry sends the question again while it is still the last thing said.
-  const last = history[history.length - 1];
-  if (last?.role === 'user' && last.content === message) history.pop();
   return {
     systemPrompt:
       pageContext.length > 0

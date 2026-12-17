@@ -22,7 +22,20 @@ export function useConversationDevice(): {
 } {
   const { conversationId, messages } = useAgentModal();
   const queryClient = useQueryClient();
-  const deviceKeyId = deviceKeyOfConversation(messages);
+  const { data: assistant } = api.assistant.getMine.useQuery();
+
+  // Another device can go on with a conversation that is open here, so this
+  // asks again when the person comes back to the window.
+  const hasDevices = (assistant?.externalAgent.keys.length ?? 0) > 0;
+  const { data: stored } = api.aiInteraction.getConversationDevice.useQuery(
+    { conversationId },
+    {
+      enabled: hasDevices && conversationId !== "" && messages.some((message) => message.type === "human"),
+      staleTime: 0,
+      refetchOnWindowFocus: true,
+    },
+  );
+  const deviceKeyId = deviceKeyOfConversation(messages) ?? stored?.deviceKeyId ?? undefined;
 
   const { data: isHere } = useQuery({
     queryKey: ["local-agent", "holds", conversationId, deviceKeyId],
@@ -39,7 +52,6 @@ export function useConversationDevice(): {
     retry: false,
   });
 
-  const { data: assistant } = api.assistant.getMine.useQuery(undefined, { enabled: deviceKeyId !== undefined });
   const deviceName = assistant?.externalAgent.keys.find((key) => key.id === deviceKeyId)?.name ?? null;
 
   if (deviceKeyId === undefined) return { place: "anywhere", deviceName: null };

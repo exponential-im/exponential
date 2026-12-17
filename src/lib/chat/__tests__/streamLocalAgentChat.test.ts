@@ -128,22 +128,27 @@ describe('localTurnFrom', () => {
     expect(turn.message).toBe('What do I like?');
     // The greeting is the page's, not something that was said.
     expect(turn.history).toEqual([
-      { role: 'user', content: 'I like tea.', known: false },
+      { role: 'user', content: 'I like tea.', known: true },
       { role: 'assistant', content: 'Noted.', known: true },
     ]);
     expect(turn.systemPrompt.startsWith('You are Aria.\n\n[CLIENT CONTEXT')).toBe(true);
     expect(turn.systemPrompt).toContain('They are on the Goals page.');
   });
 
-  it('does not send the question twice on a Retry', () => {
-    const turn = localTurnFrom(
+  it('does not tell the session again what came before its last turn', () => {
+    const { history } = localTurnFrom(
       [
-        { role: 'user', content: 'Hi' },
-        { role: 'user', content: 'Hi' },
+        { role: 'user', content: 'Asked before this ran locally' },
+        { role: 'assistant', content: 'Hosted answer' },
+        { role: 'user', content: 'Asked here', deviceKeyId: 'key_1' },
+        { role: 'assistant', content: 'Local answer', deviceKeyId: 'key_1' },
+        { role: 'user', content: 'And you, @Paddy?' },
+        { role: 'assistant', content: 'No.' },
+        { role: 'user', content: 'Why?' },
       ],
       'You are Aria.',
     );
 
-    expect(turn).toEqual({ systemPrompt: 'You are Aria.', history: [], message: 'Hi' });
+    expect(history.map(({ known }) => known)).toEqual([true, true, true, true, false, false]);
   });
 });

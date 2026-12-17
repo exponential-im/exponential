@@ -227,7 +227,8 @@ function ZoeChatDrawer() {
   // Load selected conversation when fetched
   const { data: conversationHistory } = api.aiInteraction.getConversationHistory.useQuery(
     { conversationId: loadingConversationId! },
-    { enabled: !!loadingConversationId, refetchOnWindowFocus: false },
+    // Not from the cache: the conversation may have gone on since it was read.
+    { enabled: !!loadingConversationId, refetchOnWindowFocus: false, gcTime: 0 },
   );
   useEffect(() => {
     if (conversationHistory && loadingConversationId) {

@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
   deviceKeyOfConversation,
   localAgentSource,
-  markTurnOnDevice,
   messagesFromHistory,
   type StoredTurn,
 } from '../localConversation';
@@ -15,26 +14,6 @@ const stored = (turn: Partial<StoredTurn>): StoredTurn => ({
   aiResponse: 'Answer',
   agentName: null,
   ...turn,
-});
-
-describe('markTurnOnDevice', () => {
-  it('marks the last question and its answer, and nothing before them', () => {
-    const marked = markTurnOnDevice(
-      [
-        { type: 'human', content: 'Hosted question' },
-        { type: 'ai', content: 'Hosted answer' },
-        { type: 'human', content: 'Hi' },
-        { type: 'ai', content: 'Hello.' },
-      ],
-      'key_1',
-    );
-    expect(marked.map((message) => message.deviceKeyId)).toEqual([undefined, undefined, 'key_1', 'key_1']);
-  });
-
-  it('leaves a conversation without a question alone', () => {
-    const greeting = [{ type: 'ai' as const, content: "Hey! I'm Aria." }];
-    expect(markTurnOnDevice(greeting, 'key_1')).toEqual(greeting);
-  });
 });
 
 describe('messagesFromHistory', () => {

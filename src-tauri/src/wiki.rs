@@ -336,16 +336,21 @@ pub fn list_pages(root: &Path) -> WikiResult<Vec<WikiPage>> {
 /// `.git/config` can hold a credential, and a link named `alias.md` would
 /// otherwise open it.
 fn real_place(root: &Path, rel: &str) -> Option<PathBuf> {
+    if is_hidden(Path::new(rel)) {
+        return None;
+    }
     let path = resolve(root, rel).ok()?;
     let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
     let to_come = path.strip_prefix(existing).ok()?;
     let real = existing.canonicalize().ok()?;
     let inside = real.strip_prefix(root.canonicalize().ok()?).ok()?;
     let place: PathBuf = inside.components().chain(to_come.components()).collect();
-    let hidden = place
-        .components()
-        .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.')));
-    (!hidden).then_some(place)
+    (!is_hidden(&place)).then_some(place)
+}
+
+fn is_hidden(path: &Path) -> bool {
+    path.components()
+        .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.')))
 }
 
 fn is_named_as_page(path: &Path) -> bool {
@@ -630,8 +635,10 @@ pub fn rename_page(root: &Path, from_rel: &str, to_rel: &str) -> WikiResult<Rena
             Err(_) => continue,
         };
         if let Some(next) = rewrite_wikilinks(&content, &from_target, &to_target) {
-            write_page(root, &page.path, &next)?;
-            relinked.push(page.path);
+            // Nor may one that cannot be written, for the same reason.
+            if write_page(root, &page.path, &next).is_ok() {
+                relinked.push(page.path);
+            }
         }
     }
     relinked.sort();
@@ -881,6 +888,10 @@ pub fn commit_turn(root: &Path, message: &str) -> WikiResult<CommitResult> {
             "user.name=Exponential librarian",
             "-c",
             "user.email=librarian@exponential.im",
+            // Not the owner's signature, and asking for it would hold up the
+            // conversation that the commit belongs to.
+            "-c",
+            "commit.gpgsign=false",
             "commit",
             "--quiet",
             "-m",
@@ -1419,6 +1430,17 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_does_not_wait_for_the_owners_signature() {
+        let wiki = TempWiki::new("unsigned");
+        init_at(&wiki.root).expect("init");
+        git(&wiki.root, &["config", "commit.gpgsign", "true"]).unwrap();
+        git(&wiki.root, &["config", "gpg.program", "/usr/bin/false"]).unwrap();
+        write_page(&wiki.root, "page.md", "content").unwrap();
+
+        assert!(commit_turn(&wiki.root, "Add a page").expect("commit").committed);
+    }
+
+    #[test]
     fn committing_does_not_touch_the_users_git_config() {
         // The wiki is the user's repo. Setting a global identity to make our
         // commits work would be a side effect well outside our remit.
@@ -1700,6 +1722,24 @@ mod tests {
 
         assert!(result.committed);
         assert_eq!(log_subjects(&wiki.root).len(), before + 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_page_that_cannot_be_written_does_not_fail_a_rename_that_is_done() {
+        use std::os::unix::fs::PermissionsExt;
+        let wiki = TempWiki::new("rename-locked");
+        init_at(&wiki.root).expect("init");
+        write_page(&wiki.root, "ada.md", "# Ada").unwrap();
+        write_page(&wiki.root, "a-locked.md", "[[ada]]").unwrap();
+        write_page(&wiki.root, "b-open.md", "[[ada]]").unwrap();
+        let locked = wiki.root.join("a-locked.md");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let result = rename_page(&wiki.root, "ada.md", "lovelace.md").expect("rename");
+
+        assert_eq!(result.relinked, ["b-open.md"]);
+        assert!(wiki.root.join("lovelace.md").is_file());
     }
 
     #[test]

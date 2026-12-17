@@ -156,3 +156,36 @@ describe("aiInteraction.logInteraction — a local agent's turn", () => {
     expect(dbMock.aiInteractionHistory.create).not.toHaveBeenCalled();
   });
 });
+
+describe("aiInteraction.getConversationDevice", () => {
+  let dbMock: DeepMockProxy<PrismaClient>;
+  const caller = () => createMockCaller({ userId: USER_ID, db: dbMock });
+
+  beforeEach(() => {
+    dbMock = getDbMock();
+    mockReset(dbMock);
+  });
+
+  it("is the device of the caller's last local turn in the conversation", async () => {
+    dbMock.aiInteractionHistory.findFirst.mockResolvedValue({
+      platform: "local-agent",
+      sourceId: "key_1:session_1",
+    } as never);
+
+    const result = await caller().aiInteraction.getConversationDevice({ conversationId: "conv_1" });
+
+    expect(result).toEqual({ deviceKeyId: "key_1" });
+    expect(dbMock.aiInteractionHistory.findFirst.mock.calls[0]?.[0]).toMatchObject({
+      where: { conversationId: "conv_1", systemUserId: USER_ID, platform: "local-agent" },
+      orderBy: { createdAt: "desc" },
+    });
+  });
+
+  it("is null for a conversation no local agent has worked", async () => {
+    dbMock.aiInteractionHistory.findFirst.mockResolvedValue(null);
+
+    expect(await caller().aiInteraction.getConversationDevice({ conversationId: "conv_1" })).toEqual({
+      deviceKeyId: null,
+    });
+  });
+});
