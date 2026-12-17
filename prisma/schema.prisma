@@ -467,6 +467,8 @@ model AgentRun {
   events      AgentRunEvent[]
   roomOutbox  MatrixRoomOutbox[]
 
+  /// `recordMissedFinals` reads recent finishes every 5 seconds.
+  @@index([finishedAt])
   @@index([actionId, createdAt])
   @@index([agentId, status])
   @@index([requestedById, reviewedAt])

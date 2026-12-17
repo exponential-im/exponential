@@ -17,7 +17,7 @@ still refused, linked or not.
 
 In a linked room, a `@zoe` mention from a paired sender goes to **the sender's own Assistant** and to
 no other. It becomes a **Room Action**: one per (thread, Assistant), keyed by
-`sourceType: "matrix_thread"` and `sourceId: "<roomId>:<rootEventId>:<assistantId>"`, created as the
+`sourceType: "matrix_thread"` and `sourceId: "<roomId>:<rootEventId>:<assistantId>:<scopeId>"`, created as the
 sender in the link's workspace and project, and assigned to the Assistant. The ordinary assignment
 path queues the **Agent run**: no new run code. The thread's messages are stored in the Room Action
 between random content markers.

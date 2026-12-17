@@ -535,7 +535,7 @@ describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix ro
       agent: { id: AGENT.id, ownerId: "owner-1", shadowUserId: SHADOW, name: "Aria", owner: { name: "James" }, assistant: { name: "Aria" } },
       action: {
         name: "Friday agenda", workspaceId: "ws-1", project: null,
-        sourceType: "matrix_thread", sourceId: "!team:syntro.fi:$root:asst-1", workspace: { slug: "acme" },
+        sourceType: "matrix_thread", sourceId: "!team:syntro.fi:$root:asst-1:proj-1", workspace: { slug: "acme" },
       },
     });
     db.agentRun.findFirst.mockImplementation((() => Promise.resolve({ ...row })) as never);
@@ -590,7 +590,7 @@ describe("tracer: a Room run's claim and finish reach the Room outbox (Matrix ro
     db.agentRun.findUnique.mockResolvedValue({
       id: RUN, actionId: ACTION, status: "WAITING_ON_OWNER", summary: null, error: null, executor: "LOCAL_CLI",
       agent: { name: "Aria", owner: { name: "James" }, assistant: { name: "Aria" } },
-      action: { sourceType: "matrix_thread", sourceId: "!team:syntro.fi:$root:asst-1", workspace: { slug: "acme" }, project: null },
+      action: { sourceType: "matrix_thread", sourceId: "!team:syntro.fi:$root:asst-1:proj-1", workspace: { slug: "acme" }, project: null },
     } as never);
     db.user.findUniqueOrThrow.mockResolvedValue({ id: "ada", name: "Ada" } as never);
     db.actionComment.create.mockResolvedValue({ id: "c-1", content: "", actionId: ACTION, authorId: SHADOW } as never);
