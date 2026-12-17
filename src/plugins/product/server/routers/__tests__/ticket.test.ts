@@ -97,7 +97,11 @@ const workspaceId = "ws-1";
 const productId = "prod-1";
 const pillarTagId = "tag-devops";
 const underPillar = {
-  OR: [{ tags: { some: { tagId: pillarTagId } } }, { epic: { tags: { some: { tagId: pillarTagId } } } }],
+  OR: [
+    { tags: { some: { tagId: pillarTagId } } },
+    { epic: { tags: { some: { tagId: pillarTagId } } } },
+    { feature: { tags: { some: { tagId: pillarTagId } } } },
+  ],
 };
 
 /** Stub the workspace-membership probe that `assertWorkspaceAccess` runs. */

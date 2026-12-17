@@ -195,6 +195,7 @@ export async function applyTicketLabelRules(
 /**
  * Warnings for a saved ticket, for the MCP/CLI create response and the UI.
  * Today one: the ticket has no Pillar while the workspace has active Pillars.
+ * A Pillar the ticket takes from its epic or feature counts (ADR-0086).
  * A workspace without Pillars gets no warning. Never blocks the save.
  */
 export async function ticketLabelWarnings(
@@ -208,10 +209,14 @@ export async function ticketLabelWarnings(
       orderBy: { name: "asc" },
     });
     if (pillars.length === 0) return [];
-    const onTicket = await db.ticketTag.count({
-      where: { ticketId: params.ticketId, tag: { category: PILLAR_CATEGORY } },
+    const pillar = { some: { tag: { category: PILLAR_CATEGORY } } };
+    const underAPillar = await db.ticket.count({
+      where: {
+        id: params.ticketId,
+        OR: [{ tags: pillar }, { epic: { tags: pillar } }, { feature: { tags: pillar } }],
+      },
     });
-    if (onTicket > 0) return [];
+    if (underAPillar > 0) return [];
     return [noPillarWarning(pillars.map((p) => p.name))];
   } catch (error) {
     console.error("[ticketLabelRules] computing warnings failed (non-fatal):", error);

@@ -1587,10 +1587,11 @@ export class SprintAnalyticsService {
         tag: { select: { id: true, name: true, color: true, category: true } },
       },
     } as const;
-    // A ticket inherits its Epic's Pillars (ADR-0086) — never its labels.
+    // A ticket inherits its Epic's and its Feature's Pillars (ADR-0086) — never their labels.
     const tagSelect = {
       tags: tagFields,
       epic: { select: { tags: tagFields } },
+      feature: { select: { tags: tagFields } },
     } as const;
 
     const [counted, entries] = await Promise.all([
@@ -1654,8 +1655,8 @@ export class SprintAnalyticsService {
         counted: isCounted,
         tags: [
           ...t.tags.map((tt) => tt.tag),
-          ...(t.epic?.tags ?? [])
-            .map((et) => et.tag)
+          ...[...(t.epic?.tags ?? []), ...(t.feature?.tags ?? [])]
+            .map((ct) => ct.tag)
             .filter((tag) => tag.category === PILLAR_CATEGORY),
         ],
       });

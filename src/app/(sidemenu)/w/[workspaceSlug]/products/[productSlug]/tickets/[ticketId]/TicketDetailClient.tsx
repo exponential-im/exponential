@@ -751,7 +751,13 @@ export function TicketDetailClient() {
             }}
           />
         </PropertyRow>
-        {isMissingPillar(tags?.workspaceTags ?? [], (ticket.tags ?? []).map((t) => t.tag)) && (
+        {isMissingPillar(
+          tags?.workspaceTags ?? [],
+          // A Pillar taken from the epic or feature counts too (ADR-0086).
+          [...(ticket.tags ?? []), ...(ticket.epic?.tags ?? []), ...(ticket.feature?.tags ?? [])].map(
+            (t) => t.tag,
+          ),
+        ) && (
           <Group gap={6} wrap="nowrap" className="px-2" role="status" data-testid="ticket-no-pillar">
             <IconAlertTriangle size={14} className="shrink-0 text-brand-warning" />
             <Text size="xs" className="text-brand-warning">

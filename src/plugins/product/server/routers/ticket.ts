@@ -163,7 +163,7 @@ const ticketListInput = z.object({
   cycleId: z.string().optional(),
   assigneeId: z.string().optional(),
   // Pillar filter: a Pillar's Tag CUID (ADR-0086). Constrains results to
-  // tickets under that Pillar, carried by the ticket or by its epic.
+  // tickets under that Pillar, carried by the ticket, its epic or its feature.
   pillarTagId: z.string().optional(),
   // Deprecated alias of pillarTagId, from when the board grouped by the
   // retired "area" tag category; CLI and MCP clients may still send it.
@@ -185,11 +185,12 @@ function ticketListWhere(
   };
 }
 
-/** Tickets under a Pillar: carrying it themselves, or through their epic. */
+/** Tickets under a Pillar: carrying it themselves, or through their epic or feature. */
 function pillarFilter(tagId: string | undefined): Prisma.TicketWhereInput {
   if (!tagId) return {};
+  const carries = { some: { tagId } };
   return {
-    OR: [{ tags: { some: { tagId } } }, { epic: { tags: { some: { tagId } } } }],
+    OR: [{ tags: carries }, { epic: { tags: carries } }, { feature: { tags: carries } }],
   };
 }
 
@@ -248,15 +249,25 @@ function withBlockerCounts<
   });
 }
 
+/** Only the Pillars among a container's tags: a ticket takes those, never its labels. */
+const CONTAINER_PILLARS = {
+  where: { tag: { category: PILLAR_CATEGORY } },
+  select: { tag: { select: { id: true, name: true, category: true } } },
+} as const;
+
 /** A ticket's epic with the epic's Pillars, for the board's "group by Pillar" (ADR-0086). */
 const TICKET_EPIC_WITH_PILLARS = {
   id: true,
   name: true,
-  tags: {
-    where: { tag: { category: PILLAR_CATEGORY } },
-    select: { tag: { select: { id: true, name: true, category: true } } },
-  },
+  tags: CONTAINER_PILLARS,
 } satisfies Prisma.EpicSelect;
+
+/** A ticket's feature with the feature's Pillars, which the ticket takes too (ADR-0086). */
+const TICKET_FEATURE_WITH_PILLARS = {
+  id: true,
+  name: true,
+  tags: CONTAINER_PILLARS,
+} satisfies Prisma.FeatureSelect;
 
 /**
  * The columns a list view renders (backlog table, list and board, a Feature's
@@ -277,7 +288,7 @@ const TICKET_SUMMARY_SELECT = {
   createdAt: true,
   updatedAt: true,
   assignee: { select: { id: true, name: true, image: true } },
-  feature: { select: { id: true, name: true } },
+  feature: { select: TICKET_FEATURE_WITH_PILLARS },
   epic: { select: TICKET_EPIC_WITH_PILLARS },
   cycle: { select: { id: true, name: true, status: true, startDate: true, endDate: true } },
   tags: {
@@ -306,8 +317,9 @@ const TICKET_DETAIL_INCLUDE = {
     select: { id: true, name: true, email: true, image: true },
   },
   createdBy: { select: { id: true, name: true, image: true } },
-  feature: { select: { id: true, name: true, status: true } },
-  epic: { select: { id: true, name: true, status: true } },
+  // With their Pillars: the ticket takes them, so it is not flagged as having none.
+  feature: { select: { id: true, name: true, status: true, tags: CONTAINER_PILLARS } },
+  epic: { select: { id: true, name: true, status: true, tags: CONTAINER_PILLARS } },
   cycle: { select: { id: true, name: true, startDate: true, endDate: true } },
   scope: { select: { id: true, version: true } },
   tags: { include: { tag: true } },
@@ -417,7 +429,7 @@ export const ticketRouter = createTRPCRouter({
         orderBy: TICKET_LIST_ORDER_BY,
         include: {
           assignee: { select: { id: true, name: true, image: true } },
-          feature: { select: { id: true, name: true } },
+          feature: { select: TICKET_FEATURE_WITH_PILLARS },
           epic: { select: TICKET_EPIC_WITH_PILLARS },
           cycle: { select: { id: true, name: true, status: true, startDate: true, endDate: true } },
           tags: { include: { tag: true } },

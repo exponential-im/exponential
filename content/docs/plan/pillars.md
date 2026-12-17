@@ -4,7 +4,7 @@ description: "A Pillar is a standing area of work that never finishes. Learn wha
 section: plan
 order: 5
 icon: IconBuildingBank
-updated: 2026-11-29
+updated: 2026-12-17
 ---
 
 A Pillar is a standing area of a workspace's work. It never finishes. It has a standard to keep, not an outcome to reach.
@@ -77,8 +77,8 @@ The page shows these parts, from top to bottom:
 | **Goals** | The goals that carry the Pillar, with their key results. |
 | **Active projects** | The projects that carry the Pillar. Each shows up to ten open actions. |
 | **Epics** | The epics that carry the Pillar. Each shows up to ten open tickets and ten open actions. |
-| **Loose work** | Tickets and actions that carry the Pillar and are not in a project or epic. Unassigned items come first. |
-| **Filed here from other work** | Tickets and actions that carry the Pillar, but their project or epic is not listed on the page. |
+| **Loose work** | Tickets and actions that carry the Pillar and are not in a project or epic. A ticket whose feature carries the Pillar counts too. Unassigned items come first. |
+| **Filed here from other work** | Tickets and actions that carry the Pillar themselves or through their feature, but their project or epic is not listed on the page. |
 | **Recurring duties** | Recurring tasks that carry the Pillar. |
 | **Decisions** | The standing decisions that carry the Pillar. See [how a Pillar groups its decisions](/docs/plan/decisions#how-a-pillar-groups-its-decisions). |
 | **Resources** | Reading and reference items that carry the Pillar. |
@@ -160,14 +160,14 @@ Rules:
 
 - An item can carry several Pillars, or none. All its Pillars are equal.
 - The work in a Project or Epic belongs to the Pillars of that Project or Epic. You do not tag each item. An item can also carry Pillars of its own.
-- A ticket does not take the Pillars of its Feature. Add the Pillar to the ticket or to its Epic.
-- A Feature can carry a Pillar, but the Pillar page does not list Features yet.
+- A ticket also belongs to the Pillars of its Feature. It takes only the Feature's Pillars, not its other labels.
+- The Pillar page does not list Features yet. A ticket that is under a Pillar only through its Feature shows in the loose work.
 - A decision belongs to a Pillar only when the decision carries the Pillar.
 - If you add or remove a Pillar on a Project or Epic, the items in it do not change.
 
 When you add an action or save a link, the form asks for the Pillars first. Then it offers the projects under those Pillars. If you select a project, the form also selects the Pillars of that project.
 
-On the tickets board, set **Group by** to **Pillar**. A ticket shows below each of its Pillars and the Pillars of its epic. Tickets with no Pillar show below **No pillar**.
+On the tickets board, set **Group by** to **Pillar**. A ticket shows below each of its Pillars and the Pillars of its epic and its feature. Tickets with no Pillar show below **No pillar**.
 
 ## Label rules
 

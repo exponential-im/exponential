@@ -235,7 +235,7 @@ describe("ticketLabelWarnings", () => {
       { id: "p1", name: "Growth" },
       { id: "p2", name: "Reliability" },
     ] as never);
-    db.ticketTag.count.mockResolvedValue(0);
+    db.ticket.count.mockResolvedValue(0);
 
     const warnings = await ticketLabelWarnings(db, { ticketId: "tk-1", workspaceId: WS });
 
@@ -246,14 +246,29 @@ describe("ticketLabelWarnings", () => {
 
   it("does not warn when the ticket has a Pillar", async () => {
     db.tag.findMany.mockResolvedValue([{ id: "p1", name: "Growth" }] as never);
-    db.ticketTag.count.mockResolvedValue(1);
+    db.ticket.count.mockResolvedValue(1);
     expect(await ticketLabelWarnings(db, { ticketId: "tk-1", workspaceId: WS })).toEqual([]);
+  });
+
+  it("counts a Pillar the ticket takes from its epic or its feature", async () => {
+    db.tag.findMany.mockResolvedValue([{ id: "p1", name: "Growth" }] as never);
+    db.ticket.count.mockResolvedValue(1);
+
+    await ticketLabelWarnings(db, { ticketId: "tk-1", workspaceId: WS });
+
+    const pillar = { some: { tag: { category: "pillar" } } };
+    expect(db.ticket.count).toHaveBeenCalledWith({
+      where: {
+        id: "tk-1",
+        OR: [{ tags: pillar }, { epic: { tags: pillar } }, { feature: { tags: pillar } }],
+      },
+    });
   });
 
   it("does not warn in a workspace without Pillars", async () => {
     db.tag.findMany.mockResolvedValue([] as never);
     expect(await ticketLabelWarnings(db, { ticketId: "tk-1", workspaceId: WS })).toEqual([]);
-    expect(db.ticketTag.count).not.toHaveBeenCalled();
+    expect(db.ticket.count).not.toHaveBeenCalled();
   });
 });
 

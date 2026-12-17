@@ -416,3 +416,41 @@ describe("getMachineFiledSummary", () => {
     expect(ticketFindMany).not.toHaveBeenCalled();
   });
 });
+
+describe("getLabelBreakdown: Pillars a ticket takes from its epic and feature", () => {
+  const tag = (id: string, category: string | null) => ({
+    tag: { id, name: id, color: "avatar-blue", category },
+  });
+
+  it("counts the feature's Pillars once, and never the epic's or feature's labels", async () => {
+    const { service, ticketFindMany } = makeService({
+      tickets: () => [
+        {
+          id: "t1",
+          points: 3,
+          cycleId: null,
+          tags: [],
+          epic: { tags: [tag("reliability", "pillar"), tag("epic-label", null)] },
+          feature: { tags: [tag("reliability", "pillar"), tag("feature-label", null)] },
+        },
+        {
+          id: "t2",
+          points: 2,
+          cycleId: null,
+          tags: [],
+          epic: null,
+          feature: { tags: [tag("delivery", "pillar")] },
+        },
+      ],
+    });
+
+    const result = await service.getLabelBreakdown("ws-1");
+
+    const select = (ticketFindMany.mock.calls[0]![0] as { select: Row }).select;
+    expect(select).toHaveProperty("feature");
+    const pillars = Object.fromEntries(result.pillars.slices.map((s) => [s.tagId, s.taggedTickets]));
+    expect(pillars).toEqual({ reliability: 1, delivery: 1 });
+    expect(result.pillars.multiTaggedTickets).toBe(0);
+    expect(result.labels.slices.map((s) => s.tagId)).toEqual([null]);
+  });
+});
