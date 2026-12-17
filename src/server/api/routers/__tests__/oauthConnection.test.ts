@@ -187,3 +187,41 @@ describe("oauthConnection.approve", () => {
     expect(db.oAuthAuthorizationCode.create).not.toHaveBeenCalled();
   });
 });
+
+describe("oauthConnection.approve refusals write nothing", () => {
+  function expectNothingWritten() {
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(db.user.create).not.toHaveBeenCalled();
+    expect(db.externalAgent.create).not.toHaveBeenCalled();
+    expect(db.workspaceUser.createMany).not.toHaveBeenCalled();
+    expect(db.oAuthConnection.create).not.toHaveBeenCalled();
+    expect(db.oAuthConnection.update).not.toHaveBeenCalled();
+    expect(db.oAuthAuthorizationCode.create).not.toHaveBeenCalled();
+  }
+
+  it("refuses an approval with no workspace", async () => {
+    await expectRefused(approve({ workspaceIds: [] }), "BAD_REQUEST");
+    expectNothingWritten();
+  });
+
+  it("refuses a workspace the person cannot delegate, naming it", async () => {
+    db.workspaceUser.findMany.mockResolvedValue([
+      { workspaceId: "ws-personal", role: "owner" },
+      { workspaceId: "ws-team", role: "viewer" },
+    ] as never);
+    db.workspace.findMany.mockResolvedValue([{ name: "Team" }] as never);
+
+    const refused = approve();
+    await expectRefused(refused, "FORBIDDEN");
+    await expect(refused).rejects.toThrow(/Team/);
+    expectNothingWritten();
+  });
+
+  it("refuses an agent principal: only a person can grant access", async () => {
+    db.user.findUnique.mockResolvedValue({ isAgent: true } as never);
+    db.externalAgent.findUnique.mockResolvedValue({ id: "agent-x", ownerId: "owner" } as never);
+
+    await expectRefused(approve({}, { tokenType: "agent-key" }), "FORBIDDEN");
+    expectNothingWritten();
+  });
+});
