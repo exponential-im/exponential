@@ -277,3 +277,16 @@ test("wiki chat runs on this device when the person picks that, and is not store
   ]);
   expect(await db.aiInteractionHistory.count({ where: { systemUserId: userId } })).toBe(storedBefore);
 });
+
+test("the full-page chat is answered on this device too", async ({ page }) => {
+  await installLocalAgentShell(page, { keyId, deviceName: DEVICE });
+
+  await page.goto(`/w/${fixture.workspaceSlug}/agent`);
+  await expect(page.getByTestId("agent-chat-brain")).toHaveText(` · ${FAKE_CLI_NAME} on ${DEVICE}`, {
+    timeout: FIRST_PAINT_TIMEOUT,
+  });
+  await say(page, "What is the capital of France?");
+  await expect(page.getByText("The capital of France is Paris.")).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  await attach(page, "full-page");
+  expect((await turnsAskedOf(page))[0]).toMatchObject({ talkingTo: "assistant" });
+});
