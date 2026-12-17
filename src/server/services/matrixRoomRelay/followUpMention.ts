@@ -83,12 +83,12 @@ export async function addFollowUpMention(
   const latest = await db.agentRun.findFirst({
     where: { actionId, agentId },
     orderBy: { createdAt: "desc" },
-    select: { id: true, status: true, createdAt: true },
+    select: { id: true, status: true, startedAt: true },
   });
   if (!latest) return { kind: "no_run" };
   if (latest.status === "QUEUED" || latest.status === "RUNNING") return { kind: "joined" };
-  // A run made after the comment has read it, and has ended.
-  if (latest.createdAt > comment.createdAt) return { kind: "taken" };
+  // A run that started after the comment read it in its brief, and has ended.
+  if (latest.startedAt && latest.startedAt > comment.createdAt) return { kind: "taken" };
 
   let runs: QueuedRun[];
   if (latest.status === "WAITING_ON_OWNER") {

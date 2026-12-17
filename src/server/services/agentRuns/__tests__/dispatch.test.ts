@@ -431,7 +431,7 @@ describe("helpers", () => {
   });
 });
 
-describe("a Room run's brief reads the comments added while it was queued (Matrix room relay V2)", () => {
+describe("a Room run's brief reads the comments it has not answered (Matrix room relay V2)", () => {
   const queuedAt = new Date("2026-12-17T10:00:00Z");
   const roomRun = {
     ...runRow,
@@ -461,10 +461,10 @@ describe("a Room run's brief reads the comments added while it was queued (Matri
     mastraReplies({ text: "Done." });
   });
 
-  it("hosted: every comment since the run was queued, but not the Assistant's own", async () => {
+  it("hosted: a first run reads every comment on the Action, but not the Assistant's own", async () => {
     await dispatchRun(roomRun);
     expect(db.actionComment.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { actionId: "action-1", authorId: { not: "shadow-1" }, createdAt: { gte: queuedAt } },
+      where: { actionId: "action-1", authorId: { not: "shadow-1" } },
       orderBy: { createdAt: "asc" },
     }));
     const brief = sentBrief();

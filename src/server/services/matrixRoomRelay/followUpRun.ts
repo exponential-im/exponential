@@ -7,13 +7,13 @@ import { recordRoomRunChange } from "./outbox";
 import { parseRoomActionSourceId } from "./sourceId";
 
 /**
- * When a Room run ends, the mentions its owner wrote while it worked get one
+ * When a Room run ends, or stops to ask its owner a question, the mentions its owner wrote while it worked get one
  * follow-up run (ADR-0094, V2). It wakes on the first of them, and its brief
  * reads the others. A run cancelled while it worked gets one too: the cancel
  * stopped that run, not the later question. A run cancelled in the queue does
  * not: it never started, so nothing came "after".
  *
- * Part of the finish hook, so best-effort: it never throws. Returns the run's id.
+ * Part of the finish hook and of the question path, so best-effort: it never throws. Returns the run's id.
  */
 export async function startRoomFollowUpRun(db: PrismaClient, runId: string): Promise<string | null> {
   try {

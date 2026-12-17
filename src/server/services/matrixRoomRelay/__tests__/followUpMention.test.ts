@@ -59,8 +59,8 @@ const SECOND = {
   ],
 };
 const PLACE = { roomId: ROOM, threadRootEventId: "$root", mentionEventId: "$second" };
-const lastRun = (status: string, createdAt = at(1)) =>
-  db.agentRun.findFirst.mockResolvedValue({ id: "run-1", status, createdAt, requestedById: "ada" } as never);
+const lastRun = (status: string, startedAt: Date | null = at(1)) =>
+  db.agentRun.findFirst.mockResolvedValue({ id: "run-1", status, startedAt, requestedById: "ada" } as never);
 
 beforeEach(() => {
   mockReset(db);
@@ -174,6 +174,19 @@ describe("a mention the gateway sends again", () => {
     expect(await acceptRoomMention(db, SECOND)).toMatchObject({ status: "joined" });
     expect(commentMock).not.toHaveBeenCalled();
     expect(db.agentRun.create).not.toHaveBeenCalled();
+  });
+
+  it("adds no run when a run that was queued then read it at its start", async () => {
+    db.actionComment.findMany.mockResolvedValue([held] as never);
+    lastRun("SUCCEEDED", at(12));
+    expect(await acceptRoomMention(db, SECOND)).toMatchObject({ status: "joined" });
+    expect(db.agentRun.create).not.toHaveBeenCalled();
+  });
+
+  it("starts the run when the run after the comment was cancelled before it started", async () => {
+    db.actionComment.findMany.mockResolvedValue([held] as never);
+    lastRun("CANCELLED", null);
+    expect(await acceptRoomMention(db, SECOND)).toMatchObject({ status: "queued", runIds: ["run-2"] });
   });
 
   it("starts the run when the first try stopped after the comment", async () => {

@@ -280,9 +280,10 @@ export const LOCAL_RUNNER_CLOSING =
 
 /**
  * The comments a Room run must read besides its wake comment (ADR-0094, V2):
- * every one added since the run was queued and, for a run that continues from
- * another, since that one started, because it read nothing after its start.
- * The agent's own comments are left out.
+ * for a first run, every one on the Action (a follow-up can come before the
+ * first run is queued); for a run that continues from another, every one
+ * since that one started, because it read nothing after its start. The
+ * agent's own comments are left out.
  */
 async function loadNewerComments(
   db: PrismaClient,
@@ -294,12 +295,12 @@ async function loadNewerComments(
     agent: { shadowUser: { id: string }; owner: { id: string } };
   },
 ): Promise<BriefComment[]> {
-  const since = run.predecessor?.startedAt ?? run.predecessor?.createdAt ?? run.createdAt;
+  const since = run.predecessor ? (run.predecessor.startedAt ?? run.predecessor.createdAt) : null;
   const comments = await db.actionComment.findMany({
     where: {
       actionId: run.actionId,
       authorId: { not: run.agent.shadowUser.id },
-      createdAt: { gte: since },
+      ...(since ? { createdAt: { gte: since } } : {}),
       ...(run.wakeCommentId ? { id: { not: run.wakeCommentId } } : {}),
     },
     orderBy: { createdAt: "asc" },
