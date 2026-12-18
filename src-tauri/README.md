@@ -65,6 +65,12 @@ can move is not a jail — a page-callable setter would turn "read inside the wi
 into "read anywhere" for any script running on that origin. Configuring the root
 is an out-of-band act.
 
+For the same reason, no wiki command reads, writes, deletes or renames a hidden
+file or folder, also through a link. `.git/config` can hold a credential, and a
+`core.fsmonitor` line written into it would run a command at the next commit.
+The app's own git calls also turn off `core.fsmonitor` and the hooks, so a
+program named in the wiki's git config never runs (`wiki.rs`, `git`).
+
 `seeds/schema.md` is the wiki's contract: naming, `[[wikilinks]]`, index/log
 discipline, and etiquette between multiple agents. It is seeded once and never
 overwritten, because the user owns it — editing it is how they change how their
