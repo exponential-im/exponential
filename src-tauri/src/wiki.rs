@@ -522,6 +522,11 @@ pub fn wiki_write_page(
 pub fn write_page(root: &Path, rel: &str, content: &str) -> WikiResult<()> {
     let target = resolve(root, rel)?;
     refuse_hidden(root, rel, WikiError::BadPath)?;
+    // A pipe or folder named like a page: opening a pipe to write waits for a
+    // reader that never comes.
+    if target.exists() && !target.is_file() {
+        return Err(WikiError::BadPath);
+    }
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| WikiError::Io(e.to_string()))?;
     }
@@ -1102,9 +1107,12 @@ const GIT_RUNS_NOTHING: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.h
 fn git(root: &Path, args: &[&str]) -> WikiResult<String> {
     let output = Command::new("git")
         .current_dir(root)
-        // Two settings in a repository's own config run a program: a
-        // filesystem monitor on `add`, and the hooks on `commit`. The app never
-        // asked for either, so neither runs, whatever the config says.
+        // Settings in a repository's own config can run a program: a
+        // filesystem monitor on `add`, and the hooks on `commit`. The app
+        // never asked for either, so neither runs, whatever the config says.
+        // (`commit_turn` also turns off signing.) A clean filter named in
+        // `.gitattributes` has no such switch; the wiki commands cannot write
+        // that file or the config.
         .args(GIT_RUNS_NOTHING)
         .args(args)
         .output()
@@ -2062,6 +2070,12 @@ mod tests {
         let config = wiki.root.join(".git/config");
         let before = std::fs::read_to_string(&config).unwrap();
 
+        // A `..` is refused before the path is looked at at all.
+        for path in ["notes/../.git/config", "../wiki/.git/config"] {
+            assert_eq!(read_page(&wiki.root, path), Err(WikiError::OutsideWiki), "read {path}");
+            assert_eq!(write_page(&wiki.root, path, "x"), Err(WikiError::OutsideWiki), "write {path}");
+            assert_eq!(delete_page(&wiki.root, path), Err(WikiError::OutsideWiki), "delete {path}");
+        }
         for path in [".git/config", "./.git/config", ".git/notes.md", ".env"] {
             assert_eq!(read_page(&wiki.root, path), Err(WikiError::NotFound), "read {path}");
             assert_eq!(write_page(&wiki.root, path, "[core]\nfsmonitor = x"), Err(WikiError::BadPath), "write {path}");
@@ -2139,5 +2153,7 @@ mod tests {
         // Opening it would wait for a writer that never comes.
         assert_eq!(read_page(&wiki.root, "pipe.md"), Err(WikiError::NotFound));
         assert!(search(&wiki.root, "pipe").unwrap().iter().all(|hit| hit.path != "pipe.md"));
+        // Opening it to write would wait for a reader that never comes.
+        assert_eq!(write_page(&wiki.root, "pipe.md", "text"), Err(WikiError::BadPath));
     }
 }
