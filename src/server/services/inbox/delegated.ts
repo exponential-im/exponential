@@ -1,6 +1,7 @@
 import { AgentRunStatus, type Prisma, type PrismaClient } from "@prisma/client";
 import { LIVE_RUN_STATUSES } from "~/server/services/agentRuns/constants";
 import { buildActionAccessWhere } from "~/server/services/access";
+import { actionInWorkspaceWhere, scopeTo } from "./workspaceScope";
 
 /**
  * The Inbox's **Delegated** tab (ADR-0067, Agent PRD D10/D11): actions handed
@@ -80,12 +81,31 @@ export interface DelegatedCounts {
   attention: number;
 }
 
-export async function countDelegated(db: PrismaClient, userId: string, now: Date = new Date()): Promise<DelegatedCounts> {
+/** Each group's WHERE, narrowed to one workspace when the inbox's filter picks one. */
+function delegatedWheres(userId: string, now: Date, workspaceId?: string) {
+  const scope: Prisma.AgentRunWhereInput | null = workspaceId
+    ? { action: actionInWorkspaceWhere(workspaceId) }
+    : null;
+  return {
+    live: scopeTo(liveDelegatedWhere(userId), scope),
+    waiting: scopeTo(waitingDelegatedWhere(userId), scope),
+    unreviewed: scopeTo(unreviewedDelegatedWhere(userId), scope),
+    reviewed: scopeTo(reviewedDelegatedWhere(userId, now), scope),
+  };
+}
+
+export async function countDelegated(
+  db: PrismaClient,
+  userId: string,
+  now: Date = new Date(),
+  workspaceId?: string,
+): Promise<DelegatedCounts> {
+  const where = delegatedWheres(userId, now, workspaceId);
   const [live, waiting, unreviewed, reviewed] = await Promise.all([
-    db.agentRun.count({ where: liveDelegatedWhere(userId) }),
-    db.agentRun.count({ where: waitingDelegatedWhere(userId) }),
-    db.agentRun.count({ where: unreviewedDelegatedWhere(userId) }),
-    db.agentRun.count({ where: reviewedDelegatedWhere(userId, now) }),
+    db.agentRun.count({ where: where.live }),
+    db.agentRun.count({ where: where.waiting }),
+    db.agentRun.count({ where: where.unreviewed }),
+    db.agentRun.count({ where: where.reviewed }),
   ]);
   return { live, waiting, unreviewed, reviewed, attention: waiting + unreviewed };
 }
@@ -150,15 +170,16 @@ function shapeRow(row: DelegatedRow, userId: string) {
   };
 }
 
-/** The rows per group (capped) plus the full counts. Newest first in every group. */
-export async function listDelegated(db: PrismaClient, userId: string, now: Date) {
+/** The rows per group (capped) plus the full counts, optionally in one workspace. Newest first in every group. */
+export async function listDelegated(db: PrismaClient, userId: string, now: Date, workspaceId?: string) {
   const order = [{ createdAt: "desc" as const }, { id: "desc" as const }];
+  const where = delegatedWheres(userId, now, workspaceId);
   const [counts, live, waiting, unreviewed, reviewed] = await Promise.all([
-    countDelegated(db, userId, now),
-    db.agentRun.findMany({ where: liveDelegatedWhere(userId), orderBy: order, take: DELEGATED_ROW_CAP, select: delegatedRowSelect }),
-    db.agentRun.findMany({ where: waitingDelegatedWhere(userId), orderBy: order, take: DELEGATED_ROW_CAP, select: delegatedRowSelect }),
-    db.agentRun.findMany({ where: unreviewedDelegatedWhere(userId), orderBy: order, take: DELEGATED_ROW_CAP, select: delegatedRowSelect }),
-    db.agentRun.findMany({ where: reviewedDelegatedWhere(userId, now), orderBy: [{ reviewedAt: "desc" }, { id: "desc" }], take: DELEGATED_ROW_CAP, select: delegatedRowSelect }),
+    countDelegated(db, userId, now, workspaceId),
+    db.agentRun.findMany({ where: where.live, orderBy: order, take: DELEGATED_ROW_CAP, select: delegatedRowSelect }),
+    db.agentRun.findMany({ where: where.waiting, orderBy: order, take: DELEGATED_ROW_CAP, select: delegatedRowSelect }),
+    db.agentRun.findMany({ where: where.unreviewed, orderBy: order, take: DELEGATED_ROW_CAP, select: delegatedRowSelect }),
+    db.agentRun.findMany({ where: where.reviewed, orderBy: [{ reviewedAt: "desc" }, { id: "desc" }], take: DELEGATED_ROW_CAP, select: delegatedRowSelect }),
   ]);
   return {
     counts,

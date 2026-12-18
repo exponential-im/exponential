@@ -14,6 +14,7 @@ import {
   awaitingMyApprovalWhere,
   myPendingApproverWhere,
 } from "~/server/services/decisions/decisionApprovals";
+import { actionInWorkspaceWhere, scopeTo } from "./workspaceScope";
 
 /**
  * The inbox's "Waiting on me" tab: everything across the user's workspaces
@@ -188,6 +189,31 @@ export function assistantQuestionsWaitingOnMeWhere(userId: string): Prisma.Agent
   };
 }
 
+/**
+ * Each kind's WHERE, narrowed to one workspace when the inbox's filter picks
+ * one. Without it, the same WHERE the sidebar badge counts.
+ */
+function waitingOnMeWheres(userId: string, startOfToday: Date, workspaceId?: string) {
+  const inWorkspace = workspaceId ? actionInWorkspaceWhere(workspaceId) : null;
+  return {
+    decisions: scopeTo(decisionsAwaitingMeWhere(userId), workspaceId ? { workspaceId } : null),
+    draftReviews: scopeTo(
+      meetingsWithDraftsToReviewWhere(userId),
+      workspaceId ? { workspaceId } : null,
+    ),
+    agentDrafts: scopeTo(agentDraftsToReviewWhere(userId), workspaceId ? { workspaceId } : null),
+    qaTickets: scopeTo(
+      qaTicketsWaitingOnMeWhere(userId),
+      workspaceId ? { product: { workspaceId } } : null,
+    ),
+    overdueActions: scopeTo(myOverdueActionsWhere(userId, startOfToday), inWorkspace),
+    assistantQuestions: scopeTo(
+      assistantQuestionsWaitingOnMeWhere(userId),
+      inWorkspace ? { action: inWorkspace } : null,
+    ),
+  };
+}
+
 export interface WaitingOnMeCounts {
   decisions: number;
   draftReviews: number;
@@ -198,22 +224,25 @@ export interface WaitingOnMeCounts {
   total: number;
 }
 
-/** Totals per kind — backs the sidebar badge without loading any rows. */
+/**
+ * Totals per kind — backs the sidebar badge without loading any rows. With
+ * `workspaceId`, the totals of that workspace alone (the inbox's filter).
+ */
 export async function countWaitingOnMe(
   db: PrismaClient,
   userId: string,
   startOfToday: Date,
+  workspaceId?: string,
 ): Promise<WaitingOnMeCounts> {
+  const where = waitingOnMeWheres(userId, startOfToday, workspaceId);
   const [decisions, draftReviews, agentDrafts, qaTickets, overdueActions, assistantQuestions] =
     await Promise.all([
-      db.decision.count({ where: decisionsAwaitingMeWhere(userId) }),
-      db.transcriptionSession.count({
-        where: meetingsWithDraftsToReviewWhere(userId),
-      }),
-      db.decision.count({ where: agentDraftsToReviewWhere(userId) }),
-      db.ticket.count({ where: qaTicketsWaitingOnMeWhere(userId) }),
-      db.action.count({ where: myOverdueActionsWhere(userId, startOfToday) }),
-      db.agentRun.count({ where: assistantQuestionsWaitingOnMeWhere(userId) }),
+      db.decision.count({ where: where.decisions }),
+      db.transcriptionSession.count({ where: where.draftReviews }),
+      db.decision.count({ where: where.agentDrafts }),
+      db.ticket.count({ where: where.qaTickets }),
+      db.action.count({ where: where.overdueActions }),
+      db.agentRun.count({ where: where.assistantQuestions }),
     ]);
   return {
     decisions,
@@ -227,17 +256,19 @@ export async function countWaitingOnMe(
   };
 }
 
-/** The rows for each kind (capped) plus the full counts. */
+/** The rows for each kind (capped) plus the full counts, optionally in one workspace. */
 export async function listWaitingOnMe(
   db: PrismaClient,
   userId: string,
   startOfToday: Date,
+  workspaceId?: string,
 ) {
+  const where = waitingOnMeWheres(userId, startOfToday, workspaceId);
   const [counts, decisionRows, meetingRows, agentDraftRows, ticketRows, actionRows, questionRows] =
     await Promise.all([
-      countWaitingOnMe(db, userId, startOfToday),
+      countWaitingOnMe(db, userId, startOfToday, workspaceId),
       db.decision.findMany({
-        where: decisionsAwaitingMeWhere(userId),
+        where: where.decisions,
         // Oldest first — the longest-open question is the most overdue.
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         take: WAITING_ROW_CAP,
@@ -254,7 +285,7 @@ export async function listWaitingOnMe(
         },
       }),
       db.transcriptionSession.findMany({
-        where: meetingsWithDraftsToReviewWhere(userId),
+        where: where.draftReviews,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: WAITING_ROW_CAP,
         select: {
@@ -268,7 +299,7 @@ export async function listWaitingOnMe(
         },
       }),
       db.decision.findMany({
-        where: agentDraftsToReviewWhere(userId),
+        where: where.agentDrafts,
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: WAITING_ROW_CAP,
         select: {
@@ -283,7 +314,7 @@ export async function listWaitingOnMe(
         },
       }),
       db.ticket.findMany({
-        where: qaTicketsWaitingOnMeWhere(userId),
+        where: where.qaTickets,
         // Oldest first — the longest-waiting item is the most urgent.
         orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
         take: WAITING_ROW_CAP,
@@ -311,7 +342,7 @@ export async function listWaitingOnMe(
       // A bounded window of the oldest overdue rows, re-sorted in memory
       // into the /today order (priority isn't sortable in SQL).
       db.action.findMany({
-        where: myOverdueActionsWhere(userId, startOfToday),
+        where: where.overdueActions,
         orderBy: [
           { scheduledStart: { sort: "asc", nulls: "last" } },
           { dueDate: { sort: "asc", nulls: "last" } },
@@ -336,7 +367,7 @@ export async function listWaitingOnMe(
         },
       }),
       db.agentRun.findMany({
-        where: assistantQuestionsWaitingOnMeWhere(userId),
+        where: where.assistantQuestions,
         // Oldest question first — it has waited longest.
         orderBy: [{ lastEventAt: "asc" }, { id: "asc" }],
         take: WAITING_ROW_CAP,

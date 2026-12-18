@@ -27,6 +27,8 @@ interface ActionRowProps {
   overdueLabel?: string;
   /** Hide the project chip when the list already belongs to one project. */
   showProject?: boolean;
+  /** Name the action's workspace, for lists that span workspaces (the inbox). */
+  showWorkspace?: boolean;
   bulkMode?: boolean;
   bulkSelected?: boolean;
   onBulkToggle?: (id: string) => void;
@@ -45,6 +47,7 @@ export function ActionRow({
   isOverdue = false,
   overdueLabel,
   showProject = true,
+  showWorkspace = false,
   bulkMode = false,
   bulkSelected = false,
   onBulkToggle,
@@ -148,6 +151,11 @@ export function ActionRow({
                 iconSize={10}
               />
             </>
+          )}
+          {showWorkspace && action.workspace && (
+            <span className={styles.chip} title="Workspace">
+              {action.workspace.name}
+            </span>
           )}
           {showProject && (
             <ProjectChip

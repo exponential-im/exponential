@@ -9,13 +9,10 @@ import type { RouterOutputs } from '~/trpc/react';
 import { compactAge } from '~/app/_components/product/overview/overviewShared';
 import { toPlainText } from '~/lib/content/plainText';
 import { InboxPeekDrawer, inboxPeekLinkProps } from './InboxPeek';
+import { withWorkspace } from './workspaceLabel';
 import { Panel } from "~/app/_components/ui";
 
 type Run = RouterOutputs['inbox']['delegated']['live'][number];
-
-function withWorkspace(workspace: { slug: string; name: string } | null, detail: string): string {
-  return workspace ? `${workspace.name} · ${detail}` : detail;
-}
 
 function actionHref(run: Run): string {
   return run.action.workspace ? `/w/${run.action.workspace.slug}/actions/${run.action.id}` : '/inbox?tab=delegated';
@@ -117,8 +114,8 @@ function ReviewButtons({ run }: { run: Run }) {
  * rows need a reply on the action, finished rows carry the summary and clear
  * by reviewing them. Scoped to runs you requested or your own Assistant ran.
  */
-export function DelegatedTab() {
-  const { data, isLoading } = api.inbox.delegated.useQuery(undefined, {
+export function DelegatedTab({ workspaceId }: { workspaceId: string | null }) {
+  const { data, isLoading } = api.inbox.delegated.useQuery(workspaceId ? { workspaceId } : undefined, {
     // Live rows move; poll only while there are any.
     refetchInterval: (query) => ((query.state.data?.counts.live ?? 0) > 0 ? 5000 : false),
   });

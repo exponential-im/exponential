@@ -14,6 +14,10 @@ import {
   DEFAULT_SUMMARY_TIME,
   resolveSummaryTimezone,
 } from "~/server/services/notifications/emit/summarySchedule";
+import {
+  notificationInWorkspaceWhere,
+  resolveNotificationWorkspaces,
+} from "~/server/services/inbox/workspaceScope";
 
 /**
  * Which opt-in channels the user has actually connected — Push/Email are
@@ -56,12 +60,18 @@ const firedWindow = () => ({
   OR: [{ scheduledFor: null }, { scheduledFor: { lte: new Date() } }],
 });
 
+/** The inbox's workspace filter (list/unreadCount/markAllRead agree on it). Both use `OR`, so it goes in `AND`. */
+async function workspaceScope(db: PrismaClient, workspaceId: string | undefined) {
+  return workspaceId ? { AND: [await notificationInWorkspaceWhere(db, workspaceId)] } : {};
+}
+
 export const notificationRouter = createTRPCRouter({
   /**
    * List the current user's Notification rows — the read side of the
    * ADR-0045 pipeline (which until this query only ever wrote them).
    * Newest first, cursor-paginated, optionally narrowed to one category
-   * (e.g. "mention" for the home-panel inbox).
+   * (e.g. "mention" for the home-panel inbox) and to one workspace (the
+   * inbox's filter). Each row names its workspace, when it has one.
    */
   list: protectedProcedure
     .input(
@@ -69,6 +79,7 @@ export const notificationRouter = createTRPCRouter({
         .object({
           category: z.enum(CATEGORY_LIST).optional(),
           unreadOnly: z.boolean().optional(),
+          workspaceId: z.string().optional(),
           limit: z.number().int().min(1).max(50).default(20),
           cursor: z.string().optional(),
         })
@@ -82,6 +93,7 @@ export const notificationRouter = createTRPCRouter({
           ...(input?.category ? { category: input.category } : {}),
           ...(input?.unreadOnly ? { readAt: null } : {}),
           ...firedWindow(),
+          ...(await workspaceScope(ctx.db, input?.workspaceId)),
         },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: limit + 1,
@@ -92,6 +104,7 @@ export const notificationRouter = createTRPCRouter({
           title: true,
           message: true,
           deeplink: true,
+          metadata: true,
           createdAt: true,
           readAt: true,
         },
@@ -102,7 +115,14 @@ export const notificationRouter = createTRPCRouter({
         rows.pop();
         nextCursor = rows[rows.length - 1]?.id;
       }
-      return { notifications: rows, nextCursor };
+      const workspaces = await resolveNotificationWorkspaces(ctx.db, rows);
+      return {
+        notifications: rows.map(({ metadata: _metadata, ...row }, index) => ({
+          ...row,
+          workspace: workspaces[index] ?? null,
+        })),
+        nextCursor,
+      };
     }),
 
   /**
@@ -124,9 +144,16 @@ export const notificationRouter = createTRPCRouter({
       return { success: true };
     }),
 
-  /** Mark every unread Notification read, optionally within one category. */
+  /** Mark every unread Notification read, optionally within one category and one workspace. */
   markAllRead: protectedProcedure
-    .input(z.object({ category: z.enum(CATEGORY_LIST).optional() }).optional())
+    .input(
+      z
+        .object({
+          category: z.enum(CATEGORY_LIST).optional(),
+          workspaceId: z.string().optional(),
+        })
+        .optional(),
+    )
     .mutation(async ({ ctx, input }) => {
       const result = await ctx.db.notification.updateMany({
         where: {
@@ -134,6 +161,7 @@ export const notificationRouter = createTRPCRouter({
           readAt: null,
           ...(input?.category ? { category: input.category } : {}),
           ...firedWindow(),
+          ...(await workspaceScope(ctx.db, input?.workspaceId)),
         },
         data: { readAt: new Date() },
       });
@@ -151,6 +179,7 @@ export const notificationRouter = createTRPCRouter({
         .object({
           category: z.enum(CATEGORY_LIST).optional(),
           excludeCategories: z.array(z.enum(CATEGORY_LIST)).optional(),
+          workspaceId: z.string().optional(),
         })
         .optional(),
     )
@@ -166,6 +195,7 @@ export const notificationRouter = createTRPCRouter({
               ? { category: { notIn: excluded } }
               : {}),
           ...firedWindow(),
+          ...(await workspaceScope(ctx.db, input?.workspaceId)),
         },
       });
     }),
