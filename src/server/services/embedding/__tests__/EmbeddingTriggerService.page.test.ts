@@ -173,6 +173,7 @@ describe("EmbeddingTriggerService — pages", () => {
           { id: "r1", title: "Alert latency", properties: {}, databaseId: "db1", createdById: "u1", createdAt: new Date(), updatedAt: new Date() },
         ]),
         user: { findMany: vi.fn().mockResolvedValue([]) },
+        databaseRoundRow: { findMany: vi.fn().mockResolvedValue([]) },
       },
     );
     svc.triggerPageEmbedding("p1", 100);
@@ -203,6 +204,7 @@ describe("EmbeddingTriggerService — pages", () => {
           }),
         },
         user: { findMany: vi.fn().mockResolvedValue([]) },
+        databaseRoundRow: { findMany: vi.fn().mockResolvedValue([]) },
       },
     );
     svc.triggerPageEmbedding("p1", 100);

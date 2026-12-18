@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   DndContext,
@@ -93,6 +93,11 @@ interface DatabaseTableProps {
   onLoadMore?: () => void;
   /** Open this row's title for typing once it is in `rows` (the toolbar's "New"). */
   editTitleOf?: string | null;
+  /**
+   * A sealed cell (ADR-0092) in place of the stored value, or null for an
+   * ordinary cell. A sealed cell takes its own input; the table does not edit it.
+   */
+  renderSealedCell?: (row: DatabaseTableRow, def: PropertyDef) => ReactNode | null;
 }
 
 /** A header cell that drags to reorder and whose right edge drags to resize. */
@@ -225,6 +230,7 @@ export function DatabaseTable({
   isLoadingMore = false,
   onLoadMore,
   editTitleOf,
+  renderSealedCell,
 }: DatabaseTableProps) {
   const byId = new Map(database.properties.map((p) => [p.id, p]));
   const visible = columns.map((id) => byId.get(id)).filter((p): p is PropertyDef => !!p);
@@ -534,7 +540,8 @@ export function DatabaseTable({
               <tr key={row.id} data-row-id={row.id}>
                 {visible.map((def, colIndex) => {
                   const isTitle = def.id === database.titlePropertyId || def.type === "title";
-                  const cellEditable = canEdit && isEditableType(def);
+                  const sealed = isTitle ? null : (renderSealedCell?.(row, def) ?? null);
+                  const cellEditable = canEdit && isEditableType(def) && sealed === null;
                   return (
                     <td
                       key={def.id}
@@ -548,10 +555,17 @@ export function DatabaseTable({
                         if (!canEdit) return;
                         e.currentTarget.focus();
                       }}
-                      onDoubleClick={() => startEditing(row, def)}
-                      onKeyDown={(e) => onCellKeyDown(e, row, def, rowIndex, colIndex)}
+                      data-sealed={sealed !== null ? "true" : undefined}
+                      onDoubleClick={() => sealed === null && startEditing(row, def)}
+                      onKeyDown={(e) => {
+                        if (sealed !== null) {
+                          if (e.key.startsWith("Arrow")) onCellKeyDown(e, row, def, rowIndex, colIndex);
+                          return;
+                        }
+                        onCellKeyDown(e, row, def, rowIndex, colIndex);
+                      }}
                     >
-                      {renderCell(row, def)}
+                      {sealed ?? renderCell(row, def)}
                     </td>
                   );
                 })}
