@@ -38,6 +38,8 @@ export const AGENT_PROCEDURES = [
   "knowledgeChunk.ingestTranscription",
   "knowledgeChunk.semanticSearch",
   "project.getAll",
+  // The chat tool answer-driver-question (feature "Project driver").
+  "projectDriver.answerQuestion",
   "resource.create",
   "resource.list",
   "resource.setReadStatus",

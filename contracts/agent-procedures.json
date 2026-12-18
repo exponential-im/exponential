@@ -4378,6 +4378,28 @@
         ]
       }
     },
+    "projectDriver.answerQuestion": {
+      "type": "mutation",
+      "inputOptional": false,
+      "input": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "answer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "number",
+          "answer"
+        ]
+      }
+    },
     "resource.create": {
       "type": "mutation",
       "inputOptional": false,
