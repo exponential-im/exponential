@@ -39,17 +39,33 @@ export function summaryBaseUrl(): string {
 }
 
 /**
+ * A Summary's dedupe key: one per (kind, period), combined with the user by the
+ * (dedupeKey, userId) unique index. The emit writes it and the sent checks
+ * read it, so both use this one builder.
+ */
+export function summaryDedupeKey(kind: string, periodKey: string): string {
+  return `summary:${kind}:${periodKey}`;
+}
+
+/**
+ * When the user's Daily summary for their local day `now` was created, or
+ * null when it was not sent.
+ */
+export async function dailySummarySentAt(db: PrismaClient, userId: string, now: Date, tz: string): Promise<Date | null> {
+  const periodKey = format(toZonedTime(now, tz), "yyyy-MM-dd");
+  const row = await db.notification.findUnique({
+    where: { dedupeKey_userId: { dedupeKey: summaryDedupeKey("daily", periodKey), userId } },
+    select: { createdAt: true },
+  });
+  return row?.createdAt ?? null;
+}
+
+/**
  * Whether the user's Daily summary for their local day `now` exists already.
  * Read by the summary tick and by a project check that ends after the
  * summary (feature "Project driver"), which then sends its questions alone.
  */
 export async function isDailySummarySent(db: PrismaClient, userId: string, now: Date, tz: string): Promise<boolean> {
-  const periodKey = format(toZonedTime(now, tz), "yyyy-MM-dd");
-  const row = await db.notification.findUnique({
-    // The key `summaryDedupeKey("daily", periodKey)` writes (content.ts).
-    where: { dedupeKey_userId: { dedupeKey: `summary:daily:${periodKey}`, userId } },
-    select: { id: true },
-  });
-  return Boolean(row);
+  return (await dailySummarySentAt(db, userId, now, tz)) !== null;
 }
 

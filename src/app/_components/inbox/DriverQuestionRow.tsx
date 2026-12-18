@@ -34,7 +34,9 @@ export function DriverQuestionRow({ question }: { question: DriverQuestion }) {
         message:
           result.status === 'PARKED'
             ? `${question.label} is parked.`
-            : `Answer to ${question.label} sent. Your Assistant applies it now.`,
+            : result.checkStarted
+              ? `Answer to ${question.label} sent. Your Assistant applies it now.`
+              : `Answer to ${question.label} saved. Your Assistant applies it at its next check.`,
       });
       await utils.inbox.waitingOnMe.invalidate();
     },
@@ -77,7 +79,7 @@ export function DriverQuestionRow({ question }: { question: DriverQuestion }) {
             Answer
           </Button>
           {question.parkProposed && (
-            <Button size="xs" variant="subtle" onClick={() => submit('park')} disabled={answerQuestion.isPending}>
+            <Button size="xs" variant="subtle" type="button" onClick={() => submit('park')} disabled={answerQuestion.isPending}>
               Park
             </Button>
           )}
