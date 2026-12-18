@@ -182,3 +182,61 @@ test("a second block of the same database shows its own view; both persist", asy
   await expect(reloaded.nth(1).getByRole("link", { name: "Alert latency" })).toBeVisible();
   await expect(reloaded.nth(1).getByRole("link", { name: "Coverage" })).toHaveCount(0);
 });
+
+test("a formula column computes from the row, and its sum shows in the footer after a reload", async ({ page }) => {
+  test.setTimeout(240_000);
+  const editor = await openEditor(page);
+
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/database");
+  await page.getByRole("button", { name: /A typed table/ }).click();
+  const inserted = page.locator('[data-type="database"]').filter({ hasText: "0 rows" }).last();
+  const databaseId = await inserted.getAttribute("data-database-id");
+  const block = page.locator(`[data-type="database"][data-database-id="${databaseId}"]`);
+
+  // A number column, then a formula over it — typed and checked in the header's editor.
+  const addProperty = async (name: string, type: string, formula?: string) => {
+    await block.getByRole("button", { name: "Add a property" }).click();
+    const popover = page.getByRole("dialog", { name: "Add a property" });
+    await popover.getByLabel("Name").first().fill(name);
+    await popover.getByLabel("Type").first().click();
+    await page.getByRole("option", { name: type, exact: true }).click();
+    if (formula) await popover.getByLabel(/Formula/).first().fill(formula);
+    await popover.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(block.getByRole("columnheader", { name: new RegExp(name) })).toBeVisible();
+  };
+  await addProperty("Price", "Number");
+
+  for (const [title, price] of [["Basin", "10"], ["Tap", "5"]] as const) {
+    await block.getByRole("button", { name: "New page" }).click();
+    const titleInput = block.getByRole("textbox", { name: "Name" });
+    await titleInput.fill(title);
+    await titleInput.press("Enter");
+    await expect(block.getByRole("link", { name: title })).toBeVisible();
+    await rowWriteSettled(block);
+    const row = block.locator("tbody tr").filter({ has: page.getByRole("link", { name: title }) });
+    await row.locator("td[data-property-id]").nth(1).dblclick();
+    const priceInput = block.getByRole("textbox", { name: "Price" });
+    await priceInput.fill(price);
+    await priceInput.press("Enter");
+    await rowWriteSettled(block);
+  }
+
+  await addProperty("Doubled", "Formula", 'prop("Price") * 2');
+  await expect(block.locator("tbody tr").filter({ hasText: "Basin" })).toContainText("20");
+
+  // Sum the formula column from its footer cell.
+  const footer = block.getByTestId("database-totals");
+  await footer.hover();
+  await block.getByRole("button", { name: "Total for Doubled" }).click();
+  await page.getByRole("menuitem", { name: "Sum" }).click();
+  await expect(footer).toContainText("Sum 30", { timeout: 15_000 });
+
+  await page.waitForTimeout(1_500);
+  await page.reload();
+  const reloaded = page.locator(`[data-type="database"][data-database-id="${databaseId}"]`);
+  await expect(reloaded.getByTestId("database-totals")).toContainText("Sum 30", { timeout: FIRST_PAINT_TIMEOUT });
+  await expect(reloaded.locator("tbody tr").filter({ hasText: "Tap" })).toContainText("10");
+});

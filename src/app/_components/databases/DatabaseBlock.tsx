@@ -15,7 +15,13 @@ import { DatabaseNode } from "~/lib/prd/database-node";
 import { refreshCachedAttrs } from "~/lib/prd/cache-refresh";
 import { buildPageEditorPath } from "~/lib/pages/page-path";
 import { usePageEditorContext } from "~/app/_components/pages/PageEditorContext";
-import { resolveView, type DatabaseViewSettings, type PropertyDef, type ViewLayout } from "~/lib/databases/schema";
+import {
+  resolveView,
+  type DatabaseView,
+  type DatabaseViewSettings,
+  type PropertyDef,
+  type ViewLayout,
+} from "~/lib/databases/schema";
 import type { PickerUser } from "~/app/_components/shared/PersonPicker";
 import { DatabaseTable } from "./DatabaseTable";
 import type { PropertyDraft } from "./PropertyEditorPopover";
@@ -93,6 +99,8 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
   const rowPages = rowsQuery.data?.pages;
   const rows = useMemo(() => rowPages?.flatMap((p) => p.rows) ?? [], [rowPages]);
   const columns = rowPages?.[0]?.columns;
+  // Totals cover every matching row; the first page carries them.
+  const totals = rowPages?.[0]?.totals;
   const updateRow = api.database.updateRow.useMutation();
   const createRow = api.database.createRow.useMutation();
   const addProperty = api.database.addProperty.useMutation();
@@ -110,6 +118,7 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
   const liveName = database?.name;
   /** The view this block shows: the node's, or the first when it names none (or a deleted one). */
   const activeView = database ? resolveView(database.views, viewIdAttr) : undefined;
+  const hasTotals = Object.keys(activeView?.totals ?? {}).length > 0;
 
   useEffect(() => {
     if (editor.isEditable && liveName && liveName !== cachedName) {
@@ -167,6 +176,8 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
         });
         setRows((rows) => rows.map((row) => (row.id === rowId ? saved : row)));
         void utils.page.get.invalidate({ id: rowId });
+        // Totals cover every matching row: re-read them after a write.
+        if (hasTotals) void utils.database.listRows.invalidate({ id: databaseId ?? "" });
         // A two-way relation moved the other database's reverse column too.
         const other = def?.relation?.targetDatabaseId;
         if (targets && other && other !== databaseId) {
@@ -182,7 +193,7 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [database, databaseId, viewIdAttr, setRows, updateRow, utils],
+    [database, databaseId, viewIdAttr, hasTotals, setRows, updateRow, utils],
   );
 
   /** The relation picker's data source: `database.searchTargets` for the property. */
@@ -200,6 +211,7 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
     try {
       const row = await createRow.mutateAsync({ id: databaseId, values: {} });
       setRows((rows) => rows, row);
+      if (hasTotals) void utils.database.listRows.invalidate({ id: databaseId });
       void utils.database.get.invalidate({ id: databaseId });
       return row.id;
     } catch (error) {
@@ -210,7 +222,7 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
       });
       return null;
     }
-  }, [createRow, databaseId, setRows, utils]);
+  }, [createRow, databaseId, hasTotals, setRows, utils]);
 
   /** After a schema change: fresh definition and columns, rows re-read through the view. */
   const refetchSchema = useCallback(async () => {
@@ -258,8 +270,11 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
           id: databaseId,
           propertyId: def.id,
           name: draft.name,
-          ...(draft.type !== def.type && draft.type !== "title" && draft.type !== "relation" ? { type: draft.type } : {}),
+          ...(draft.type !== def.type && draft.type !== "title" && draft.type !== "relation" && draft.type !== "formula"
+            ? { type: draft.type }
+            : {}),
           ...(draft.options ? { options: draft.options } : {}),
+          ...(draft.formula !== undefined ? { formula: draft.formula } : {}),
         });
         await refetchSchema();
       } catch (error) {
@@ -314,7 +329,7 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
 
   /** Save this block's view (only it — other views are untouched), then re-read rows through it. */
   const saveView = useCallback(
-    async (next: DatabaseViewSettings) => {
+    async (next: DatabaseViewSettings & Partial<Pick<DatabaseView, "totals">>) => {
       if (!databaseId || !activeView) return;
       const viewId = activeView.id;
       // Show the new view at once; the server's copy replaces it on refetch.
@@ -418,6 +433,15 @@ function DatabaseBlock({ node, editor, getPos, selected, updateAttributes }: Nod
         rows={rows}
         columns={columns}
         view={activeView}
+        totals={totals}
+        onChangeTotal={
+          activeView
+            ? (propertyId, fn) => {
+                const { [propertyId]: _previous, ...rest } = activeView.totals ?? {};
+                void saveView({ ...activeView, totals: fn ? { ...rest, [propertyId]: fn } : rest });
+              }
+            : undefined
+        }
         onReorderColumns={(propertyIds) => activeView && void saveView({ ...activeView, propertyOrder: propertyIds })}
         onResizeColumn={(propertyId, width) =>
           activeView &&

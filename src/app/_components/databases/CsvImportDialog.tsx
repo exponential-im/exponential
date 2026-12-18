@@ -9,7 +9,7 @@ import type { PropertyValue } from "~/lib/databases/properties";
 import type { CsvCellError, CsvColumnTarget, CsvMapping } from "~/lib/databases/csv";
 import { CSV_NEW_COLUMN_TYPES } from "~/lib/databases/csv";
 import { displayValue } from "~/lib/databases/display";
-import type { PropertyDef, PropertyType } from "~/lib/databases/schema";
+import { COMPUTED_PROPERTY_TYPES, type PropertyDef, type PropertyType } from "~/lib/databases/schema";
 
 /** What `database.previewCsv` returns, as the dialog reads it. */
 export interface CsvPreviewData {
@@ -39,7 +39,7 @@ const PREVIEW_ROWS = 25;
 /** Properties a CSV column may land on: not relations, not the read-only ones. */
 function importable(properties: readonly PropertyDef[]): PropertyDef[] {
   return properties.filter(
-    (p) => p.type !== "relation" && p.type !== "createdTime" && p.type !== "lastEditedTime" && p.type !== "createdBy",
+    (p) => p.type !== "relation" && !COMPUTED_PROPERTY_TYPES.has(p.type),
   );
 }
 

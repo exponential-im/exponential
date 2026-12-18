@@ -1,6 +1,6 @@
 import { parseCsv, type ParsedCsv } from "~/lib/contactCsvImport";
 import { findOption, validateValue, type PropertyValue, type ValidationResult } from "./properties";
-import { ADDABLE_PROPERTY_TYPES, type PropertyDef, type PropertyType } from "./schema";
+import { ADDABLE_PROPERTY_TYPES, COMPUTED_PROPERTY_TYPES, type PropertyDef, type PropertyType } from "./schema";
 
 /**
  * CSV import into a database (ADR-0078, V4): a file's columns are mapped to
@@ -64,7 +64,7 @@ export interface CsvPreview {
 
 /** Types a new column may be given from a CSV: the addable scalars (never title or relation). */
 export const CSV_NEW_COLUMN_TYPES: readonly PropertyType[] = ADDABLE_PROPERTY_TYPES.filter(
-  (type) => type !== "createdTime" && type !== "lastEditedTime" && type !== "createdBy",
+  (type) => !COMPUTED_PROPERTY_TYPES.has(type),
 );
 
 /** The property a header names, by name (case-insensitive, trimmed) then by id. */
@@ -89,7 +89,7 @@ export function suggestCsvMapping(properties: readonly PropertyDef[], headers: r
     if (def && !taken.has(def.id)) {
       taken.add(def.id);
       mapping[header] =
-        def.type === "relation" || def.type === "createdTime" || def.type === "lastEditedTime" || def.type === "createdBy"
+        def.type === "relation" || COMPUTED_PROPERTY_TYPES.has(def.type)
           ? { kind: "skip" }
           : { kind: "property", propertyId: def.id };
     } else {
@@ -138,7 +138,7 @@ export function resolveCsvColumns(
     if (target.kind === "property") {
       const def = properties.find((p) => p.id === target.propertyId);
       if (!def) throw new CsvMappingError(`Column "${header}" maps to a property this database does not have`);
-      if (def.type === "relation" || def.type === "createdTime" || def.type === "lastEditedTime" || def.type === "createdBy") {
+      if (def.type === "relation" || COMPUTED_PROPERTY_TYPES.has(def.type)) {
         throw new CsvMappingError(`Column "${header}" maps to "${def.name}", which cannot be imported (${def.type})`);
       }
       if (targeted.has(def.id)) throw new CsvMappingError(`Two columns map to "${def.name}"`);

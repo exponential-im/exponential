@@ -240,6 +240,119 @@ describe("database router (integration)", () => {
     expect(read.view).toEqual(read.views[0]);
   });
 
+  it("formulas (V9): a formula column computes from the row's numbers, shows in the page's table and refuses writes", async () => {
+    const { owner, page } = await setup(db, "db-formula");
+    const { caller, database, latency, coverage } = await seedMetrics(db, owner.id, page.id);
+    const { property: weight } = await caller.database.addProperty({ id: database.id, name: "Weight", type: "number" });
+    await caller.database.updateRow({ rowId: latency.id, values: { Weight: 2 } });
+    const { property: weighted } = await caller.database.addProperty({
+      id: database.id,
+      name: "Weighted",
+      type: "formula",
+      formula: 'prop("Score") * prop("weight")',
+    });
+    expect(weighted.formula).toMatchObject({ text: 'prop("Score") * prop("Weight")' });
+
+    const rows = await caller.database.listRows({ id: database.id });
+    const byId = new Map(rows.rows.map((r) => [r.id, r.values]));
+    expect(byId.get(latency.id)![weighted.id]).toBe(14);
+    // Coverage has no weight: the formula is empty, not an error.
+    expect(byId.get(coverage.id)![weighted.id]).toBeNull();
+    // Nothing is stored under the formula's id.
+    const stored = await db.knowledgePage.findUniqueOrThrow({ where: { id: latency.id } });
+    expect(stored.properties).not.toHaveProperty(weighted.id);
+    expect(stored.properties).toHaveProperty(weight.id, 2);
+
+    const read = await caller.page.get({ id: page.id, format: "markdown" });
+    expect(read.body).toContain("| Name | Status | Score | Weight | Weighted |");
+    expect(read.body).toContain(`| [Alert latency](/w/db-formula/pages/${latency.id}) | Tracked | 7 | 2 | 14 |`);
+
+    await expect(caller.database.updateRow({ rowId: latency.id, values: { Weighted: 3 } })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+  });
+
+  it("formulas sort and filter in SQL: empties last, division by zero empty, the number ops on the computed value", async () => {
+    const { owner, page } = await setup(db, "db-formula-query");
+    const { caller, database, latency, coverage } = await seedMetrics(db, owner.id, page.id);
+    await caller.database.addProperty({ id: database.id, name: "Weight", type: "number" });
+    await caller.database.updateRow({ rowId: latency.id, values: { Weight: 2 } });
+    await caller.database.updateRow({ rowId: coverage.id, values: { Weight: 0 } });
+    const blank = await caller.database.createRow({ id: database.id, values: { Name: "Blank", Score: 5 } });
+    const { property: per } = await caller.database.addProperty({
+      id: database.id,
+      name: "Per weight",
+      type: "formula",
+      formula: 'prop("Score") / prop("Weight")',
+    });
+    const { property: doubled } = await caller.database.addProperty({
+      id: database.id,
+      name: "Doubled",
+      type: "formula",
+      formula: 'prop("Score") * 2',
+    });
+
+    // Score / Weight: latency 7/2 = 3.5; coverage 42/0 = empty; blank has no weight = empty.
+    const sorted = await caller.database.listRows({
+      id: database.id,
+      view: { sort: { propertyId: per.id, direction: "desc" }, filters: [], hiddenPropertyIds: [], propertyOrder: [] },
+    });
+    expect(sorted.rows.map((r) => r.id)).toEqual([latency.id, coverage.id, blank.id]);
+    expect(sorted.rows.map((r) => r.values[per.id])).toEqual([3.5, null, null]);
+
+    const byDoubled = await caller.database.listRows({
+      id: database.id,
+      view: { sort: { propertyId: doubled.id, direction: "asc" }, filters: [{ propertyId: doubled.id, op: "gt", value: 12 }], hiddenPropertyIds: [], propertyOrder: [] },
+    });
+    // Doubled: latency 14, coverage 84, blank 10 (filtered out).
+    expect(byDoubled.rows.map((r) => r.id)).toEqual([latency.id, coverage.id]);
+
+    const empty = await caller.database.listRows({
+      id: database.id,
+      view: { filters: [{ propertyId: per.id, op: "isEmpty" }], hiddenPropertyIds: [], propertyOrder: [] },
+    });
+    expect(empty.rows.map((r) => r.id).sort()).toEqual([coverage.id, blank.id].sort());
+  });
+
+  it("column totals cover every row the view matches, past the loaded page and the 200-row projection", async () => {
+    const { owner, page } = await setup(db, "db-totals");
+    const caller = createTestCaller(owner.id);
+    const database = await caller.database.create({ pageId: page.id, name: "Ledger" });
+    const { property: amount } = await caller.database.addProperty({ id: database.id, name: "Amount", type: "number" });
+    const { property: doubled } = await caller.database.addProperty({
+      id: database.id,
+      name: "Doubled",
+      type: "formula",
+      formula: 'prop("Amount") * 2',
+    });
+    // 250 rows, amounts 1..250.
+    const csv = ["Name,Amount", ...Array.from({ length: 250 }, (_, i) => `Row ${i + 1},${i + 1}`)].join("\n");
+    await caller.database.commitCsv({
+      id: database.id,
+      csv,
+      mapping: { Name: { kind: "property", propertyId: database.titlePropertyId }, Amount: { kind: "property", propertyId: amount.id } },
+    });
+    const viewId = database.views[0]!.id;
+    await caller.database.updateView({
+      id: database.id,
+      viewId,
+      patch: {
+        filters: [{ propertyId: amount.id, op: "gt", value: 50 }],
+        totals: { [database.titlePropertyId]: "count", [amount.id]: "sum", [doubled.id]: "max" },
+      },
+    });
+
+    // A page of 10 rows, totals over all 200 rows with amount > 50: sum 51..250 = 30100.
+    const rows = await caller.database.listRows({ id: database.id, limit: 10 });
+    expect(rows.rows).toHaveLength(10);
+    expect(rows.totals).toEqual({ [database.titlePropertyId]: 200, [amount.id]: 30100, [doubled.id]: 500 });
+
+    const { docVersion } = await db.knowledgePage.findUniqueOrThrow({ where: { id: page.id }, select: { docVersion: true } });
+    await caller.page.update({ id: page.id, body: `# Ledger\n\n${database.marker}`, baseVersion: docVersion });
+    const read = await caller.page.get({ id: page.id, format: "markdown" });
+    expect(read.body).toContain("| **Total** (count 200) | sum 30100 | max 500 |");
+  });
+
   it("rejects a value of the wrong type naming the property, and writes nothing", async () => {
     const { owner, page } = await setup(db, "db-typed");
     const { caller, database } = await seedMetrics(db, owner.id, page.id);

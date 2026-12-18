@@ -22,6 +22,8 @@ export const FILTER_OPS_BY_TYPE: Record<PropertyType, FilterOp[]> = {
   createdTime: ["before", "after"],
   lastEditedTime: ["before", "after"],
   createdBy: ["eq", "anyOf"],
+  // A formula is a computed number: the number comparisons, in SQL (ADR-0089 §4).
+  formula: ["eq", "neq", "gt", "lt", "isEmpty", "isNotEmpty"],
 };
 
 const OP_LABELS: Record<FilterOp, string> = {
