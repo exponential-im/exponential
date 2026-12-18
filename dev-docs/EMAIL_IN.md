@@ -24,7 +24,8 @@ D-0112 (body becomes a Page, attachments are Documents tied to it).
    belongs to (the address Postmark delivered it for comes first).
 3. **Checks** (`src/server/services/emailIn/inboundService.ts`), all required:
    a recipient is a live address; the From address belongs to a member of
-   that workspace; `Received-SPF: Pass` (or `SPF_PASS`) and `DKIM_VALID_AU`
+   that workspace (their account email, or an extra address they verified on
+   Settings → Profile, see below); `Received-SPF: Pass` (or `SPF_PASS`) and `DKIM_VALID_AU`
    in Postmark's `X-Spam-Tests`. Only the first copy of each header is read,
    because Postmark prepends its own. A failure is dropped with **no reply**
    and reported (`area: emailIn.rejected`, no ticket filed).
@@ -38,7 +39,7 @@ D-0112 (body becomes a Page, attachments are Documents tied to it).
    Postmark keeps retrying. A retry after a failure, or after a claim stuck in
    `processing` for over two minutes (the request died), reuses that Page and overwrites the same files,
    so it never files the email twice.
-5. **Reply.** `sendEmailInReceiptEmail` answers on the original subject,
+5. **Reply.** `sendEmailInReceiptEmail` answers the From address on the original subject,
    threaded with `In-Reply-To`, listing what was filed and linking the Page.
 6. **Search.** The Page is embedded like any Page. Attachments are extracted
    and embedded by the `ingest-email-attachments` cron (every 5 minutes).
@@ -46,6 +47,25 @@ D-0112 (body becomes a Page, attachments are Documents tied to it).
    Document only to people who can view its Page.
 
 Email content is data. V1 never runs or follows anything written in an email.
+
+## Sending from other addresses
+
+People often forward from a work address that isn't the one they sign in
+with. On **Settings → Profile → Other email addresses** a user adds such an
+address and opens the link emailed to it (ticket `loud.shore`,
+`services/userEmails/userEmailService.ts`, `UserEmail` table).
+
+- Self-service only. The address decides who a Page is filed as, so only the
+  person who reads that mailbox can attach it. Adding and verifying are
+  human-only procedures; an agent acting for someone cannot.
+- The link works for 24 hours and only while signed in to the account that
+  added the address. Five verification emails per user per hour.
+- One owner per address: verifying fails if another account has it as its
+  account email or a verified extra address (checked under an advisory lock).
+  Adding never checks this, so the form can't reveal who has an account.
+- Unverified addresses never count. Removing one stops it counting at once.
+- The account email wins when both match, and the Page header and the reply
+  use the address the email actually came from.
 
 ## Setup (once per install)
 

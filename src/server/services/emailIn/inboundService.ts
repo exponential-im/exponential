@@ -39,6 +39,7 @@ import { TEXT_LIMITS } from "~/lib/text-limits";
 import { getWorkspaceMembership } from "~/server/services/access";
 import { resolveChannelLink } from "~/server/services/channelLinkService";
 import { pageWebUrl } from "~/server/services/pages/pageUrl";
+import { findUserBySenderEmail } from "~/server/services/userEmails/userEmailService";
 import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServer";
 
 /** Largest single attachment filed. Postmark caps a whole inbound message at 35 MB. */
@@ -253,13 +254,15 @@ export async function handleInboundEmail(
   }
   let detail = { channelLinkId: links[0]!.id, senderDomain: senderDomain(fromEmail) };
 
-  // 2. The sender: a member of the address's workspace. Their account email was
-  // proven at sign-in, and step 3 proves this message really came from it.
-  const sender = await db.user.findFirst({
-    where: { email: { equals: fromEmail, mode: "insensitive" } },
-    select: { id: true, email: true, name: true },
-  });
-  if (!sender?.email) return reject("unknown_sender", detail);
+  // 2. The sender: a member of the address's workspace. The From address is
+  // their account email (proven at sign-in) or an extra address they verified
+  // on their profile (ticket loud.shore); step 3 proves this message really
+  // came from it.
+  const user = await findUserBySenderEmail(db, fromEmail);
+  if (!user) return reject("unknown_sender", detail);
+  // `email` is the account email, for acting as the user; `fromEmail` is the
+  // address this message came from, for the Page header and the reply.
+  const sender = { id: user.id, email: user.email ?? fromEmail, name: user.name };
   // An email sent to several addresses is filed once, at the first one whose
   // workspace the sender belongs to; addresses of other workspaces are
   // ignored rather than rejecting the email.
@@ -299,7 +302,8 @@ export async function handleInboundEmail(
       inboundEmailId: claim.id,
       existingPageId: claim.knowledgePageId,
       link,
-      sender: { id: sender.id, email: sender.email, name: sender.name },
+      sender,
+      fromEmail,
       subject,
     });
   } catch (error) {
@@ -329,10 +333,12 @@ async function fileEmail(
     existingPageId: string | null;
     link: { id: string; workspaceId: string; projectId: string | null };
     sender: { id: string; email: string; name: string | null };
+    /** The address the email came from: the account email or a verified extra one. */
+    fromEmail: string;
     subject: string;
   },
 ): Promise<InboundOutcome> {
-  const { inboundEmailId, existingPageId, link, sender, subject } = ctx;
+  const { inboundEmailId, existingPageId, link, sender, fromEmail, subject } = ctx;
   const folder = emailFolder(link.workspaceId, inboundEmailId);
 
   // Store the files first: the Page body links to them.
@@ -379,7 +385,7 @@ async function fileEmail(
   // Sender-written text in the header and labels is capped, so the fixed part
   // of the body always leaves room under the Page body limit.
   const fromName = payload.FromFull.Name?.trim().slice(0, 200);
-  const fromLabel = fromName ? `${fromName} <${sender.email}>` : sender.email;
+  const fromLabel = fromName ? `${fromName} <${fromEmail}>` : fromEmail;
   const title = (subject || "Forwarded email").slice(0, 200);
 
   const header = [
@@ -422,7 +428,7 @@ async function fileEmail(
         projectId: link.projectId,
         title,
         body,
-        source: `Email from ${sender.email}${sentAt ? `, ${sentAt.toISOString().slice(0, 10)}` : ""}`.slice(0, 500),
+        source: `Email from ${fromEmail}${sentAt ? `, ${sentAt.toISOString().slice(0, 10)}` : ""}`.slice(0, 500),
         asOf: sentAt,
         note: "Filed from a forwarded email (Email-in)",
       });
@@ -491,7 +497,7 @@ async function fileEmail(
         : Promise.resolve(null),
     ]);
     await deps.sendReply({
-      to: sender.email,
+      to: fromEmail,
       workspaceId: link.workspaceId,
       originalSubject: subject,
       originalMessageId: inboundHeader(payload, "Message-ID"),

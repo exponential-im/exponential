@@ -163,6 +163,28 @@ describe("POST /api/webhooks/email (Email-in)", () => {
     expect(await response.json()).toEqual({ status: "rejected" });
   });
 
+  it("files mail from a member's verified extra address as them, and drops an unverified one", async () => {
+    const { address, workspace } = await workspaceWithAddress();
+    const sender = await createUser(db);
+    await addWorkspaceMember(db, workspace.id, sender.id, "member");
+    await db.userEmail.create({
+      data: { userId: sender.id, email: "sender@work.example.com", verifiedAt: new Date() },
+    });
+    await db.userEmail.create({ data: { userId: sender.id, email: "pending@work.example.com" } });
+
+    const unverified = await post(inboundPayload({ to: address, from: "pending@work.example.com" }));
+    expect(await unverified.json()).toEqual({ status: "rejected" });
+    expect(sendReply).not.toHaveBeenCalled();
+
+    const response = await post(inboundPayload({ to: address, from: "Sender@Work.example.com" }));
+    expect(await response.json()).toEqual({ status: "filed" });
+    const page = await db.knowledgePage.findFirstOrThrow({ where: { workspaceId: workspace.id } });
+    expect(page.createdById).toBe(sender.id);
+    expect(page.body).toContain("sender@work.example.com");
+    // The reply goes back to the address the email came from.
+    expect(sendReply).toHaveBeenCalledWith(expect.objectContaining({ to: "sender@work.example.com" }));
+  });
+
   it("files a member's email and its PDF in the project, replies once, and ignores a retry", async () => {
     const { owner, address, workspace, project } = await workspaceWithAddress({
       project: { isRestricted: true },

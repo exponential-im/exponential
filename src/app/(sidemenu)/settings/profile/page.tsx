@@ -17,6 +17,7 @@ import {
 import { ProfileCard } from './ProfileCard';
 import { WorkHoursCard } from './WorkHoursCard';
 import { TimezoneCard } from './TimezoneCard';
+import { EmailsCard } from './EmailsCard';
 import { GithubIdentityCard } from '~/app/_components/settings/GithubIdentityCard';
 
 const PROVIDERS = [
@@ -40,6 +41,9 @@ export default function ProfileSettingsPage() {
 
         {/* User Info */}
         <ProfileCard />
+
+        {/* Extra sender addresses for Email-in */}
+        <EmailsCard />
 
         {/* Work Hours */}
         <TimezoneCard />
