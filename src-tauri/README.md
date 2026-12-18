@@ -205,8 +205,9 @@ device without a wiki folder gets no wiki tools, and a session never creates one
 - The session is told never to quote the wiki in any of those. Nothing enforces
   that: no text is checked for wiki text.
 - The wiki server is not required. When it does not connect, the session goes
-  on without the wiki tools. A run's transcript then says so, and so does the
-  shell's log. A conversation does not show it: the session is told to say it
+  on without the wiki tools. A run's transcript then says so. The shell also
+  writes it to standard error, which you see only when the app runs from a
+  terminal. A conversation does not show it: the session is told to say it
   cannot reach the wiki when the answer needs it.
 - What a session reads goes to the CLI's vendor, as everything in a session does.
 
