@@ -3672,6 +3672,35 @@
         ]
       }
     },
+    "mastra.startDriverWork": {
+      "type": "mutation",
+      "inputOptional": false,
+      "input": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "actionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 10000
+          }
+        },
+        "required": [
+          "projectId"
+        ]
+      }
+    },
     "mastra.unlinkProjectFromGoal": {
       "type": "mutation",
       "inputOptional": false,
