@@ -49,6 +49,7 @@ import {
 import { resolvePrincipal } from "~/server/services/access/principal";
 import { buildAdrDraft } from "~/server/services/decisions/renderAdrMarkdown";
 import { settleDraftReviewNotification } from "~/server/services/decisions/settleDraftReviewNotification";
+import { settleDraftDecisionNotification } from "~/server/services/decisions/draftDecisionNotification";
 import { kickOutboundPostsForSubject } from "~/server/services/outboundPosts/deliver";
 import { TranscriptionProcessingService } from "~/server/services/TranscriptionProcessingService";
 import { reportHandledErrorServer } from "~/server/utils/reportHandledErrorServer";
@@ -296,9 +297,20 @@ async function ensureMeetingEditable(
  */
 async function settleDraftReviewAfter(
   db: PrismaClient,
-  subject: { transcriptionSession: { id: string } | null },
+  subject: { id: string; transcriptionSession: { id: string } | null },
 ) {
-  if (!subject.transcriptionSession) return;
+  if (!subject.transcriptionSession) {
+    // A meeting-less draft an agent logged has its own notification.
+    try {
+      await settleDraftDecisionNotification(db, subject.id);
+    } catch (error) {
+      reportHandledErrorServer(error, {
+        area: "decision.settleDraftDecisionNotification",
+        context: { decisionId: subject.id },
+      });
+    }
+    return;
+  }
   try {
     await settleDraftReviewNotification(db, subject.transcriptionSession.id);
   } catch (error) {

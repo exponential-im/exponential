@@ -27,6 +27,7 @@ import { TRPCError } from "@trpc/server";
 import { recordActivity } from "~/server/services/activity/recordActivity";
 import { DECISION_EVENTS } from "~/server/services/outboundPosts/producers/decision";
 import { formatDecisionLabel } from "~/lib/decision-label";
+import { notifyDraftDecisionLogged } from "~/server/services/decisions/draftDecisionNotification";
 import { parseEvidence, type DecisionEvidenceTurn } from "~/lib/decision-evidence";
 // Imported from the resolver module rather than the access barrel: the
 // barrel pulls in the Prisma singleton at module load.
@@ -488,7 +489,13 @@ export async function createDecision(db: PrismaClient, input: CreateDecisionInpu
 
   // The feed is filtered on workspaceId alone, so a draft's statement would
   // leak to people who may not see it. `confirmDraft` records the event.
-  if (asDraft) return decision;
+  if (asDraft) {
+    // The reviewer is told instead: a meeting-less draft is in no other list.
+    if (!decision.transcriptionSessionId) {
+      notifyDraftDecisionLogged(db, { decisionId: decision.id, createdById: input.createdById });
+    }
+    return decision;
+  }
 
   await recordActivity(db, {
     workspaceId: input.workspaceId,

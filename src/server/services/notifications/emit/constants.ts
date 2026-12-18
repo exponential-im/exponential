@@ -30,6 +30,8 @@ export const NOTIFICATION_CATEGORIES = {
   BILLING: "billing",
   /** Your approval is needed on a Decision, or an approval you asked for changed (ADR-0090). */
   DECISION_APPROVAL: "decision_approval",
+  /** Your agent logged a draft Decision that only a person can confirm (ADR-0070). */
+  DECISION_DRAFT: "decision_draft",
   /** Your project driver changed state: e.g. the DRI changed, so it is off (feature "Project driver"). */
   PROJECT_DRIVER: "project_driver",
 } as const;
@@ -96,6 +98,7 @@ export const CATEGORY_LIST = [
   NOTIFICATION_CATEGORIES.POSITION_ASSIGNED,
   NOTIFICATION_CATEGORIES.BILLING,
   NOTIFICATION_CATEGORIES.DECISION_APPROVAL,
+  NOTIFICATION_CATEGORIES.DECISION_DRAFT,
   NOTIFICATION_CATEGORIES.PROJECT_DRIVER,
 ] as const;
 
@@ -146,6 +149,9 @@ export const DEFAULT_MATRIX: Record<
   // Decision approval: a decision cannot be accepted until the approver
   // answers, so the request reaches them in the app and where they read mail.
   [NOTIFICATION_CATEGORIES.DECISION_APPROVAL]: { push: true, email: true, matrix: false, whatsapp: false, zulip: false },
+  // Draft decision: in-app only by default. An agent can log several in one
+  // session, and each one is already listed in the Inbox.
+  [NOTIFICATION_CATEGORIES.DECISION_DRAFT]: { push: true, email: false, matrix: false, whatsapp: false, zulip: false },
   // Project driver: the DRI must act (turn it on again), so in the app and by mail.
   [NOTIFICATION_CATEGORIES.PROJECT_DRIVER]: { push: true, email: true, matrix: false, whatsapp: false, zulip: false },
 };

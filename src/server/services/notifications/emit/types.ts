@@ -262,6 +262,18 @@ export interface DecisionApprovalSubject {
 }
 
 /**
+ * Draft decision (ADR-0070): an agent logged a meeting-less draft Decision,
+ * which stays out of the Decision Log until a person confirms it. Goes to the
+ * agent's owner, the same person the Inbox lists it for, and only while they
+ * can still confirm it. A draft from a meeting is announced per meeting
+ * (`meeting_ready`), and one Zoe logged while acting for a person is not
+ * announced: that person asked for it in the chat.
+ */
+export interface DecisionDraftSubject {
+  decisionId: string;
+}
+
+/**
  * Discriminated union pairing each category with its subject. `emitNotification`
  * narrows on `category`, so recipient resolvers and content builders get a
  * fully-typed subject with no casts.
@@ -335,6 +347,10 @@ export type EmitNotificationInput = {
   | {
       category: typeof NOTIFICATION_CATEGORIES.DECISION_APPROVAL;
       subject: DecisionApprovalSubject;
+    }
+  | {
+      category: typeof NOTIFICATION_CATEGORIES.DECISION_DRAFT;
+      subject: DecisionDraftSubject;
     }
   | {
       category: typeof NOTIFICATION_CATEGORIES.PROJECT_DRIVER;

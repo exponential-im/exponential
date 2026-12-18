@@ -545,3 +545,84 @@ test("Decision Log: points the reviewer at drafts waiting in the Inbox", async (
     await db.$disconnect();
   }
 });
+
+/**
+ * An agent's draft is in no list but the Inbox's and writes no activity
+ * event, so its reviewer is notified (ADR-0070). The fixture user's
+ * Assistant logs an open question through the API, as an agent does; the
+ * fixture user finds the notification in their Inbox, opens the draft from
+ * it, and confirming the draft marks the notification read.
+ */
+test("Agent draft: the agent's owner is notified, and confirming it clears the notification", async ({
+  page,
+  playwright,
+  baseURL,
+}) => {
+  loadDevEnvOrThrow();
+  const { PrismaClient } = await import("@prisma/client");
+  const { generateJWT } = await import("../src/server/utils/jwt");
+  const db = new PrismaClient();
+  const statement = `E2E: draft the Assistant logged (${Date.now()})`;
+  try {
+    const [workspace, assistant] = await Promise.all([
+      db.workspace.findUniqueOrThrow({ where: { slug: fixture.workspaceSlug }, select: { id: true } }),
+      db.user.findUniqueOrThrow({
+        where: { id: fixture.assistantUserId },
+        select: { id: true, email: true, name: true, image: true },
+      }),
+    ]);
+    // The Assistant's own credential.
+    // An empty cookie jar: a session cookie would win over the bearer token.
+    const asAssistant = await playwright.request.newContext({
+      baseURL,
+      storageState: { cookies: [], origins: [] },
+      extraHTTPHeaders: {
+        Authorization: `Bearer ${generateJWT(assistant, { tokenType: "agent-context" })}`,
+      },
+    });
+    const created = await asAssistant.post("/api/trpc/decision.create", {
+      data: { json: { workspaceId: workspace.id, statement, status: "OPEN" } },
+    });
+    expect(created.status(), await created.text()).toBe(200);
+    await asAssistant.dispose();
+
+    const draft = await db.decision.findFirstOrThrow({
+      where: { statement },
+      select: { id: true, reviewState: true, source: true },
+    });
+    expect(draft).toMatchObject({ reviewState: "DRAFT", source: "AGENT" });
+
+    // The notification is sent after the response, so wait for the row.
+    const unread = () =>
+      db.notification.findFirst({
+        where: { userId: fixture.userId, category: "decision_draft", message: { contains: statement } },
+        select: { readAt: true, title: true, deeplink: true },
+      });
+    await expect.poll(unread, { timeout: FIRST_PAINT_TIMEOUT }).toMatchObject({
+      readAt: null,
+      title: `${fixture.assistantName} logged a draft open question for you to review`,
+      deeplink: `/w/${fixture.workspaceSlug}/decisions/d/${draft.id}`,
+    });
+
+    await page.goto("/inbox");
+    const row = page.getByRole("link", { name: new RegExp(`${fixture.assistantName} logged a draft open question`) }).filter({
+      hasText: statement,
+    });
+    await expect(row).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+    await attachScreenshot(page, "inbox-agent-draft-notification");
+
+    // The link opens the draft itself, where it is confirmed.
+    await page.goto(`/w/${fixture.workspaceSlug}/decisions/d/${draft.id}`);
+    await expect(page.getByText("Draft — not in the Decision Log yet")).toBeVisible({
+      timeout: FIRST_PAINT_TIMEOUT,
+    });
+    await page.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(page.getByText("Draft — not in the Decision Log yet")).toHaveCount(0);
+    await expect.poll(async () => (await unread())?.readAt ?? null).not.toBeNull();
+  } finally {
+    // By the unique statement, never by a captured id.
+    await db.notification.deleteMany({ where: { message: { contains: statement } } });
+    await db.decision.deleteMany({ where: { statement } });
+    await db.$disconnect();
+  }
+});

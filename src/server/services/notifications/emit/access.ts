@@ -1,5 +1,6 @@
 import { AccessControlService } from "~/server/services/access/AccessControlService";
 import {
+  canEditDecision,
   canViewDecision,
   getDecisionAccess,
 } from "~/server/services/access/resolvers/decisionResolver";
@@ -75,6 +76,11 @@ export async function filterRecipientsByAccess(
   // through the decision resolver, which knows meeting and project visibility.
   if (input.category === NOTIFICATION_CATEGORIES.DECISION_APPROVAL) {
     return filterByDecisionView(input.db, input.subject.decisionId, recipientIds);
+  }
+  // A draft is told only to a person who can confirm it, which takes edit
+  // access (ADR-0070).
+  if (input.category === NOTIFICATION_CATEGORIES.DECISION_DRAFT) {
+    return filterByDraftDecisionEdit(input.db, input.subject.decisionId, recipientIds);
   }
   // A mention on a Decision comment is gated the same way.
   if (input.category === NOTIFICATION_CATEGORIES.MENTION && input.subject.decisionId) {
@@ -154,6 +160,38 @@ async function filterByDecisionView(
   const allowed = await Promise.all(
     recipientIds.map(async (userId) =>
       canViewDecision(await getDecisionAccess(db, userId, decision)) ? userId : null,
+    ),
+  );
+  return allowed.filter((id): id is string => id !== null);
+}
+
+/**
+ * Keep only the recipients who can confirm the draft Decision now. Only a
+ * meeting-less draft: a meeting's drafts are reviewed, and announced, per
+ * meeting.
+ */
+async function filterByDraftDecisionEdit(
+  db: EmitNotificationInput["db"],
+  decisionId: string,
+  recipientIds: string[],
+): Promise<string[]> {
+  const decision = await db.decision.findUnique({
+    where: { id: decisionId },
+    select: { workspaceId: true, projectId: true, reviewState: true, transcriptionSessionId: true },
+  });
+  if (decision?.reviewState !== "DRAFT" || decision.transcriptionSessionId) return [];
+  const allowed = await Promise.all(
+    recipientIds.map(async (userId) =>
+      canEditDecision(
+        await getDecisionAccess(db, userId, {
+          workspaceId: decision.workspaceId,
+          projectId: decision.projectId,
+          reviewState: "DRAFT",
+          transcriptionSession: null,
+        }),
+      )
+        ? userId
+        : null,
     ),
   );
   return allowed.filter((id): id is string => id !== null);
