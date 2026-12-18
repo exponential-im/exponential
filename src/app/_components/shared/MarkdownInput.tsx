@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ActionIcon, SegmentedControl, Textarea, Tooltip } from "@mantine/core";
 import {
   IconBold,
@@ -57,6 +57,10 @@ interface MarkdownInputProps {
 }
 
 type ToolbarAction = "bold" | "italic" | "list" | "link";
+
+const TOOLBAR_ICON_STYLE = {
+  "--ai-color": "var(--color-text-secondary)",
+} as CSSProperties;
 
 /**
  * Canonical Markdown input (ADR-0017): an autosizing textarea with a small
@@ -160,6 +164,10 @@ export function MarkdownInput({
         color="gray"
         size="sm"
         disabled={disabled}
+        // Mantine's subtle gray is gray-5 under the theme's primaryShade 5:
+        // too pale on light surfaces. The icon takes the secondary text token
+        // in every theme; Mantine's disabled colour still wins when disabled.
+        style={TOOLBAR_ICON_STYLE}
         onClick={() => applyAction(action)}
         aria-label={label}
       >
