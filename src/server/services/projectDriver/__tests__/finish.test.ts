@@ -152,18 +152,30 @@ describe("onDriverCheckFinished", () => {
 
   it("sends nothing for a check that asked nothing", async () => {
     summary({ on: false, sent: false });
-    db.driverQuestion.findFirst.mockResolvedValue(null);
+    db.driverQuestion.count.mockResolvedValue(0);
     await onDriverCheckFinished(db, RUN, NOW);
     expect(emitNotification).not.toHaveBeenCalled();
   });
 });
 
 describe("a check that ran past the summary", () => {
-  it("does not send its questions again when the summary was built after they were asked", async () => {
+  it("does not send questions the summary already showed", async () => {
     summary({ on: true, sent: true });
-    db.notification.findUnique.mockResolvedValue({ id: "n", createdAt: new Date("2026-12-16T10:05:00Z") } as any);
+    db.driverQuestion.count.mockResolvedValue(0); // none left with no showing
     await onDriverCheckFinished(db, RUN, NOW);
     expect(emitNotification).not.toHaveBeenCalled();
+  });
+
+  it("sends only the questions the summary left out", async () => {
+    summary({ on: true, sent: true });
+    db.driverQuestion.findMany.mockResolvedValue([
+      { id: "q14", number: 14, text: "Shown", recommendation: "Yes.", status: "OPEN", askedAt: NOW, timesShown: 1, sourceRunId: "run", project: { id: "p1", name: "P", slug: "p", workspace: { slug: "s" } } },
+      { id: "q15", number: 15, text: "Left out", recommendation: "No.", status: "OPEN", askedAt: NOW, timesShown: 0, sourceRunId: "run", project: { id: "p1", name: "P", slug: "p", workspace: { slug: "s" } } },
+    ] as any);
+    await onDriverCheckFinished(db, RUN, NOW);
+    const markdown = emitNotification.mock.calls[0]![0].subject.markdown as string;
+    expect(markdown).toContain("**Q15**");
+    expect(markdown).not.toContain("Q14");
   });
 });
 

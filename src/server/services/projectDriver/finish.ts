@@ -59,19 +59,24 @@ export async function onDriverCheckFinished(
         await startDriverCheckRun(db, { actionId: desk.actionId, agentId: run.agent.id, requestedById: desk.userId });
       }
     }
-    const firstAsked = await db.driverQuestion.findFirst({
-      where: { sourceRunId: run.id, status: { in: ["OPEN", "PARK_PROPOSED"] } },
-      orderBy: { askedAt: "asc" },
-      select: { askedAt: true },
+    // Not shown yet: the summary counts a showing for each question it
+    // carries, so a summary that left one out (its limit, or it was built
+    // before the check) leaves it at zero.
+    const unshown = await db.driverQuestion.count({
+      where: { sourceRunId: run.id, status: { in: ["OPEN", "PARK_PROPOSED"] }, timesShown: 0 },
     });
-    if (firstAsked) {
+    if (unshown > 0) {
       const schedule = await loadDriverSchedule(db, desk.userId);
-      const sentAt = schedule.dailySummaryOn ? await dailySummarySentAt(db, desk.userId, now, schedule.tz) : null;
-      // The summary shows them if it is still to come, or if it was built
-      // after the check recorded them (a check that ran past summary time).
-      const summaryShows = schedule.dailySummaryOn && (sentAt === null || sentAt >= firstAsked.askedAt);
-      if (!summaryShows) {
-        await sendQuestionsMessage(db, { userId: desk.userId, runId: run.id, localDate: localDate(now, schedule.tz) });
+      // A summary still to come shows them.
+      const summaryToCome =
+        schedule.dailySummaryOn && (await dailySummarySentAt(db, desk.userId, now, schedule.tz)) === null;
+      if (!summaryToCome) {
+        await sendQuestionsMessage(db, {
+          userId: desk.userId,
+          runId: run.id,
+          localDate: localDate(now, schedule.tz),
+          onlyUnshown: true,
+        });
       }
     }
   }
