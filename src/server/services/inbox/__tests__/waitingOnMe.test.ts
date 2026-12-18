@@ -16,7 +16,7 @@ import {
   countDraftDecisionsToReview,
   countWaitingOnMe,
   decisionsAwaitingMeWhere,
-  draftDecisionsToReviewWhere,
+  meetingDraftDecisionsToReviewWhere,
   listWaitingOnMe,
   meetingsWithDraftsToReviewWhere,
   qaTicketsWaitingOnMeWhere,
@@ -88,23 +88,41 @@ describe("waiting-on-me WHERE builders", () => {
     expect(where.AND).toHaveLength(4);
   });
 
-  it("drafts to review in a workspace: my agent drafts, and the drafts of unarchived meetings I own", () => {
-    expect(draftDecisionsToReviewWhere(USER, "ws1")).toEqual({
+  it("meeting drafts in a workspace: the drafts of unarchived meetings I own", () => {
+    expect(meetingDraftDecisionsToReviewWhere(USER, "ws1")).toEqual({
       workspaceId: "ws1",
-      OR: [
-        agentDraftsToReviewWhere(USER),
-        { reviewState: "DRAFT", transcriptionSession: { userId: USER, archivedAt: null } },
-      ],
+      reviewState: "DRAFT",
+      transcriptionSession: { userId: USER, archivedAt: null },
     });
   });
 
-  it("counts draft decisions, not meetings, for the Decision Log's review line", async () => {
-    const db = mockDeep<PrismaClient>();
-    db.decision.count.mockResolvedValue(3);
+  describe("countDraftDecisionsToReview (the Decision Log's review line)", () => {
+    it("adds my meeting drafts to the agent drafts I may still confirm, in that workspace", async () => {
+      const db = mockDeep<PrismaClient>();
+      db.decision.count.mockResolvedValue(2);
+      db.decision.findMany.mockResolvedValue([{ projectId: null }, { projectId: null }, { projectId: null }] as never);
+      db.workspaceUser.findUnique.mockResolvedValue({ role: "member", workspaceId: "ws1" } as never);
 
-    await expect(countDraftDecisionsToReview(db, USER, "ws1")).resolves.toBe(3);
-    expect(db.decision.count).toHaveBeenCalledWith({
-      where: draftDecisionsToReviewWhere(USER, "ws1"),
+      await expect(countDraftDecisionsToReview(db, USER, "ws1")).resolves.toBe(5);
+
+      expect(db.decision.count).toHaveBeenCalledWith({
+        where: meetingDraftDecisionsToReviewWhere(USER, "ws1"),
+      });
+      expect(db.decision.findMany).toHaveBeenCalledWith({
+        where: { AND: [agentDraftsToReviewWhere(USER), { workspaceId: "ws1" }] },
+        select: { projectId: true },
+      });
+      // Three drafts in one scope: edit access is resolved once.
+      expect(db.workspaceUser.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves out agent drafts a viewer can read but cannot confirm", async () => {
+      const db = mockDeep<PrismaClient>();
+      db.decision.count.mockResolvedValue(0);
+      db.decision.findMany.mockResolvedValue([{ projectId: null }, { projectId: null }] as never);
+      db.workspaceUser.findUnique.mockResolvedValue({ role: "viewer", workspaceId: "ws1" } as never);
+
+      await expect(countDraftDecisionsToReview(db, USER, "ws1")).resolves.toBe(0);
     });
   });
 
