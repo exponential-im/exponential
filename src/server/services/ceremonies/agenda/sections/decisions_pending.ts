@@ -1,7 +1,8 @@
 /**
  * `decisions_pending`: OPEN and PROPOSED Decisions (ADR-0060) in scope,
  * oldest first, confirmed rows only. Scope is `decisionsPendingScope`: the
- * ceremony's projects plus the Decisions that belong to no project, else its
+ * ceremony's projects (linked, or added by its scope rule, `../scope.ts`)
+ * plus the Decisions that belong to no project, else its
  * product, else the whole workspace. An OPEN decision is an open question;
  * "carried N times" is derived from how many occurrences it has sat on.
  * Only Decisions the whole workspace may read are listed
@@ -17,6 +18,7 @@ import type { AgendaItem, SectionModule } from "../types";
 import { readAgendaSnapshot } from "../types";
 import { buildWorkspaceAudienceDecisionWhere } from "~/server/services/access/resolvers/decisionResolver";
 import type { Prisma } from "@prisma/client";
+import { scopeProjectIds } from "../scope";
 
 /**
  * Which Decisions a ceremony's agenda raises, before the audience filter.
@@ -54,7 +56,7 @@ export const decisionsPendingSection: SectionModule = {
           // sees, so only Decisions every member may read (confirmed, in
           // this workspace, not behind a restricted project or private meeting).
           buildWorkspaceAudienceDecisionWhere(ctx.workspaceId),
-          decisionsPendingScope(ctx.ceremony, ctx.projectIds),
+          decisionsPendingScope(ctx.ceremony, scopeProjectIds(ctx)),
         ],
       },
       select: {

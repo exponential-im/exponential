@@ -84,6 +84,8 @@ interface FormState {
   agendaTemplate: AgendaSectionTemplate[];
   /** Append the linked-projects section to every generated agenda. */
   includeProjects: boolean;
+  /** Also scope the agenda by rule: busy, high-priority or ending projects (workspace-level ceremonies). */
+  includeActiveProjects: boolean;
   /** Run "Extract outputs" on every recording that attaches to an occurrence. */
   autoExtractOutputs: boolean;
   isActive: boolean;
@@ -133,6 +135,7 @@ function emptyForm(): FormState {
     projectIds: [],
     agendaTemplate: [],
     includeProjects: true,
+    includeActiveProjects: false,
     autoExtractOutputs: false,
     isActive: true,
     postToMatrix: false,
@@ -198,6 +201,7 @@ function fromCeremony(c: CeremonyDetail): FormState {
     projectIds: c.projects.map((p) => p.projectId),
     agendaTemplate: readAgendaTemplate(c.agendaTemplate),
     includeProjects: c.includeProjects,
+    includeActiveProjects: c.includeActiveProjects,
     autoExtractOutputs: c.autoExtractOutputs,
     isActive: c.isActive,
     postToMatrix: Boolean(c.matrixRoomId),
@@ -370,6 +374,7 @@ export function CeremonyEditorDrawer({
       projectIds: form.projectIds,
       agendaTemplate: form.agendaTemplate,
       includeProjects: form.includeProjects,
+      includeActiveProjects: form.includeActiveProjects,
       autoExtractOutputs: form.autoExtractOutputs,
       matrixRoomId: form.postToMatrix ? form.matrixRoomId : null,
       meetingUrl: orNull(form.meetingUrl.trim()),
@@ -681,6 +686,18 @@ export function CeremonyEditorDrawer({
                     checked={form.includeProjects}
                     onChange={(e) => set("includeProjects", e.currentTarget.checked)}
                     data-testid="ceremony-include-projects"
+                  />
+                  <Switch
+                    label="Also cover busy projects that are not linked"
+                    description={
+                      form.productId || form.teamId
+                        ? "Only for a ceremony with no product or team. This one covers its product's or team's projects."
+                        : "Adds the workspace's active projects that are high priority, end within 30 days, or moved in the last 14 days, to the projects list and Decisions pending."
+                    }
+                    checked={form.includeActiveProjects}
+                    onChange={(e) => set("includeActiveProjects", e.currentTarget.checked)}
+                    disabled={Boolean(form.productId ?? form.teamId) && !form.includeActiveProjects}
+                    data-testid="ceremony-include-active-projects"
                   />
                   <Switch
                     label="Post agendas to Matrix"
