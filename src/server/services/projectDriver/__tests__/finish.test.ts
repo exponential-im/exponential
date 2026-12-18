@@ -41,7 +41,11 @@ function summary(opts: { on: boolean; sent: boolean }) {
 beforeEach(() => {
   mockReset(db);
   emitNotification.mockReset();
-  emitNotification.mockResolvedValue([DRI]);
+  // A new notification: the pipeline runs onCreated for the recipient.
+  emitNotification.mockImplementation(async (input: { onCreated?: (id: string) => Promise<void> }) => {
+    await input.onCreated?.(DRI);
+    return [DRI];
+  });
   db.projectDriverDesk.findUnique.mockResolvedValue({
     id: "desk",
     userId: DRI,
@@ -91,6 +95,24 @@ describe("onDriverCheckFinished", () => {
     expect(emitNotification).not.toHaveBeenCalled();
   });
 
+  it("does not count a showing when the message was already sent", async () => {
+    summary({ on: true, sent: true });
+    emitNotification.mockResolvedValue([DRI]);
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(emitNotification).toHaveBeenCalledTimes(1);
+    expect(db.driverQuestion.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("starts a follow-up check for an answer that came in while the check ran", async () => {
+    summary({ on: true, sent: false });
+    db.driverQuestion.count.mockResolvedValue(1);
+    await onDriverCheckFinished(db, { ...RUN, startedAt: new Date("2026-12-16T09:50:00Z") }, NOW);
+    expect(db.projectDriver.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { lastCheckedAt: new Date("2026-12-16T09:50:00Z") } }),
+    );
+    expect(db.agentRun.create.mock.calls.length + db.externalAgent.findFirst.mock.calls.length).toBeGreaterThan(0);
+  });
+
   it("sends this check's questions alone when the summary was already sent", async () => {
     summary({ on: true, sent: true });
     await onDriverCheckFinished(db, RUN, NOW);
@@ -99,6 +121,7 @@ describe("onDriverCheckFinished", () => {
     expect(subject).toMatchObject({ kind: "driver_questions", userId: DRI, periodKey: "2026-12-16:run" });
     expect(subject.markdown).toContain("**Q14**");
     expect(subject.markdown).not.toContain("Q13");
+    expect(db.driverQuestion.updateMany).toHaveBeenCalled();
     expect(subject.agentContext).toContain("Q14 =");
     expect(db.driverQuestion.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ id: { in: ["q14"] } }) }),

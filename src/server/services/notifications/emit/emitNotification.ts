@@ -103,6 +103,7 @@ async function emitForRecipient(
     if (isUniqueViolation(error)) return;
     throw error;
   }
+  await input.onCreated?.(recipientId);
 
   // Resolve the recipient's enabled channels from their category × channel
   // matrix (seeded defaults + per-workspace email override). Only enabled

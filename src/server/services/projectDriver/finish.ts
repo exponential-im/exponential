@@ -26,7 +26,7 @@ export const FAILED_DAYS_NOTICE = 3;
  */
 export async function onDriverCheckFinished(
   db: PrismaClient,
-  run: { id: string; status: string; actionId: string; finishedAt: Date | null; agent: { id: string } },
+  run: { id: string; status: string; actionId: string; finishedAt: Date | null; startedAt?: Date | null; agent: { id: string } },
   now: Date = new Date(),
 ): Promise<void> {
   const desk = await db.projectDriverDesk.findUnique({ where: { actionId: run.actionId } });
@@ -41,8 +41,24 @@ export async function onDriverCheckFinished(
     }
     await db.projectDriver.updateMany({
       where: { project: drivenProjectsWhere(desk) },
-      data: { lastCheckedAt: run.finishedAt ?? now },
+      // The snapshot was read at the start: an answer that came in while the
+      // check ran must still reach the next check.
+      data: { lastCheckedAt: run.startedAt ?? run.finishedAt ?? now },
     });
+    // An answer that came in after the snapshot was read coalesced with this
+    // run, so no check has read it yet: start the follow-up it asked for.
+    if (run.startedAt) {
+      const lateAnswers = await db.driverQuestion.count({
+        where: {
+          project: drivenProjectsWhere(desk),
+          status: { in: ["ANSWERED", "PARKED"] },
+          answeredAt: { gte: run.startedAt },
+        },
+      });
+      if (lateAnswers > 0) {
+        await startDriverCheckRun(db, { actionId: desk.actionId, agentId: run.agent.id, requestedById: desk.userId });
+      }
+    }
     const asked = await db.driverQuestion.count({
       where: { sourceRunId: run.id, status: { in: ["OPEN", "PARK_PROPOSED"] } },
     });

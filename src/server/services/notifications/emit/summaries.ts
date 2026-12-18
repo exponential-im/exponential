@@ -217,8 +217,10 @@ async function emitSummary(
   kind: "daily" | "weekly" | "shutdown",
   digest: RenderedDigest,
   periodKey: string,
+  onCreated?: () => Promise<void>,
 ): Promise<void> {
   await emitNotification({
+    ...(onCreated ? { onCreated } : {}),
     category: NOTIFICATION_CATEGORIES.SUMMARY,
     actorUserId: null,
     subject: {
@@ -329,9 +331,12 @@ export async function generateScheduledSummaries(
         if (await isDailySummarySent(db, pref.userId, now, tz)) return;
         const digest = await buildDailyDigest(db, pref.userId, now, tz, options);
         if (digest) {
-          await emitSummary(db, pref.userId, "daily", digest, periodKey);
+          // Count the showings only when this call created the summary: two
+          // overlapping ticks can both pass the check above.
+          await emitSummary(db, pref.userId, "daily", digest, periodKey, () =>
+            recordShown(db, digest.shownQuestionIds ?? []),
+          );
           emitted++;
-          await recordShown(db, digest.shownQuestionIds ?? []);
         }
       });
     }

@@ -227,7 +227,12 @@ export async function sendQuestionsMessage(
   // Lazy: the emit pipeline loads every channel (and the DB client), which the
   // summary builder and the tests that import this module do not need.
   const { emitNotification } = await import("~/server/services/notifications/emit/emitNotification");
-  const sent = await emitNotification({
+  let created = false;
+  await emitNotification({
+    onCreated: async () => {
+      created = true;
+      await recordShown(db, items.map((q) => q.id));
+    },
     category: NOTIFICATION_CATEGORIES.SUMMARY,
     actorUserId: null,
     subject: {
@@ -242,7 +247,5 @@ export async function sendQuestionsMessage(
     },
     db,
   });
-  if (!sent?.includes(input.userId)) return 0;
-  await recordShown(db, items.map((q) => q.id));
-  return items.length;
+  return created ? items.length : 0;
 }
