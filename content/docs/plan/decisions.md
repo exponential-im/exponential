@@ -51,7 +51,7 @@ Two rules decide how a new Decision starts:
 - If a person creates it with their own credential, it starts **confirmed**.
 - If an agent creates it, or the caller labels it with the source `AGENT`, it starts as a **draft**.
 
-The credential decides which rule applies. A label cannot make an agent's Decision look like a person's Decision.
+The credential says who the caller is. A label can make a person's Decision a draft. A label cannot make an agent's Decision confirmed.
 
 | Route | Who starts it | Starts as | Who confirms |
 |---|---|---|---|
