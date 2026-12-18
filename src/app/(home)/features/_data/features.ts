@@ -723,8 +723,8 @@ export const features: FeatureData[] = [
       {
         heading: "Drafts, not surprises",
         body: [
-          "Click Create Actions and AI drafts the action items from the transcript. You review them, then add them to the meeting's project, with duplicates caught. Recurring ceremonies can opt in to having this done automatically. Either way, a person decides what becomes work, because an AI that quietly files forty tasks after a brainstorm is not helping.",
-          "Extract outputs does the same for what was decided and what is still open. Drafts wait on the meeting's Outputs tab and in Inbox → Waiting on me, and once confirmed they join the Decision Log with the quote they came from, so six months later you can see who agreed to what, and in which words.",
+          "Click Extract outputs and AI drafts the action items from the transcript. You review them, then add them to the meeting's project, with duplicates caught. Recurring ceremonies can opt in to having this done automatically. Either way, a person decides what becomes work, because an AI that quietly files forty tasks after a brainstorm is not helping.",
+          "The same click drafts what was decided and what is still open. Those drafts wait on the meeting's Outputs tab and in Inbox → Waiting on me, and once confirmed they join the Decision Log with the quote they came from, so six months later you can see who agreed to what, and in which words.",
         ],
       },
       {

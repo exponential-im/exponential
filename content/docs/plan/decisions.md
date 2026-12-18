@@ -95,8 +95,8 @@ A ceremony can do step 2 automatically. Turn on **Extract outputs automatically*
 
 ### Where to find the drafts
 
-- A draft from a meeting is on that meeting's **Outputs** tab.
-- A draft from an agent is in [Inbox](/inbox) → **Waiting on me** → **Draft decisions to review**.
+- A draft from a meeting is on that meeting's **Outputs** tab. [Inbox](/inbox) → **Waiting on me** → **Draft decisions to review** also shows one row for each meeting that has drafts.
+- A draft from an agent is in the same Inbox section, one row for each draft.
 
 A draft has a number, but it is not in the Decision Log, the counts or an agenda. Only the people who can confirm it can see it.
 
@@ -183,7 +183,7 @@ Before the meeting, examine each pending Decision:
 ## How to read the log
 
 - Filter by status: **All**, **Accepted**, **Superseded**, **Proposed**, **Open**.
-- Filter by source: **Code** (ADRs from git, read-only), **Meeting** (from a meeting), **Manual** (logged by a person or an agent).
+- Filter by source: **Code** (ADRs from git, read-only), **Meeting** (from a meeting), **Manual** (all other Decisions). The log has no filter for the source Agent: a confirmed Decision that an agent logged is under **Manual**. Its page shows which agent logged it.
 - Filter by **Pillar** or **label**. ADRs have neither, so the log hides them while one of these filters is on.
 - **Grouped** puts Decisions under their repository, ceremony or project. **Flat** is one list. **All products** narrows the log to one product.
 - Each row shows the title, with the statement below it.
