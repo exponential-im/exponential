@@ -274,7 +274,7 @@ function scopedRows(scope: ResourceScope): Prisma.ResourceWhereInput {
  *
  * Shaped to be spread into a `where` beside other fields.
  */
-async function visibleRows(
+export async function visibleResourceRows(
   db: PrismaClient,
   scope: ResourceScope,
   only: { projectId?: string } = {},
@@ -673,7 +673,7 @@ export const resourceRouter = createTRPCRouter({
       // The reader opens anything the caller can see: their own Resources,
       // and those filed under Projects they are in.
       const row = await ctx.db.resource.findFirst({
-        where: { id: input.id, ...(await visibleRows(ctx.db, ctx.scope)) },
+        where: { id: input.id, ...(await visibleResourceRows(ctx.db, ctx.scope)) },
         omit: SAVED_ROW_OMIT,
         include: {
           project: { select: { id: true, name: true } },
@@ -726,7 +726,7 @@ export const resourceRouter = createTRPCRouter({
 
       const rows = await ctx.db.resource.findMany({
         where: {
-          ...(await visibleRows(ctx.db, scope)),
+          ...(await visibleResourceRows(ctx.db, scope)),
           archivedAt: null,
           identity: { not: null },
         },
@@ -796,7 +796,7 @@ export const resourceRouter = createTRPCRouter({
       // caller's own even inside a Project.
       const listsProject = Boolean(input.projectId) && !input.readStatus && !scope.agentId;
       const rows = listsProject
-        ? await visibleRows(ctx.db, scope, { projectId: input.projectId })
+        ? await visibleResourceRows(ctx.db, scope, { projectId: input.projectId })
         : scopedRows(scope);
 
       // Under AND so neither can collide with the title/description `OR`
@@ -983,7 +983,7 @@ export const resourceRouter = createTRPCRouter({
       // Only a Resource the caller can see: their own, or one filed under a
       // Project they are in. Anything else does not exist to them.
       const existing = await ctx.db.resource.findFirst({
-        where: { id: input.id, ...(await visibleRows(ctx.db, scope)) },
+        where: { id: input.id, ...(await visibleResourceRows(ctx.db, scope)) },
         select: { id: true, userId: true, projectId: true, workspaceId: true },
       });
       if (!existing) {

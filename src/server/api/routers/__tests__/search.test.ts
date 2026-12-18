@@ -101,7 +101,10 @@ vi.mock("~/server/services/KnowledgeService", () => ({
 import { createMockCaller } from "~/test/trpc-helpers";
 import {
   buildActionAccessWhere,
+  buildDecisionAccessWhereAcrossWorkspaces,
+  buildProjectAccessWhere,
   buildWorkspaceAccessWhere,
+  buildWorkspaceWriteWhere,
 } from "~/server/services/access";
 import { matchesWhere } from "~/test/prismaWhere";
 
@@ -125,6 +128,20 @@ function stubEmptyResults(dbMock: DeepMockProxy<PrismaClient>) {
   dbMock.crmContact.findMany.mockResolvedValue([]);
   dbMock.crmOrganization.findMany.mockResolvedValue([]);
   dbMock.product.findMany.mockResolvedValue([]);
+  dbMock.decision.findMany.mockResolvedValue([]);
+  dbMock.adrDocument.findMany.mockResolvedValue([]);
+  dbMock.tag.findMany.mockResolvedValue([]);
+  dbMock.insight.findMany.mockResolvedValue([]);
+  dbMock.research.findMany.mockResolvedValue([]);
+  dbMock.retrospective.findMany.mockResolvedValue([]);
+  dbMock.featureScope.findMany.mockResolvedValue([]);
+  dbMock.resource.findMany.mockResolvedValue([]);
+  dbMock.deal.findMany.mockResolvedValue([]);
+  dbMock.collection.findMany.mockResolvedValue([]);
+  dbMock.workflowDefinition.findMany.mockResolvedValue([]);
+  dbMock.form.findMany.mockResolvedValue([]);
+  dbMock.team.findMany.mockResolvedValue([]);
+  dbMock.user.findMany.mockResolvedValue([]);
 }
 
 describe("search router — global (mocked)", () => {
@@ -635,6 +652,222 @@ describe("search router — global ticket search (mocked)", () => {
     expect(res.results.filter((r) => r.type === "ticket").map((r) => r.id)).toEqual(["named"]);
     // Title text names no ticket, so only the text query ran.
     expect(dbMock.ticket.findMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("search router — global: decisions, product research, CRM and people (mocked)", () => {
+  let dbMock: DeepMockProxy<PrismaClient>;
+
+  beforeEach(() => {
+    dbMock = getDbMock();
+    mockReset(dbMock);
+    stubEmptyResults(dbMock);
+  });
+
+  it("finds a Decision by title, statement or D- label, gated like decision.list", async () => {
+    dbMock.decision.findMany.mockResolvedValue([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "d1", number: 42, title: null, statement: "Text place beats Dataminr location\nmore", status: "ACCEPTED", workspace: workspaceRef } as any,
+    ]);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    const res = await caller.search.global({ query: "d-0042", workspaceId });
+
+    const where = dbMock.decision.findMany.mock.calls[0]?.[0]?.where;
+    expect(where?.AND).toEqual([
+      buildDecisionAccessWhereAcrossWorkspaces(callerId),
+      { workspaceId },
+      {
+        OR: [
+          { title: { contains: "d-0042", mode: "insensitive" } },
+          { statement: { contains: "d-0042", mode: "insensitive" } },
+          { number: 42 },
+        ],
+      },
+    ]);
+    // An untitled Decision falls back to the first line of its statement.
+    expect(res.results).toContainEqual({
+      type: "decision",
+      id: "d1",
+      title: "Text place beats Dataminr location",
+      subtitle: "D-0042 ACCEPTED",
+      workspace: workspaceRef,
+      url: "/w/clear/decisions/d/D-0042",
+    });
+  });
+
+  it("does not match a Decision number for ordinary text", async () => {
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    await caller.search.global({ query: "place" });
+    const where = dbMock.decision.findMany.mock.calls[0]?.[0]?.where;
+    expect(JSON.stringify(where)).not.toContain('"number"');
+  });
+
+  it("finds ADRs for a person with edit rights, in enrolled repositories only", async () => {
+    dbMock.adrDocument.findMany.mockResolvedValue([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "adr1", title: "Markdown is canonical", number: 17, status: "ACCEPTED", repository: { workspace: workspaceRef } } as any,
+    ]);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    const res = await caller.search.global({ query: "markdown" });
+
+    const where = dbMock.adrDocument.findMany.mock.calls[0]?.[0]?.where;
+    expect(where).toMatchObject({
+      deletedAt: null,
+      repository: { workspace: buildWorkspaceWriteWhere(callerId), adrSyncConfigs: { some: {} } },
+    });
+    expect(res.results).toContainEqual({
+      type: "adr",
+      id: "adr1",
+      title: "Markdown is canonical",
+      subtitle: "ADR-0017 ACCEPTED",
+      workspace: workspaceRef,
+      url: "/w/clear/decisions/adr1",
+    });
+  });
+
+  it("never searches ADRs for an agent: adr.list is for a person only", async () => {
+    const caller = createMockCaller({ userId: callerId, db: dbMock, tokenType: "agent-context" });
+    const res = await caller.search.global({ query: "markdown" });
+    expect(dbMock.adrDocument.findMany).not.toHaveBeenCalled();
+    expect(res.results.filter((r) => r.type === "adr")).toEqual([]);
+  });
+
+  it("finds active Pillars, insights, research and scopes behind the workspace gate", async () => {
+    dbMock.tag.findMany.mockResolvedValue([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "t1", name: "Reliability", slug: "reliability", workspace: workspaceRef } as any,
+    ]);
+    dbMock.featureScope.findMany.mockResolvedValue([
+      {
+        id: "s1",
+        version: "V2",
+        description: "Reliability dashboard for on-call",
+        feature: { id: "f1", name: "Observability", product: { slug: "clear", workspace: workspaceRef } },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      } as any,
+    ]);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    const res = await caller.search.global({ query: "reliab" });
+
+    const gate = { is: buildWorkspaceAccessWhere(callerId) };
+    expect(dbMock.tag.findMany.mock.calls[0]?.[0]?.where).toMatchObject({
+      category: "pillar",
+      archivedAt: null,
+      workspace: gate,
+    });
+    expect(dbMock.insight.findMany.mock.calls[0]?.[0]?.where).toMatchObject({
+      product: { workspace: gate },
+      duplicateOfId: null,
+    });
+    expect(dbMock.research.findMany.mock.calls[0]?.[0]?.where).toMatchObject({ product: { workspace: gate } });
+    expect(dbMock.featureScope.findMany.mock.calls[0]?.[0]?.where).toMatchObject({
+      feature: { product: { workspace: gate } },
+    });
+    expect(res.results).toContainEqual({
+      type: "pillar",
+      id: "t1",
+      title: "Reliability",
+      subtitle: null,
+      workspace: workspaceRef,
+      url: "/w/clear/pillars/reliability",
+    });
+    expect(res.results).toContainEqual({
+      type: "scope",
+      id: "s1",
+      title: "Reliability dashboard for on-call",
+      subtitle: "Observability V2",
+      workspace: workspaceRef,
+      url: "/w/clear/products/clear/features/f1/scopes/s1",
+    });
+  });
+
+  it("leaves a retrospective with no product unlinked", async () => {
+    dbMock.retrospective.findMany.mockResolvedValue([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "r1", title: "Cycle 21 retro", workspace: workspaceRef, product: { slug: "clear" } } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "r2", title: "Team retro", workspace: workspaceRef, product: null } as any,
+    ]);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    const res = await caller.search.global({ query: "retro" });
+    const retros = res.results.filter((r) => r.type === "retrospective");
+    expect(retros.map((r) => r.url)).toEqual(["/w/clear/products/clear/retrospectives/r1", null]);
+  });
+
+  it("finds the caller's own Resources, and keeps workspace-less ones in a workspace search", async () => {
+    dbMock.resource.findMany.mockResolvedValue([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "res1", title: "Shape Up", contentType: "web_page", workspace: null } as any,
+    ]);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    const res = await caller.search.global({ query: "shape", workspaceId });
+
+    const and = dbMock.resource.findMany.mock.calls[0]?.[0]?.where?.AND as unknown[];
+    // No workspace is visible in this mock, so nothing is shared: own rows only.
+    expect(and[0]).toEqual({ userId: callerId });
+    expect(and[1]).toEqual({ OR: [{ workspaceId }, { workspaceId: null }] });
+    expect(and[2]).toMatchObject({ archivedAt: null });
+    expect(res.results).toContainEqual({
+      type: "resource",
+      id: "res1",
+      title: "Shape Up",
+      subtitle: "web_page",
+      workspace: null,
+      url: "/knowledge-base/res1",
+    });
+  });
+
+  it("gates deals by project access and CRM forms and automations by direct membership", async () => {
+    dbMock.deal.findMany.mockResolvedValue([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "deal1", title: "NRC renewal", projectId: "p9", stage: { name: "Proposal" }, workspace: workspaceRef } as any,
+    ]);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    const res = await caller.search.global({ query: "nrc" });
+
+    expect(dbMock.deal.findMany.mock.calls[0]?.[0]?.where?.project).toEqual(buildProjectAccessWhere(callerId));
+    const direct = { members: { some: { userId: callerId } } };
+    expect(dbMock.form.findMany.mock.calls[0]?.[0]?.where?.workspace).toEqual(direct);
+    expect(dbMock.workflowDefinition.findMany.mock.calls[0]?.[0]?.where).toMatchObject({
+      workspace: direct,
+      triggerType: "crm_contact_type",
+    });
+    expect(dbMock.collection.findMany.mock.calls[0]?.[0]?.where?.workspace).toEqual({
+      is: buildWorkspaceAccessWhere(callerId),
+    });
+    expect(res.results).toContainEqual({
+      type: "deal",
+      id: "deal1",
+      title: "NRC renewal",
+      subtitle: "Proposal",
+      workspace: workspaceRef,
+      url: "/w/clear/crm/pipeline?pipeline=p9&deal=deal1",
+    });
+  });
+
+  it("finds only the caller's teams, and only people who share a workspace with the caller", async () => {
+    dbMock.user.findMany.mockResolvedValue([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "u2", name: "Andi", handle: "andi", isAgent: false } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { id: "u3", name: "Andi's Claude", handle: null, isAgent: true } as any,
+    ]);
+    const caller = createMockCaller({ userId: callerId, db: dbMock });
+    const res = await caller.search.global({ query: "andi" });
+
+    expect(dbMock.team.findMany.mock.calls[0]?.[0]?.where?.members).toEqual({ some: { userId: callerId } });
+    const shared = { AND: [buildWorkspaceAccessWhere(callerId)] };
+    const where = dbMock.user.findMany.mock.calls[0]?.[0]?.where;
+    expect(where?.OR).toEqual([
+      { workspaceMemberships: { some: { workspace: shared } } },
+      { teams: { some: { team: { workspace: { is: shared } } } } },
+    ]);
+    // The name is the only matched field: an email must never be searchable.
+    expect(JSON.stringify(where)).not.toContain("email");
+    expect(res.results.filter((r) => r.type === "person")).toEqual([
+      { type: "person", id: "u2", title: "Andi", subtitle: null, workspace: null, url: "/people/andi" },
+      { type: "person", id: "u3", title: "Andi's Claude", subtitle: "Agent", workspace: null, url: "/people/u3" },
+    ]);
   });
 });
 

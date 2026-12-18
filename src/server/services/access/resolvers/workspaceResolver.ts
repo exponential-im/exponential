@@ -140,6 +140,17 @@ export function buildWorkspaceAccessWhere(userId: string) {
 }
 
 /**
+ * Build a Prisma WHERE clause that matches workspaces the user is a DIRECT
+ * member of (a `WorkspaceUser` row, any role). Team-based access does not
+ * match. This is the DB-level twin of the CRM routers' `assertMember` gate
+ * (contacts, organizations, forms, automations); use
+ * `buildWorkspaceAccessWhere` everywhere team-based access counts.
+ */
+export function buildWorkspaceDirectMemberWhere(userId: string) {
+  return { members: { some: { userId } } };
+}
+
+/**
  * Build a Prisma WHERE clause that matches workspaces the user holds a
  * **write role** in: the DB-level twin of
  * `canEditWorkspaceContent((await getWorkspaceMembership(…))?.role)`.
