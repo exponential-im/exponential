@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { QUEUED_RETRY_AFTER_MS, RUN_HEARTBEAT_TIMEOUT_MS } from "./constants";
 import { dispatchQueuedRuns, type DispatchResult } from "./dispatch";
-import { appendRunEvent } from "./events";
+import { tryAppendRunEvent } from "./events";
 import { onRunFinished } from "./finish";
 
 export interface SweepResult {
@@ -61,7 +61,8 @@ export async function sweepAgentRuns(db: PrismaClient, now: Date): Promise<Sweep
     });
     if (result.count === 1) {
       timedOut.push(id);
-      await appendRunEvent(db, { runId: id, kind: "status", payload: { status: "TIMED_OUT" } });
+      // A lost transcript entry must not skip the finish hook, nor stop the sweep.
+      await tryAppendRunEvent(db, { runId: id, kind: "status", payload: { status: "TIMED_OUT" } });
       await onRunFinished(db, id);
     }
   }
@@ -109,7 +110,10 @@ async function requeueLocalRun(
     data: { status: "QUEUED", claimedBy: null, startedAt: null, lastEventAt: null },
   });
   if (result.count !== 1) return false;
-  await appendRunEvent(db, {
+  // Best effort, so one run cannot stop the sweep. If it is lost, the run is
+  // not marked as requeued, and a second silence requeues it once more
+  // instead of timing it out.
+  await tryAppendRunEvent(db, {
     runId,
     kind: "status",
     payload: { status: "QUEUED", requeued: true },

@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 
 vi.hoisted(() => {
   process.env.OPENAI_API_KEY ??= "sk-test-dummy";
@@ -444,6 +444,60 @@ describe("agentRun.finish records the usage of a local run (ADR-0091)", () => {
     expect(result).toMatchObject({ finished: false });
     expect(db.usageEvent.create).not.toHaveBeenCalled();
     expect(db.agentRun.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("finish SUCCEEDED while the runner's last batch takes the same seq: the status event lands on the next seq, then usage and the finish hook", async () => {
+    // The race seen on 2026-12-17: the session called the finish tool while
+    // the runner was still sending events. The app read max 4 and picked 5;
+    // the runner's batch stored 5 first.
+    db.agentRunEvent.aggregate
+      .mockResolvedValueOnce({ _max: { seq: 4 } } as never)
+      .mockResolvedValueOnce({ _max: { seq: 5 } } as never);
+    db.agentRunEvent.create
+      .mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError("Unique constraint failed on the fields: (`runId`,`seq`)", {
+          code: "P2002",
+          clientVersion: "test",
+          meta: { target: ["runId", "seq"] },
+        }),
+      )
+      .mockResolvedValueOnce({ id: "ev", seq: 6 } as never);
+
+    const result = await runner(db).agentRun.finish({ runId: RUN, status: "SUCCEEDED", summary: "Done.", usage: USAGE });
+
+    expect(result).toEqual({ finished: true, status: "SUCCEEDED" });
+    expect(db.agentRunEvent.create.mock.calls[1]?.[0]).toMatchObject({
+      data: { runId: RUN, seq: 6, kind: "status", payload: { status: "SUCCEEDED" } },
+    });
+    expect(db.usageEvent.create).toHaveBeenCalledTimes(1);
+    expect(finishMock).toHaveBeenCalledWith(expect.anything(), RUN);
+  });
+
+  it.each(["SUCCEEDED", "FAILED"] as const)(
+    "finish %s whose status event cannot be written still records the usage and runs the finish hook",
+    async (status) => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      db.agentRunEvent.create.mockRejectedValue(new Error("connection reset"));
+
+      const result = await runner(db).agentRun.finish({ runId: RUN, status, usage: USAGE });
+
+      // The status is already saved: the runner must not see a failure it cannot retry.
+      expect(result).toEqual({ finished: true, status });
+      expect(db.usageEvent.create).toHaveBeenCalledTimes(1);
+      expect(finishMock).toHaveBeenCalledWith(expect.anything(), RUN);
+      error.mockRestore();
+    },
+  );
+
+  it("finish WAITING_ON_OWNER whose transcript entry cannot be written still returns the question and records the usage", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    db.agentRunEvent.create.mockRejectedValue(new Error("connection reset"));
+
+    const result = await runner(db).agentRun.finish({ runId: RUN, status: "WAITING_ON_OWNER", question: "12 or 19 Nov?", usage: USAGE });
+
+    expect(result).toEqual({ finished: true, status: "WAITING_ON_OWNER", commentId: "c1" });
+    expect(db.usageEvent.create).toHaveBeenCalledTimes(1);
+    error.mockRestore();
   });
 
   it("writes no event, and still finishes the run, on an install that does not meter", async () => {

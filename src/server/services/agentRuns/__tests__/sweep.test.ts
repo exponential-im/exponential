@@ -99,6 +99,29 @@ describe("sweep → finish hook", () => {
   });
 });
 
+describe("sweep · an event that cannot be written", () => {
+  it("still runs the finish hook, and goes on to the next stale run", async () => {
+    mockReset(db);
+    finishMock.mockClear();
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    db.$transaction.mockImplementation(((cb: (tx: unknown) => unknown) => cb(db)) as never);
+    db.agentRunEvent.aggregate.mockResolvedValue({ _max: { seq: 0 } } as never);
+    db.agentRunEvent.create.mockRejectedValue(new Error("connection reset"));
+    db.agentRun.update.mockResolvedValue({} as never);
+    db.agentRun.findMany
+      .mockResolvedValueOnce([{ id: "stale-1", executor: "MASTRA" }, { id: "stale-2", executor: "MASTRA" }] as never)
+      .mockResolvedValueOnce([] as never);
+    db.agentRun.updateMany.mockResolvedValue({ count: 1 } as never);
+
+    const result = await sweepAgentRuns(db, NOW);
+
+    expect(result.timedOut).toEqual(["stale-1", "stale-2"]);
+    expect(finishMock).toHaveBeenCalledWith(db, "stale-1");
+    expect(finishMock).toHaveBeenCalledWith(db, "stale-2");
+    error.mockRestore();
+  });
+});
+
 describe("sweepAgentRuns · a local run whose runner went silent (ADR-0091)", () => {
   const cutoff = new Date(NOW.getTime() - 5 * 60 * 1000);
 

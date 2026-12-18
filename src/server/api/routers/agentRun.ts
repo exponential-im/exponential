@@ -3,7 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { after } from "next/server";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { getActionAccess, canViewAction, buildActionEditWhere } from "~/server/services/access";
-import { appendRunEvent, appendRunEvents } from "~/server/services/agentRuns/events";
+import { appendRunEvent, appendRunEvents, tryAppendRunEvent } from "~/server/services/agentRuns/events";
 import { onRunFinished } from "~/server/services/agentRuns/finish";
 import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
 import { recordLocalRunUsage } from "~/server/services/agentRuns/localUsage";
@@ -129,7 +129,8 @@ export const agentRunRouter = createTRPCRouter({
         data: { status: "CANCELLED", finishedAt: new Date(), lastEventAt: new Date() },
       });
       if (updated.count === 1) {
-        await appendRunEvent(ctx.db, {
+        // The cancel is saved: a lost transcript entry must not skip the finish hook.
+        await tryAppendRunEvent(ctx.db, {
           runId: run.id,
           kind: "status",
           payload: { status: "CANCELLED", by: ctx.session.user.id, was: run.status },
@@ -176,7 +177,9 @@ export const agentRunRouter = createTRPCRouter({
       if (updated.count !== 1) {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "A runner picked up this run first" });
       }
-      await appendRunEvent(ctx.db, {
+      // The run is already the hosted Assistant's: a lost transcript entry
+      // must not answer the owner with an error for a change that was made.
+      await tryAppendRunEvent(ctx.db, {
         runId: run.id,
         kind: "log",
         payload: { text: "Sent to the hosted Assistant", sentToHosted: true, by: ctx.session.user.id },
@@ -444,7 +447,10 @@ export const agentRunRouter = createTRPCRouter({
         },
       });
       if (updated.count === 1) {
-        await appendRunEvent(ctx.db, { runId: run.id, kind: "status", payload: { status: input.status } });
+        // The status is saved and the run is no longer RUNNING, so the runner
+        // cannot retry this call: a lost transcript entry must not skip the
+        // usage record or the finish hook, nor fail the call.
+        await tryAppendRunEvent(ctx.db, { runId: run.id, kind: "status", payload: { status: input.status } });
         await recordLocalRunUsage(ctx.db, { runId: run.id, usage: input.usage });
         await onRunFinished(ctx.db, run.id);
       }

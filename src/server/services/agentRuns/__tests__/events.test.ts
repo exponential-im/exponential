@@ -2,10 +2,18 @@
  * The run event log (ADR-0067, Agent PRD D5): seq is monotonic per run, every
  * append is a heartbeat, and a tool_call bumps the live tool count.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
-import type { PrismaClient } from "@prisma/client";
-import { appendRunEvent, appendRunEvents } from "../events";
+import { Prisma, type PrismaClient } from "@prisma/client";
+import { appendRunEvent, appendRunEvents, tryAppendRunEvent, APPEND_SEQ_ATTEMPTS } from "../events";
+
+/** What Postgres raises when another writer already holds `(runId, seq)`. */
+function seqTaken() {
+  return new Prisma.PrismaClientKnownRequestError(
+    "Unique constraint failed on the fields: (`runId`,`seq`)",
+    { code: "P2002", clientVersion: "test", meta: { target: ["runId", "seq"] } },
+  );
+}
 
 const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
 
@@ -69,6 +77,87 @@ describe("appendRunEvent", () => {
 
     const update = db.agentRun.update.mock.calls[0]?.[0] as { data: Record<string, unknown> };
     expect(update.data).toEqual({ toolCallCount: { increment: 1 } });
+  });
+});
+
+describe("appendRunEvent · a seq another writer took meanwhile", () => {
+  // A local runner numbers its own events and sends them through
+  // appendRunEvents while the app appends its own (finish, cancel, the
+  // sweep). Both can pick the same number: the transaction does not stop it.
+  beforeEach(() => {
+    mockReset(db);
+    db.$transaction.mockImplementation(((cb: (tx: unknown) => unknown) => cb(db)) as never);
+    db.agentRun.update.mockResolvedValue({} as never);
+  });
+
+  it("takes the next free seq when the runner stored the one it picked first", async () => {
+    // First read: max 4, so it picks 5 — but the runner's batch stores 5 first.
+    db.agentRunEvent.aggregate
+      .mockResolvedValueOnce({ _max: { seq: 4 } } as never)
+      .mockResolvedValueOnce({ _max: { seq: 5 } } as never);
+    db.agentRunEvent.create
+      .mockRejectedValueOnce(seqTaken())
+      .mockImplementationOnce(((args: { data: { seq: number } }) =>
+        Promise.resolve({ id: "ev", seq: args.data.seq })) as never);
+
+    const ev = await appendRunEvent(db, { runId: "run-1", kind: "status", payload: { status: "SUCCEEDED" } });
+
+    expect(ev.seq).toBe(6);
+    expect(db.agentRunEvent.create).toHaveBeenCalledTimes(2);
+    // The failed insert aborted its transaction, so the retry is a new one.
+    expect(db.$transaction).toHaveBeenCalledTimes(2);
+    // The heartbeat is written once, by the attempt that stored the event.
+    expect(db.agentRun.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up after a bounded number of attempts and rethrows the unique error", async () => {
+    db.agentRunEvent.aggregate.mockResolvedValue({ _max: { seq: 4 } } as never);
+    db.agentRunEvent.create.mockRejectedValue(seqTaken());
+
+    await expect(
+      appendRunEvent(db, { runId: "run-1", kind: "text", payload: { text: "x" } }),
+    ).rejects.toMatchObject({ code: "P2002" });
+    expect(APPEND_SEQ_ATTEMPTS).toBeGreaterThan(1);
+    expect(db.agentRunEvent.create).toHaveBeenCalledTimes(APPEND_SEQ_ATTEMPTS);
+  });
+
+  it("does not retry any other error", async () => {
+    db.agentRunEvent.aggregate.mockResolvedValue({ _max: { seq: 4 } } as never);
+    db.agentRunEvent.create.mockRejectedValue(new Error("connection reset"));
+
+    await expect(
+      appendRunEvent(db, { runId: "run-1", kind: "text", payload: { text: "x" } }),
+    ).rejects.toThrow("connection reset");
+    expect(db.agentRunEvent.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("tryAppendRunEvent (an event written after the run's status already changed)", () => {
+  beforeEach(() => {
+    mockReset(db);
+    db.$transaction.mockImplementation(((cb: (tx: unknown) => unknown) => cb(db)) as never);
+    db.agentRun.update.mockResolvedValue({} as never);
+    db.agentRunEvent.aggregate.mockResolvedValue({ _max: { seq: 2 } } as never);
+  });
+
+  it("returns the stored event like appendRunEvent", async () => {
+    db.agentRunEvent.create.mockResolvedValue({ id: "ev", seq: 3 } as never);
+    const ev = await tryAppendRunEvent(db, { runId: "run-1", kind: "status", payload: { status: "CANCELLED" } });
+    expect(ev).toEqual({ id: "ev", seq: 3 });
+  });
+
+  it("logs a failed write and returns null instead of throwing", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    db.agentRunEvent.create.mockRejectedValue(new Error("connection reset"));
+
+    const ev = await tryAppendRunEvent(db, { runId: "run-1", kind: "status", payload: { status: "SUCCEEDED" } });
+
+    expect(ev).toBeNull();
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("[agentRuns]"),
+      expect.objectContaining({ runId: "run-1", kind: "status" }),
+    );
+    error.mockRestore();
   });
 });
 
