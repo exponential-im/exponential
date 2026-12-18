@@ -4,6 +4,8 @@ import { createTRPCRouter, protectedProcedure, humanOnlyProcedure } from "~/serv
 import { requireLiveRunForCaller } from "~/server/services/agentRuns/callbacks";
 import { postRunQuestion } from "~/server/services/agentRuns/question";
 import { appendRunEvent } from "~/server/services/agentRuns/events";
+import { applyDriverPlan, driverPlanInput } from "~/server/services/projectDriver/plan";
+import { driverWorkInput, startDriverWork } from "~/server/services/projectDriver/work";
 import { enqueueAgentRunsForAssignees } from "~/server/services/agentRuns/enqueue";
 import { triggerDispatch } from "~/server/services/agentRuns/dispatch";
 import { createActionComment } from "~/server/services/actions/comments";
@@ -1274,6 +1276,61 @@ export const mastraRouter = createTRPCRouter({
         status: "WAITING_ON_OWNER" as const,
         commentId: asked?.commentId ?? null,
       };
+    }),
+
+  /**
+   * record-driver-plan (feature "Project driver", Agent PRD D5): a project
+   * check's plan, one next move, who it waits on and a wake-up date for each
+   * driven project, plus at most three questions for the DRI. Only on a run
+   * on a driver desk; every limit is in `applyDriverPlan`.
+   */
+  recordDriverPlan: protectedProcedure
+    .input(driverPlanInput)
+    .mutation(async ({ ctx, input }) => {
+      const run = await requireLiveRunForCaller(ctx.db, {
+        agentRunId: ctx.agentRunId,
+        tokenType: ctx.tokenType,
+        userId: ctx.session.user.id,
+      });
+      const result = await applyDriverPlan(ctx.db, run, input);
+      await appendRunEvent(ctx.db, {
+        runId: run.id,
+        kind: "tool_call",
+        payload: { tool: "record-driver-plan", ...result },
+      });
+      return result;
+    }),
+
+  /**
+   * start-driver-work (feature "Project driver", Agent PRD D5): a project
+   * check starts one piece of work in a driven project, as an Action assigned
+   * to the Assistant (the DRI stays) with a run of its own, requested by the
+   * DRI. Every limit is in `startDriverWork`.
+   */
+  startDriverWork: protectedProcedure
+    .input(driverWorkInput)
+    .mutation(async ({ ctx, input }) => {
+      const run = await requireLiveRunForCaller(ctx.db, {
+        agentRunId: ctx.agentRunId,
+        tokenType: ctx.tokenType,
+        userId: ctx.session.user.id,
+      });
+      const result = await startDriverWork(ctx.db, run, input);
+      if (result.run.executor === "MASTRA") {
+        after(() => triggerDispatch(result.run.id));
+      }
+      await appendRunEvent(ctx.db, {
+        runId: run.id,
+        kind: "tool_call",
+        payload: {
+          tool: "start-driver-work",
+          projectId: input.projectId,
+          actionId: result.actionId,
+          created: result.created,
+          workRunId: result.run.id,
+        },
+      });
+      return { actionId: result.actionId, created: result.created, runId: result.run.id };
     }),
 
   getAllGoals: protectedProcedure

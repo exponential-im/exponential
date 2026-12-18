@@ -25,6 +25,7 @@ import { InboxPeekDrawer, inboxPeekLinkProps } from './InboxPeek';
 import { useSetTicketStatus } from './useSetTicketStatus';
 import { withWorkspace } from './workspaceLabel';
 import { Panel } from "~/app/_components/ui";
+import { DriverQuestionRow } from './DriverQuestionRow';
 
 type WaitingOnMe = RouterOutputs['inbox']['waitingOnMe'];
 type WaitingOnMeInput = RouterInputs['inbox']['waitingOnMe'];
@@ -372,7 +373,7 @@ export function WaitingOnMeTab({ workspaceId }: { workspaceId: string | null }) 
       <Panel as="section" variant="plain" radius="xl" padding="none" className="wsa-card">
         <p className="wsa-feed__empty">
           Nothing is waiting on you — no open decisions, drafts to review, QA
-          tickets, overdue actions or questions from an assistant.
+          tickets, overdue actions or questions from an assistant or a project you drive.
         </p>
       </Panel>
     );
@@ -380,6 +381,16 @@ export function WaitingOnMeTab({ workspaceId }: { workspaceId: string | null }) 
 
   return (
     <Panel as="section" variant="plain" radius="xl" padding="none" className="wsa-card">
+      <Section
+        label="Your projects need you"
+        shown={data.driverQuestions.length}
+        total={counts.driverQuestions}
+      >
+        {data.driverQuestions.map((q) => (
+          <DriverQuestionRow key={q.number} question={q} />
+        ))}
+      </Section>
+
       <Section
         label="Assistants asked you"
         shown={data.assistantQuestions.length}

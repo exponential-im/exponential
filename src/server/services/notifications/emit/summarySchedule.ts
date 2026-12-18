@@ -1,3 +1,8 @@
+import type { PrismaClient } from "@prisma/client";
+import { format } from "date-fns";
+import { toZonedTime } from "date-fns-tz";
+import { getPublicBaseUrlFromEnv } from "~/lib/urls";
+
 /**
  * The two facts the Summary schedule card (Settings → Notifications) and the
  * cron scheduler must agree on. Pure, so the router can import it without
@@ -22,3 +27,29 @@ export function resolveSummaryTimezone(pref: {
 }): string {
   return pref.user?.timezone ?? pref.timezone ?? "UTC";
 }
+
+/**
+ * The base URL a summary's links use: `NEXTAUTH_URL` without a trailing slash,
+ * else the public base URL. Resolved per call so cron and tests see the live
+ * environment.
+ */
+export function summaryBaseUrl(): string {
+  const configured = process.env.NEXTAUTH_URL?.trim().replace(/\/+$/, "");
+  return configured && configured.length > 0 ? configured : getPublicBaseUrlFromEnv();
+}
+
+/**
+ * Whether the user's Daily summary for their local day `now` exists already.
+ * Read by the summary tick and by a project check that ends after the
+ * summary (feature "Project driver"), which then sends its questions alone.
+ */
+export async function isDailySummarySent(db: PrismaClient, userId: string, now: Date, tz: string): Promise<boolean> {
+  const periodKey = format(toZonedTime(now, tz), "yyyy-MM-dd");
+  const row = await db.notification.findUnique({
+    // The key `summaryDedupeKey("daily", periodKey)` writes (content.ts).
+    where: { dedupeKey_userId: { dedupeKey: `summary:daily:${periodKey}`, userId } },
+    select: { id: true },
+  });
+  return Boolean(row);
+}
+

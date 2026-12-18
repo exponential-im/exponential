@@ -11,6 +11,8 @@ import { onRunFinished } from "./finish";
 import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
 import { ROOM_ACTION_SOURCE_TYPE } from "~/server/services/matrixRoomRelay/constants";
 import { newContentMarker } from "~/server/services/matrixRoomRelay/threadContent";
+import { DRIVER_DESK_SOURCE_TYPE } from "~/server/services/projectDriver/toggle";
+import { buildDriverSnapshot, driverCheckRules } from "~/server/services/projectDriver/snapshot";
 
 /**
  * The hosted executor (ADR-0067, Agent PRD D4). Claims one QUEUED run at a
@@ -369,6 +371,15 @@ export async function loadRunBrief(db: PrismaClient, runId: string, options: { c
     projectId: run.action.projectId,
   });
 
+  if (run.action.sourceType === DRIVER_DESK_SOURCE_TYPE) {
+    return {
+      run,
+      system: buildPersonaMessage(persona),
+      scopeInstructions,
+      brief: await buildDriverCheckBrief(db, run, options.closing),
+    };
+  }
+
   return {
     run,
     system: buildPersonaMessage(persona),
@@ -387,6 +398,26 @@ export async function loadRunBrief(db: PrismaClient, runId: string, options: { c
       room: isRoomRun ? { workspaceName: run.action.workspace?.name ?? null } : null,
     }),
   };
+}
+
+/**
+ * The brief of a project check (feature "Project driver", Agent PRD D4): the
+ * snapshot of the desk's driven projects, the check's rules and the closing
+ * line. The check is never a Room run and reads no comments: an answer
+ * reaches it through the snapshot.
+ */
+async function buildDriverCheckBrief(
+  db: PrismaClient,
+  run: { actionId: string; action: { workspace: { name: string } | null } },
+  closing: string | undefined,
+): Promise<string> {
+  const desk = await db.projectDriverDesk.findUniqueOrThrow({ where: { actionId: run.actionId }, select: { id: true } });
+  const snapshot = await buildDriverSnapshot(db, desk.id);
+  return [
+    snapshot.text,
+    driverCheckRules(run.action.workspace?.name ?? "this workspace"),
+    closing ?? "Start with the projects above (read more only for a project that needs it), then call record-driver-plan and finish-run.",
+  ].join("\n\n");
 }
 
 /** Count tool calls across the agent's steps (provider-side tools included). */

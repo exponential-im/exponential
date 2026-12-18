@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { loadOpenQuestions, WAITING_QUESTION_STATUSES } from "~/server/services/projectDriver/questions";
 import {
   buildDecisionAccessWhereAcrossWorkspaces,
   buildProjectAccessWhere,
@@ -221,6 +222,8 @@ export interface WaitingOnMeCounts {
   qaTickets: number;
   overdueActions: number;
   assistantQuestions: number;
+  /** Project driver questions still waiting for this person (feature "Project driver"). */
+  driverQuestions: number;
   total: number;
 }
 
@@ -235,7 +238,7 @@ export async function countWaitingOnMe(
   workspaceId?: string,
 ): Promise<WaitingOnMeCounts> {
   const where = waitingOnMeWheres(userId, startOfToday, workspaceId);
-  const [decisions, draftReviews, agentDrafts, qaTickets, overdueActions, assistantQuestions] =
+  const [decisions, draftReviews, agentDrafts, qaTickets, overdueActions, assistantQuestions, driverQuestions] =
     await Promise.all([
       db.decision.count({ where: where.decisions }),
       db.transcriptionSession.count({ where: where.draftReviews }),
@@ -243,6 +246,13 @@ export async function countWaitingOnMe(
       db.ticket.count({ where: where.qaTickets }),
       db.action.count({ where: where.overdueActions }),
       db.agentRun.count({ where: where.assistantQuestions }),
+      db.driverQuestion.count({
+        where: {
+          userId,
+          status: { in: [...WAITING_QUESTION_STATUSES] },
+          ...(workspaceId ? { project: { workspaceId } } : {}),
+        },
+      }),
     ]);
   return {
     decisions,
@@ -251,8 +261,9 @@ export async function countWaitingOnMe(
     qaTickets,
     overdueActions,
     assistantQuestions,
+    driverQuestions,
     total:
-      decisions + draftReviews + agentDrafts + qaTickets + overdueActions + assistantQuestions,
+      decisions + draftReviews + agentDrafts + qaTickets + overdueActions + assistantQuestions + driverQuestions,
   };
 }
 
@@ -264,7 +275,7 @@ export async function listWaitingOnMe(
   workspaceId?: string,
 ) {
   const where = waitingOnMeWheres(userId, startOfToday, workspaceId);
-  const [counts, decisionRows, meetingRows, agentDraftRows, ticketRows, actionRows, questionRows] =
+  const [counts, decisionRows, meetingRows, agentDraftRows, ticketRows, actionRows, questionRows, driverQuestionRows] =
     await Promise.all([
       countWaitingOnMe(db, userId, startOfToday, workspaceId),
       db.decision.findMany({
@@ -386,6 +397,7 @@ export async function listWaitingOnMe(
           },
         },
       }),
+      loadOpenQuestions(db, userId, { take: WAITING_ROW_CAP, workspaceId }),
     ]);
 
   const isMerged = await mergedPrLookup(
@@ -467,6 +479,17 @@ export async function listWaitingOnMe(
         projectName: r.action.project?.name ?? null,
         workspace: r.action.workspace ?? r.action.project?.workspace ?? null,
       },
+    })),
+    driverQuestions: driverQuestionRows.map((q) => ({
+      id: q.id,
+      number: q.number,
+      label: q.label,
+      text: q.text,
+      recommendation: q.recommendation,
+      parkProposed: q.parkProposed,
+      askedAt: q.askedAt,
+      projectName: q.project.name,
+      path: q.path,
     })),
   };
 }

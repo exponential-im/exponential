@@ -13,6 +13,8 @@ import {
   renderDailySummaryMarkdown,
   renderDailySummaryPlainText,
 } from "./dailySummary";
+import { DRIVER_QUESTIONS_REPLY_HINT } from "./dailySummary/render";
+import { recordShown, renderQuestionsAgentContext } from "~/server/services/projectDriver/questions";
 import {
   SHUTDOWN_RECAP_REPLY_HINT,
   SHUTDOWN_RECAP_TITLE,
@@ -23,7 +25,14 @@ import {
   renderShutdownRecapPlainText,
   type NarrateRecapOptions,
 } from "./shutdownRecap";
-import { DEFAULT_SHUTDOWN_RECAP_TIME, DEFAULT_SUMMARY_TIME, resolveSummaryTimezone } from "./summarySchedule";
+import {
+  DEFAULT_SHUTDOWN_RECAP_TIME,
+  DEFAULT_SUMMARY_TIME,
+  isDailySummarySent,
+  resolveSummaryTimezone,
+} from "./summarySchedule";
+
+export { isDailySummarySent };
 
 /**
  * A summary fires at the first cron tick at/after its configured local time,
@@ -43,6 +52,8 @@ interface RenderedDigest {
   /** Shutdown recap: Matrix-only reply line and the gateway's reply context. */
   replyHint?: string;
   agentContext?: string;
+  /** Project driver questions this digest shows, counted once it is sent. */
+  shownQuestionIds?: string[];
 }
 
 /** Options for the scheduled run: the digest builders' seams plus recap narration. */
@@ -89,10 +100,14 @@ async function buildDailyDigest(
 ): Promise<RenderedDigest | null> {
   const digest = await buildDailySummary(db, userId, now, tz, options);
   if (!digest) return null;
+  const questions = digest.driverQuestions ?? [];
+  const agentContext = renderQuestionsAgentContext(questions);
   return {
     title: DAILY_SUMMARY_TITLE,
     message: renderDailySummaryPlainText(digest),
     markdown: renderDailySummaryMarkdown(digest),
+    ...(agentContext ? { replyHint: DRIVER_QUESTIONS_REPLY_HINT, agentContext } : {}),
+    ...(questions.length ? { shownQuestionIds: questions.map((q) => q.id) } : {}),
   };
 }
 
@@ -202,8 +217,10 @@ async function emitSummary(
   kind: "daily" | "weekly" | "shutdown",
   digest: RenderedDigest,
   periodKey: string,
+  onCreated?: () => Promise<void>,
 ): Promise<void> {
   await emitNotification({
+    ...(onCreated ? { onCreated } : {}),
     category: NOTIFICATION_CATEGORIES.SUMMARY,
     actorUserId: null,
     subject: {
@@ -309,9 +326,16 @@ export async function generateScheduledSummaries(
     if (pref.dailySummary && isWithinFireWindow(now, tz, time)) {
       await attempt("daily", async () => {
         const periodKey = format(toZonedTime(now, tz), "yyyy-MM-dd");
+        // Dedup stops a second delivery, not a second build: without this,
+        // every tick in the window would count the driver questions again.
+        if (await isDailySummarySent(db, pref.userId, now, tz)) return;
         const digest = await buildDailyDigest(db, pref.userId, now, tz, options);
         if (digest) {
-          await emitSummary(db, pref.userId, "daily", digest, periodKey);
+          // Count the showings only when this call created the summary: two
+          // overlapping ticks can both pass the check above.
+          await emitSummary(db, pref.userId, "daily", digest, periodKey, () =>
+            recordShown(db, digest.shownQuestionIds ?? []),
+          );
           emitted++;
         }
       });

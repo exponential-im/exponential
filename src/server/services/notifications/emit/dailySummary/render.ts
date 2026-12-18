@@ -3,6 +3,7 @@ import { dailyBriefSectionTitle } from "~/server/services/ceremonies/templates";
 import type {
   DailySummaryCycle,
   DailySummaryDigest,
+  DailySummaryDriverQuestion,
   DailySummaryPace,
 } from "./types";
 
@@ -37,6 +38,15 @@ export const DAILY_SUMMARY_HEADINGS = {
   upNext: `⏭ ${dailyBriefSectionTitle("up_next")}`,
   driProjects: `🧭 ${dailyBriefSectionTitle("dri_projects")}`,
 } as const;
+
+/** The project driver's section: first, and only when it has questions, so not in the headings above. */
+export const DRIVER_QUESTIONS_HEADING = "❓ Questions from your Assistant";
+
+/** Agent PRD open decision 3: the check stopped, but the summary still goes out. */
+export const DRIVER_PAUSED_LINE = "⏸️ Your Assistant is paused: the workspace allowance is used up.";
+
+/** The reply line under the questions (Matrix only, like the recap's). */
+export const DRIVER_QUESTIONS_REPLY_HINT = "_Reply with the label, e.g. “Q14 yes”._";
 
 export const DAILY_SUMMARY_EMPTY = {
   yesterday: "No meetings yesterday",
@@ -184,8 +194,44 @@ function cycleLines(mode: Mode, cycle: DailySummaryCycle, showProduct: boolean):
   return lines;
 }
 
+/**
+ * The project driver's questions (feature "Project driver"): heading, then one
+ * numbered line per question with its project link and recommendation. Also
+ * the body of the questions' own message.
+ */
+export function driverQuestionLines(mode: Mode, questions: DailySummaryDriverQuestion[]): string[] {
+  const lines = [heading(mode, DRIVER_QUESTIONS_HEADING)];
+  for (const q of questions) {
+    const project = q.url ? link(mode, q.projectName, q.url) : q.projectName;
+    const label = mode === "markdown" ? `**${q.label}**` : q.label;
+    lines.push(`${bullet(mode)}${label}, ${project}: ${q.text} I suggest: ${q.recommendation}`);
+    if (q.url) lines.push(...urlLine(mode, q.url));
+    if (q.parkProposed) lines.push(`Park this? Reply ${q.label} park.`);
+  }
+  return lines;
+}
+
+/**
+ * The questions' own message (feature "Project driver"): the same lines as the
+ * summary's section, for when the summary is off or already sent.
+ */
+export function renderDriverQuestionsMessage(questions: DailySummaryDriverQuestion[]) {
+  return {
+    markdown: driverQuestionLines("markdown", questions).join("\n"),
+    message: driverQuestionLines("plain", questions).join("\n"),
+  };
+}
+
 function render(digest: DailySummaryDigest, mode: Mode): string {
   const lines: string[] = [`☀️ Good morning ${digest.firstName}! 👋`, ...sectionGap(mode)];
+
+  // ---- Project driver paused by the allowance: one line, only then ----
+  if (digest.driverPaused) lines.push(DRIVER_PAUSED_LINE, ...sectionGap(mode));
+
+  // ---- Project driver questions: first, and only when there are any ----
+  if (digest.driverQuestions?.length) {
+    lines.push(...driverQuestionLines(mode, digest.driverQuestions), ...sectionGap(mode));
+  }
 
   // ---- Yesterday ----
   lines.push(heading(mode, DAILY_SUMMARY_HEADINGS.yesterday));

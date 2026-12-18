@@ -134,6 +134,22 @@ Room-run rules: `buildActionBrief` adds `roomRunRules` for an Action with `sourc
 
 Tests: `services/matrixRoomRelay/__tests__/*`, the Room tracer in `routers/__tests__/agentRunRunner.test.ts` (claim → finish → outbox rows), and `local_agent::runner` (`a_room_run_gets_no_wiki_even_on_a_device_with_one`).
 
+## Project driver runs (feature "Project driver", ADR-0095)
+
+A DRI turns on the driver for a project (`projectDriver.enable`, #1111). Then one **Project check** runs each weekday morning for each desk: one desk per (DRI, workspace), with a standing Action "Drive my projects" (`sourceType: "project_driver_desk"`, assigned only to the Assistant, no project). The code is in `services/projectDriver/`:
+
+- `schedule.ts`: `startDueChecks`, called from `/api/cron/process-notifications` before the summaries. A desk with a driven project (`drivenProjectsWhere` in `driven.ts`) is due on a local weekday, 60 to 30 minutes before the DRI's `dailySummaryTime`. The claim is a guarded `updateMany` on `ProjectDriverDesk.lastCheckDate`. The run is made by `startDriverCheckRun` (`enqueue.ts`): **always `executor: MASTRA`**, also for a `LOCAL_CLI` Assistant, with `requestedById` = the DRI.
+- `allowance.ts`: before a check starts (scheduled, or from an answer), `decideAssistantAccess(…, "agentRun")` on the desk's workspace. A refusal holds the check, sets `pausedReason = "allowance"` on the desk's drivers and tells the DRI once; the Daily summary says the Assistant is paused. The dispatcher meters the run on the desk Action's workspace as for any run.
+- `snapshot.ts`: `loadRunBrief` sees `sourceType === "project_driver_desk"` and builds the brief from `buildDriverSnapshot` (each driven project: next move, wake-up date, up to 30 open Actions with assignees, 20 activity rows of the last 7 days, recent Decisions, open, answered and parked questions, the driver's recent work) plus `driverCheckRules`. No read tools are needed for ten projects.
+- `plan.ts`: `mastra.recordDriverPlan` (run tool `record-driver-plan`). Only on a desk run; each project must be driven by the desk; wake-up date tomorrow to 30 days ahead (DRI's local date, stored in `Project.nextActionDate`); at most 3 new questions for one person on one local day over all desks, dropped lowest rank first; `DriverQuestion.number` is `max + 1` under a lock on the DRI's `User` row.
+- `work.ts`: `mastra.startDriverWork` (run tool `start-driver-work`). See ADR-0095 for the limits; all are checked under the project's row lock. The work run uses the Assistant's own executor and `requestedById` = the DRI; a `ProjectDriverWork` row records it.
+- `questions.ts`: the open questions for the Daily summary (first section, at most 3, with an `agentContext` that maps each label for the Matrix gateway), Waiting on me (with an answer box) and the own message; `recordShown` (after 3 showings a question becomes `PARK_PROPOSED`, the next showing proposes to park and is the last); `projectDriver.answerQuestion` (also the chat tool `answer-driver-question`, in the agent contract), which sets `ANSWERED` (or `PARKED` for "park") and starts a check on the project's desk at once.
+- `finish.ts`: from `onRunFinished` for a desk run. SUCCEEDED: stamps `lastCheckedAt`, resets `failedDays`, and sends the check's questions as their own message (a Summary notification of kind `driver_questions`, so the person's summary channels) when the Daily summary is off or already sent today. FAILED or TIMED_OUT on a day with a scheduled check: the first failure starts one more check at once; the second counts the day in `failedDays`; at 3 the DRI gets a `project_driver` notice.
+
+The mastra repo holds the tools: `record-driver-plan` and `start-driver-work` on the run agent only, `answer-driver-question` on the chat agent.
+
+Tests: `services/projectDriver/__tests__/*` (schedule and plan, work limits, questions, finish, allowance).
+
 ## Security invariants (do not loosen)
 
 - A hosted run acts **only** through an `agent-context` JWT minted by the dispatcher for the Assistant's shadow user; a web session, an `agent-key` principal or any token without the `runId` claim is `FORBIDDEN` at every `mastra.*` callback (pinned in `routers/__tests__/mastraRunCallbacks.test.ts`). Symmetrically, the runner procedures `agentRun.claim/heartbeat/appendEvents/finish` accept **only** an `agent-key` principal and resolve the run through that key's own agent (`agentRunRunner.test.ts`).

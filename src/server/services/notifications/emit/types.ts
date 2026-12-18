@@ -38,15 +38,24 @@ export interface PositionAssignedSubject {
  * Project driver: a change the DRI must know about. V1: `dri_changed`, sent to
  * the new DRI, who can turn the driver on again.
  */
-export interface ProjectDriverSubject {
-  projectId: string;
-  /** The one person told. */
-  recipientUserId: string;
-  reason: "dri_changed";
-  previousDriId: string | null;
-  /** ISO time of the change, fixed when it happened: the dedupe key's event id. */
-  changedAt: string;
-}
+export type ProjectDriverSubject =
+  | {
+      projectId: string;
+      /** The one person told. */
+      recipientUserId: string;
+      reason: "dri_changed";
+      previousDriId: string | null;
+      /** ISO time of the change, fixed when it happened: the dedupe key's event id. */
+      changedAt: string;
+    }
+  | {
+      /** The desk's workspace: its project checks failed three days in a row, or its allowance is used up. */
+      workspaceId: string;
+      recipientUserId: string;
+      reason: "check_failed" | "allowance";
+      /** Fixed per event (a local date): the dedupe key's event id. */
+      eventKey: string;
+    };
 
 /**
  * Assignment: the item and the users just assigned to it. The item is an
@@ -168,8 +177,12 @@ export interface DueDateSubject {
  */
 export interface SummarySubject {
   userId: string;
-  /** `shutdown` is the weekday end-of-day recap (Shutdown recap). */
-  kind: "daily" | "weekly" | "shutdown";
+  /**
+   * `shutdown` is the weekday end-of-day recap (Shutdown recap).
+   * `driver_questions` is a project check's questions sent on their own, when
+   * the Daily summary is off or already sent (feature "Project driver").
+   */
+  kind: "daily" | "weekly" | "shutdown" | "driver_questions";
   title: string;
   /** Plain-text rendering with bare URLs — what every channel gets by default. */
   message: string;
@@ -259,6 +272,12 @@ export type EmitNotificationInput = {
   actorUserId: string | null;
   /** When null/absent → immediate best-effort send. Future date → cron fires it. */
   scheduledFor?: Date | null;
+  /**
+   * Runs once for each recipient whose Notification this call created — not
+   * for one the dedupe key already held. For side effects that must count one
+   * delivery once, even when emits overlap.
+   */
+  onCreated?: (recipientId: string) => Promise<void>;
 } & (
   | {
       category: typeof NOTIFICATION_CATEGORIES.ASSIGNMENT;

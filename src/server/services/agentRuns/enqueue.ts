@@ -106,6 +106,26 @@ async function createRunOrCoalesce(
 }
 
 /**
+ * Start a project check (feature "Project driver", Agent PRD D4): a run on a
+ * driver desk's standing Action. The executor is always MASTRA, also for an
+ * Assistant that runs locally: the check never runs on a laptop. Only
+ * `projectDriver/schedule.ts` and an answered question start one. Null when
+ * the agent was retired, or when a check is already live on the desk (it
+ * coalesces).
+ */
+export async function startDriverCheckRun(
+  db: Db,
+  input: { actionId: string; agentId: string; requestedById: string },
+): Promise<QueuedRun | null> {
+  const agent = await db.externalAgent.findFirst({
+    where: { id: input.agentId, ...RUN_ELIGIBLE_AGENT_WHERE },
+    select: { id: true },
+  });
+  if (!agent) return null;
+  return createRunOrCoalesce(db, { ...input, executor: "MASTRA" });
+}
+
+/**
  * Start a run that continues from one that ended: `predecessorId` gives it
  * that run's summary, `wakeCommentId` the comment that asks for more. Null
  * when the agent was retired, or when it already has a live run on the Action.

@@ -90,6 +90,20 @@ export interface DailySummaryDriProject {
   url: string | null;
 }
 
+/** A project driver question for the DRI (feature "Project driver"), shown first. */
+export interface DailySummaryDriverQuestion {
+  id: string;
+  /** "Q14": per person, never reused; the person replies with it. */
+  label: string;
+  projectName: string;
+  text: string;
+  recommendation: string;
+  /** Shown three times without an answer: the line proposes to park it. */
+  parkProposed: boolean;
+  /** Absolute project URL; null when the project has no workspace. */
+  url: string | null;
+}
+
 export interface DailySummaryDigest {
   firstName: string;
   yesterday: DailySummaryYesterdayItem[];
@@ -122,4 +136,12 @@ export interface DailySummaryDigest {
    * treat a missing block as "no projects".
    */
   driProjects?: DailySummaryDriProject[];
+  /**
+   * The project driver's open questions, at most three, most important first.
+   * Optional so older callers and fixtures still type-check; rendered at the
+   * top of the summary only when there are any.
+   */
+  driverQuestions?: DailySummaryDriverQuestion[];
+  /** The workspace allowance paused at least one of the person's project drivers. */
+  driverPaused?: boolean;
 }

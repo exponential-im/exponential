@@ -6,6 +6,8 @@ import { AGENT_RUN_SOURCE } from "~/server/services/timeEntry/dayReport";
 import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
 import { startRoomFollowUpRun } from "~/server/services/matrixRoomRelay/followUpRun";
 import { FINAL_OUTBOX_KIND } from "~/server/services/matrixRoomRelay/constants";
+import { DRIVER_DESK_SOURCE_TYPE } from "~/server/services/projectDriver/toggle";
+import { onDriverCheckFinished } from "~/server/services/projectDriver/finish";
 
 /**
  * What happens once a run reaches a terminal status (ADR-0067, Agent PRD
@@ -38,11 +40,20 @@ export async function onRunFinished(db: PrismaClient, runId: string): Promise<vo
       finishedAt: true,
       summary: true,
       agent: { select: { id: true, ownerId: true, shadowUserId: true } },
-      action: { select: { name: true, workspaceId: true, project: { select: { workspaceId: true } } } },
+      action: {
+        select: { name: true, sourceType: true, workspaceId: true, project: { select: { workspaceId: true } } },
+      },
     },
   });
   if (!run) return;
   if (run.status === "QUEUED" || run.status === "RUNNING" || run.status === "WAITING_ON_OWNER") return;
+
+  if (run.action.sourceType === DRIVER_DESK_SOURCE_TYPE) {
+    // A project check: stamp the projects, send its questions, retry a failure.
+    await onDriverCheckFinished(db, run).catch((err: unknown) => {
+      console.error("[agentRuns] project check finish failed:", err);
+    });
+  }
 
   await recordRoomRunChange(db, { runId: run.id, kind: FINAL_OUTBOX_KIND[run.status] });
   await startRoomFollowUpRun(db, run.id);
