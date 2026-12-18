@@ -65,13 +65,18 @@ export function InboxPageContent() {
   // Unread list shows; only the sidebar badge leaves summaries out.
   const { data: notifications } = api.notification.unreadCount.useQuery();
   const { inboxCount } = useSidebarActionCounts();
-  const { data: workspaces = [] } = api.workspace.list.useQuery();
+  const { data: workspaceList } = api.workspace.list.useQuery();
+  const workspaces = workspaceList ?? [];
 
   // Only one of the user's workspaces is a valid filter; anything else in the
-  // URL (a stale or hand-typed id) falls back to every workspace.
+  // URL (a stale or hand-typed id) falls back to every workspace. Until the
+  // list loads, the URL's id is used as it is: the tabs never show unfiltered
+  // rows first, and an id the user cannot see filters to nothing on the
+  // server, since every tab reads only the user's own items.
   const requestedWorkspace = searchParams.get("workspace");
-  const workspaceId =
-    workspaces.find((workspace) => workspace.id === requestedWorkspace)?.id ?? null;
+  const workspaceId = workspaceList
+    ? (workspaceList.find((workspace) => workspace.id === requestedWorkspace)?.id ?? null)
+    : requestedWorkspace;
 
   function setWorkspace(next: string | null) {
     const params = new URLSearchParams(searchParams.toString());

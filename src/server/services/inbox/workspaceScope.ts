@@ -44,6 +44,20 @@ export function workspaceIdFromMetadata(metadata: unknown): string | null {
 }
 
 /**
+ * Deeplinks into the workspace: the root itself (`/w/<slug>`, with or without
+ * a query or hash) and everything under it. The same links
+ * `workspaceSlugFromHref` reads a slug from, so a row the list names
+ * "Acme · …" is also a row the Acme filter keeps.
+ */
+function workspaceDeeplinkWhere(slug: string): Prisma.NotificationWhereInput[] {
+  const root = `/w/${slug}`;
+  return [
+    { deeplink: root },
+    ...["/", "?", "#"].map((next) => ({ deeplink: { startsWith: `${root}${next}` } })),
+  ];
+}
+
+/**
  * Notifications have no workspace column. Most emitters store `workspaceId`
  * in the metadata, and most deeplinks start with `/w/<slug>/`: a notification
  * is in the workspace when either says so.
@@ -59,7 +73,7 @@ export async function notificationInWorkspaceWhere(
   return {
     OR: [
       { metadata: { path: ["workspaceId"], equals: workspaceId } },
-      ...(workspace ? [{ deeplink: { startsWith: `/w/${workspace.slug}/` } }] : []),
+      ...(workspace ? workspaceDeeplinkWhere(workspace.slug) : []),
     ],
   };
 }
