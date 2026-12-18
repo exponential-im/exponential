@@ -103,8 +103,6 @@ async function emitForRecipient(
     if (isUniqueViolation(error)) return;
     throw error;
   }
-  await input.onCreated?.(recipientId);
-
   // Resolve the recipient's enabled channels from their category × channel
   // matrix (seeded defaults + per-workspace email override). Only enabled
   // channels get a delivery row.
@@ -114,6 +112,8 @@ async function emitForRecipient(
     content.category,
     content.workspaceId,
   );
+  // With no enabled channel the notification reaches nobody: not a delivery.
+  if (channels.length > 0) await input.onCreated?.(recipientId);
 
   const isFuture =
     notification.scheduledFor != null &&

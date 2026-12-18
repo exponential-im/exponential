@@ -273,8 +273,9 @@ export type EmitNotificationInput = {
   /** When null/absent → immediate best-effort send. Future date → cron fires it. */
   scheduledFor?: Date | null;
   /**
-   * Runs once for each recipient whose Notification this call created — not
-   * for one the dedupe key already held. For side effects that must count one
+   * Runs once for each recipient whose Notification this call created and who
+   * has at least one enabled channel for it — not for one the dedupe key
+   * already held. For side effects that must count one
    * delivery once, even when emits overlap.
    */
   onCreated?: (recipientId: string) => Promise<void>;
