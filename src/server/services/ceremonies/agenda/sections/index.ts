@@ -25,6 +25,7 @@ import { timeTodaySection } from "./time_today";
 import { tomorrowSection } from "./tomorrow";
 import { occurrenceActionsSection } from "./occurrence_actions";
 import { decisionsMadeSection } from "./decisions_made";
+import { deadlinesSection } from "./deadlines";
 
 const MODULES: SectionModule[] = [
   okrReviewSection,
@@ -53,6 +54,8 @@ const MODULES: SectionModule[] = [
   // Any ceremony: the ACTIVE projects in its scope, appended automatically
   // when `Ceremony.includeProjects` is on (see ../autoSections).
   linkedProjectsSection,
+  // What falls due in those projects before the next meeting.
+  deadlinesSection,
 ];
 
 export const SECTION_REGISTRY: ReadonlyMap<string, SectionModule> = new Map(MODULES.map((m) => [m.type, m]));
