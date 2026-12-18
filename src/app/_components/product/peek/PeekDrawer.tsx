@@ -162,7 +162,10 @@ export function PeekDrawer({
           paddingLeft: 36,
           paddingRight: 24,
         },
-        body: { paddingLeft: 36, paddingRight: 28 },
+        // Mantine zeroes the body's top padding when a header is present,
+        // and the theme draws a border under the header: without this, the
+        // first row of every peek sits flush against that line.
+        body: { paddingLeft: 36, paddingRight: 28, paddingTop: 20 },
       }}
     >
       {/* Initial focus lands here (not on the title input), so j/k work
