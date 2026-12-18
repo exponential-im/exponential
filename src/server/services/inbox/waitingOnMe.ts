@@ -120,31 +120,61 @@ export function agentDraftsToReviewWhere(
 }
 
 /**
- * Every draft decision in one workspace that is the user's to confirm or
- * reject: the drafts extracted from an unarchived meeting they own, plus the
- * agent drafts above. Counts decisions, not meetings. Backs the Decision
- * Log's "drafts waiting for your review" line, which is the only sign of a
- * draft on that page: the log itself never lists or counts one (ADR-0070).
+ * The drafts in one workspace that came from an unarchived meeting the user
+ * owns. Decisions, not meetings: the Decision Log's line counts drafts.
  */
-export function draftDecisionsToReviewWhere(
+export function meetingDraftDecisionsToReviewWhere(
   userId: string,
   workspaceId: string,
 ): Prisma.DecisionWhereInput {
   return {
     workspaceId,
-    OR: [
-      agentDraftsToReviewWhere(userId),
-      { reviewState: "DRAFT", transcriptionSession: { userId, archivedAt: null } },
-    ],
+    reviewState: "DRAFT",
+    transcriptionSession: { userId, archivedAt: null },
   };
 }
 
-export function countDraftDecisionsToReview(
+/**
+ * How many draft decisions in one workspace the user can confirm or reject
+ * now: the drafts of their meetings, plus the agent drafts above that they
+ * may still edit. Backs the Decision Log's "drafts waiting for your review"
+ * line, the only sign of a draft on that page: the log itself never lists or
+ * counts one (ADR-0070).
+ *
+ * An agent draft is only readable through `agentDraftsToReviewWhere`. Confirm
+ * needs edit access, so each project scope is resolved once, as the Inbox
+ * does for its Confirm buttons: a person demoted to viewer is not told that
+ * drafts are waiting for a review they cannot give.
+ */
+export async function countDraftDecisionsToReview(
   db: PrismaClient,
   userId: string,
   workspaceId: string,
 ): Promise<number> {
-  return db.decision.count({ where: draftDecisionsToReviewWhere(userId, workspaceId) });
+  const [meetingDrafts, agentDrafts] = await Promise.all([
+    db.decision.count({ where: meetingDraftDecisionsToReviewWhere(userId, workspaceId) }),
+    db.decision.findMany({
+      where: scopeTo(agentDraftsToReviewWhere(userId), { workspaceId }),
+      select: { projectId: true },
+    }),
+  ]);
+
+  const draftsByProject = new Map<string | null, number>();
+  for (const { projectId } of agentDrafts) {
+    draftsByProject.set(projectId, (draftsByProject.get(projectId) ?? 0) + 1);
+  }
+  const editableCounts = await Promise.all(
+    [...draftsByProject].map(async ([projectId, count]) => {
+      const access = await getDecisionAccess(db, userId, {
+        workspaceId,
+        projectId,
+        reviewState: "DRAFT",
+        transcriptionSession: null,
+      });
+      return canEditDecision(access) ? count : 0;
+    }),
+  );
+  return editableCounts.reduce((sum, count) => sum + count, meetingDrafts);
 }
 
 /**

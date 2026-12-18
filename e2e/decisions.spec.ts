@@ -479,16 +479,19 @@ test("Decision page: edit the title, statement and status in place", async ({ pa
 /**
  * A draft never reaches the Decision Log (ADR-0070), so the log says how many
  * are waiting for this person and links to the Inbox, where the draft is
- * listed. The draft here is one an agent logged: no meeting, status OPEN.
+ * listed. The drafts here are ones an agent logged: no meeting, status OPEN.
+ * A second one in another workspace proves the link narrows the Inbox.
  */
 test("Decision Log: points the reviewer at drafts waiting in the Inbox", async ({ page }) => {
   loadDevEnvOrThrow();
   const { PrismaClient } = await import("@prisma/client");
   const db = new PrismaClient();
-  const statement = `E2E: agent draft the log points at (${Date.now()})`;
-  try {
+  const stamp = Date.now();
+  const statement = `E2E: agent draft the log points at (${stamp})`;
+  const elsewhere = `E2E: agent draft in another workspace (${stamp})`;
+  const logAgentDraft = async (workspaceSlug: string, text: string) => {
     const workspace = await db.workspace.findUniqueOrThrow({
-      where: { slug: fixture.workspaceSlug },
+      where: { slug: workspaceSlug },
       select: { id: true },
     });
     await db.$transaction(async (tx) => {
@@ -501,7 +504,7 @@ test("Decision Log: points the reviewer at drafts waiting in the Inbox", async (
         data: {
           workspaceId: workspace.id,
           number: counter.decisionCounter,
-          statement,
+          statement: text,
           status: "OPEN",
           reviewState: "DRAFT",
           source: "AGENT",
@@ -509,13 +512,19 @@ test("Decision Log: points the reviewer at drafts waiting in the Inbox", async (
         },
       });
     });
+  };
+  try {
+    await logAgentDraft(fixture.workspaceSlug, statement);
+    await logAgentDraft(fixture.otherWorkspaceSlug, elsewhere);
 
     await page.goto(fixture.decisionsUrl);
-    await expect(page.getByRole("heading", { name: "Decisions", exact: true })).toBeVisible({
+    // Wait for the list itself: a count of zero means nothing before it loads.
+    const decisionRows = page.locator('a.dec-row[data-kind="decision"]');
+    await expect(decisionRows.filter({ hasText: fixture.decisionLabel })).toBeVisible({
       timeout: FIRST_PAINT_TIMEOUT,
     });
     // The draft itself stays out of the log.
-    await expect(page.locator('a.dec-row[data-kind="decision"]', { hasText: statement })).toHaveCount(0);
+    await expect(decisionRows.filter({ hasText: statement })).toHaveCount(0);
     const pointer = page.getByRole("link", { name: /draft decisions? (is|are) waiting for your review/ });
     await expect(pointer).toBeVisible();
     await attachScreenshot(page, "decision-log-drafts-pointer");
@@ -523,12 +532,16 @@ test("Decision Log: points the reviewer at drafts waiting in the Inbox", async (
     await pointer.click();
     // First hit on the Inbox route compiles it.
     await expect(page).toHaveURL(/\/inbox\?tab=waiting&workspace=/, { timeout: FIRST_PAINT_TIMEOUT });
-    // It opens on Waiting on me, narrowed to this workspace.
     await expect(page.getByRole("tab", { name: /Waiting on me/ })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByText(statement)).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+    // Narrowed to this workspace: the other workspace's draft is not listed
+    // here, and is once the filter is cleared.
+    await expect(page.getByText(elsewhere)).toHaveCount(0);
+    await page.goto("/inbox?tab=waiting");
+    await expect(page.getByText(elsewhere)).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
   } finally {
-    // By its unique statement, never by a captured id.
-    await db.decision.deleteMany({ where: { statement } });
+    // By their unique statements, never by a captured id.
+    await db.decision.deleteMany({ where: { statement: { in: [statement, elsewhere] } } });
     await db.$disconnect();
   }
 });
