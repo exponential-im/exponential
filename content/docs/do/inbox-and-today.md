@@ -4,7 +4,7 @@ description: Clear what needs you in the Inbox — notifications, things waiting
 icon: IconInbox
 order: 1
 sidebarTitle: "Inbox & Today"
-updated: 2026-10-23
+updated: 2026-12-18
 ---
 
 Inbox and Today are the two views you open every day. **Inbox** is where everything that needs you lands, across all your workspaces: your notifications, the things waiting on you, and every action that has no date and no project yet, so nothing you capture gets lost. **Today** shows what is due today and what is overdue, beside your calendar, with **Tomorrow** and **Upcoming** a tab away.
@@ -18,6 +18,8 @@ Open [Inbox](/inbox) or [Today](/today) — they are the first two items in the 
 ## The three Inbox tabs
 
 Each tab clears its own way, and each shows how many items it holds.
+
+Every item names the workspace it belongs to. If you are in more than one workspace, choose one from **All workspaces** at the top right to see only that workspace's items on every tab; **Mark all read** then marks only those. The tab counts stay totals across all your workspaces.
 
 - **Notifications** — assignments, mentions, due-date reminders, meeting and agenda updates, and summaries, newest first. **Unread** is the default, so opening an item (or clicking its tick) clears it; switch to **All** for the history, pick a type from **All types** to narrow it, or click **Mark all read**.
 - **Waiting on me** — what is blocked on you: **Decisions** you own or are a decider on that are still open or proposed, meetings with **Draft decisions to review**, **QA tickets** that are yours to promote (marked **PR merged — promote?** once the pull request has merged), and **Overdue actions**. These leave the tab when you act on them — decide, confirm the drafts, promote the ticket, reschedule or finish the action — not when you read them. Archiving a meeting also clears its drafts from here, and resolving a meeting's last draft marks its "draft decisions to review" notification read.
