@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { z } from "zod";
 
 import { createTRPCRouter, humanOnlyProcedure, protectedProcedure } from "~/server/api/trpc";
@@ -7,6 +8,8 @@ import {
   enableDriver,
   whyDriverCannotStart,
 } from "~/server/services/projectDriver/toggle";
+import { answerQuestion } from "~/server/services/projectDriver/questions";
+import { triggerDispatch } from "~/server/services/agentRuns/dispatch";
 
 /**
  * The project driver (feature "Project driver"): a project's DRI lets their
@@ -80,5 +83,18 @@ export const projectDriverRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       await disableDriver(ctx.db, ctx.session.user.id, input.projectId);
       return { enabled: false };
+    }),
+
+  /**
+   * Answer a project driver question by its number (Q14 → 14), as the person
+   * it was asked. Also the chat tool `answer-driver-question`. Applies the
+   * answer at once: a check starts on the project's desk.
+   */
+  answerQuestion: protectedProcedure
+    .input(z.object({ number: z.number().int().positive(), answer: z.string().min(1).max(4000) }))
+    .mutation(async ({ ctx, input }) => {
+      const result = await answerQuestion(ctx.db, ctx.session.user.id, input);
+      if (result.run) after(() => triggerDispatch(result.run?.id));
+      return { number: result.number, status: result.status, checkStarted: Boolean(result.run) };
     }),
 });

@@ -13,6 +13,8 @@ import {
   renderDailySummaryMarkdown,
   renderDailySummaryPlainText,
 } from "./dailySummary";
+import { DRIVER_QUESTIONS_REPLY_HINT } from "./dailySummary/render";
+import { recordShown, renderQuestionsAgentContext } from "~/server/services/projectDriver/questions";
 import {
   SHUTDOWN_RECAP_REPLY_HINT,
   SHUTDOWN_RECAP_TITLE,
@@ -43,6 +45,8 @@ interface RenderedDigest {
   /** Shutdown recap: Matrix-only reply line and the gateway's reply context. */
   replyHint?: string;
   agentContext?: string;
+  /** Project driver questions this digest shows, counted once it is sent. */
+  shownQuestionIds?: string[];
 }
 
 /** Options for the scheduled run: the digest builders' seams plus recap narration. */
@@ -89,10 +93,14 @@ async function buildDailyDigest(
 ): Promise<RenderedDigest | null> {
   const digest = await buildDailySummary(db, userId, now, tz, options);
   if (!digest) return null;
+  const questions = digest.driverQuestions ?? [];
+  const agentContext = renderQuestionsAgentContext(questions);
   return {
     title: DAILY_SUMMARY_TITLE,
     message: renderDailySummaryPlainText(digest),
     markdown: renderDailySummaryMarkdown(digest),
+    ...(agentContext ? { replyHint: DRIVER_QUESTIONS_REPLY_HINT, agentContext } : {}),
+    ...(questions.length ? { shownQuestionIds: questions.map((q) => q.id) } : {}),
   };
 }
 
@@ -118,6 +126,20 @@ async function buildShutdownDigest(
     markdown: renderShutdownRecapMarkdown(recap, opening),
     ...(agentContext ? { replyHint: SHUTDOWN_RECAP_REPLY_HINT, agentContext } : {}),
   };
+}
+
+/**
+ * Whether the user's Daily summary for their local day `now` exists already.
+ * Read by the summary tick and by a project check that ends after the
+ * summary (feature "Project driver"), which then sends its questions alone.
+ */
+export async function isDailySummarySent(db: PrismaClient, userId: string, now: Date, tz: string): Promise<boolean> {
+  const periodKey = format(toZonedTime(now, tz), "yyyy-MM-dd");
+  const row = await db.notification.findUnique({
+    where: { dedupeKey_userId: { dedupeKey: summaryDedupeKey("daily", periodKey), userId } },
+    select: { id: true },
+  });
+  return Boolean(row);
 }
 
 /** Monday to Friday in the user's zone: the recap closes working days only. */
@@ -309,10 +331,14 @@ export async function generateScheduledSummaries(
     if (pref.dailySummary && isWithinFireWindow(now, tz, time)) {
       await attempt("daily", async () => {
         const periodKey = format(toZonedTime(now, tz), "yyyy-MM-dd");
+        // Dedup stops a second delivery, not a second build: without this,
+        // every tick in the window would count the driver questions again.
+        if (await isDailySummarySent(db, pref.userId, now, tz)) return;
         const digest = await buildDailyDigest(db, pref.userId, now, tz, options);
         if (digest) {
           await emitSummary(db, pref.userId, "daily", digest, periodKey);
           emitted++;
+          await recordShown(db, digest.shownQuestionIds ?? []);
         }
       });
     }

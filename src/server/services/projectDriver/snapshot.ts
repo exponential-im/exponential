@@ -141,7 +141,13 @@ export async function buildDriverSnapshot(
     if (p.decisions.length) {
       lines.push("Recent Decisions:\n" + p.decisions.map((d) => `- ${d.title ?? d.statement} (${d.status})`).join("\n"));
     }
-    const qs = questions.filter((q) => q.projectId === p.id);
+    // An answer is news until the first check after it has run.
+    const checkedAt = p.driver?.lastCheckedAt ?? null;
+    const qs = questions.filter(
+      (q) =>
+        q.projectId === p.id &&
+        (q.status !== "ANSWERED" || !checkedAt || !q.answeredAt || q.answeredAt > checkedAt),
+    );
     if (qs.length) {
       lines.push(
         "Questions to the DRI:\n" +

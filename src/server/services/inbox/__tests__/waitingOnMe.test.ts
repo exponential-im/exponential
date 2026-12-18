@@ -170,6 +170,7 @@ describe("countWaitingOnMe", () => {
     db.ticket.count.mockResolvedValue(3);
     db.action.count.mockResolvedValue(4);
     db.agentRun.count.mockResolvedValue(5);
+    db.driverQuestion.count.mockResolvedValue(7);
 
     const counts = await countWaitingOnMe(db, USER, TODAY);
 
@@ -180,7 +181,8 @@ describe("countWaitingOnMe", () => {
       qaTickets: 3,
       overdueActions: 4,
       assistantQuestions: 5,
-      total: 21,
+      driverQuestions: 7,
+      total: 28,
     });
     // Overdue is anchored to the viewer's midnight as passed in, not "now".
     const where = db.action.count.mock.calls[0]![0]!.where!;

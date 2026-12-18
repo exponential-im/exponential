@@ -1,3 +1,4 @@
+import { loadOpenQuestions, MAX_QUESTIONS_SHOWN } from "~/server/services/projectDriver/questions";
 import type { PrismaClient } from "@prisma/client";
 import { formatInTimeZone, toZonedTime } from "date-fns-tz";
 import { getPublicBaseUrlFromEnv } from "~/lib/urls";
@@ -247,6 +248,7 @@ export async function buildDailySummary(
     cycles,
     time,
     driProjects,
+    openQuestions,
   ] = await Promise.all([
     readCalendarSafely,
     loadYesterdayRecordings(db, userId, scope?.workspaceId ?? null, window),
@@ -254,6 +256,7 @@ export async function buildDailySummary(
     scope ? loadCycleBlocks(db, userId, scope, now, tz, baseUrl) : Promise.resolve([]),
     loadYesterdayTime(db, userId, scope?.workspaceId ?? null, window, baseUrl),
     loadDriProjects(db, userId, now, baseUrl),
+    loadOpenQuestions(db, userId, { take: MAX_QUESTIONS_SHOWN }),
   ]);
 
   const yesterdayEvents = eventsOnLocalDay(events, window.yesterdayKey, tz);
@@ -292,5 +295,14 @@ export async function buildDailySummary(
     todayUrl: `${baseUrl}/today`,
     cycles,
     driProjects,
+    driverQuestions: openQuestions.map((q) => ({
+      id: q.id,
+      label: q.label,
+      projectName: q.project.name,
+      text: q.text,
+      recommendation: q.recommendation,
+      parkProposed: q.parkProposed,
+      url: q.path ? `${baseUrl}${q.path}` : null,
+    })),
   };
 }
