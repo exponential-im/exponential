@@ -2,9 +2,11 @@
 
 ## Status
 
-Proposed — 2026-12-02 (grilling session). Extends [ADR-0067](0067-assistant-is-an-owned-external-agent.md)
+Accepted — 2026-12-18, when the terms gate (§7) was met for Claude Code. Proposed 2026-12-02
+(grilling session). Extends [ADR-0067](0067-assistant-is-an-owned-external-agent.md)
 (the `LOCAL_CLI` executor). Leaves [ADR-0065](0065-jev-decides-the-chat-tier.md) §3 untouched: the
-hosted Assistant stays Anthropic-direct. Internal beta only until the terms check below is done.
+hosted Assistant stays Anthropic-direct. The Claude Code driver may leave the internal beta after
+a re-read of the terms (§7). The Codex driver may not, as planned.
 
 ## Context
 
@@ -42,6 +44,36 @@ can operate the same wiki").
    session that hold them; other devices see it read-only.
 7. **Terms gate.** Before anyone outside the team uses it, the current Anthropic and OpenAI
    terms are checked (ideally confirmed with Anthropic) and the outcome is recorded here.
+   **Outcome, checked 2026-12-18:**
+   - **Claude Code: allowed by the published terms. We did not ask Anthropic for approval.** The
+     Claude Code [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) page
+     lets a product run Claude Code under these conditions. The product accepts the
+     [Commercial Terms](https://www.anthropic.com/legal/commercial-terms). The binary is unmodified
+     and keeps every sign-in method. Each user signs in with their own plan or key. The product does
+     not pay for, resell or intermediate the usage. It does not collect, store or intermediate
+     Claude.ai credentials. It does not use the Claude Code or Anthropic names or logos in its own
+     names. The page also says that it does not "prevent an end user from signing in to the
+     unmodified Claude Code binary with their own Claude subscription". The Local agent meets each condition (§2). The Agent SDK rule in Context
+     forbids an app to offer Claude.ai sign-in itself, which the Local agent does not do.
+   - **Why we did not ask.** The page asks for no approval. A private answer could add conditions
+     that the published text does not have. The draft question is a comment on ticket
+     [#1102](https://www.exponential.im/w/exponential/products/exponential/tickets/1102), if we
+     change our mind.
+   - **Two points the page does not settle.** Plan limits "assume ordinary, individual usage", and
+     assigned runs start in the background, so a heavy user can reach their plan's limit sooner.
+     `--setting-sources ""` stops an `apiKeyHelper` in the user's own settings from loading, so a
+     user who signs in that way cannot use the Local agent. Neither point changes the binary or
+     removes a sign-in method from it.
+   - **Re-check.** The terms are a documentation page and can change without notice. Re-read the
+     page before the Local agent opens beyond the team, and before each wider release.
+   - **Codex: not allowed as planned.** OpenAI's Codex
+     [app server page](https://learn.chatgpt.com/docs/app-server) says that its sign-in "has never
+     been permitted for commercial or hosted services". An app that uses a person's ChatGPT plan
+     must use [Sign in with ChatGPT](https://learn.chatgpt.com/docs/sign-in-with-chatgpt), which
+     apps join through a partner waitlist. So the Codex driver (ticket
+     [#1101](https://www.exponential.im/w/exponential/products/exponential/tickets/1101)) needs
+     Sign in with ChatGPT, or the user's own OpenAI API key. Decide which before #1101 starts.
+     OpenAI's general terms of use were not read: their pages refused the automated browser.
 
 ## Consequences
 
