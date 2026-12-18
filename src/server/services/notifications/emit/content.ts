@@ -8,6 +8,11 @@ import { getPublicBaseUrlFromEnv } from "~/lib/urls";
 import { toChatMarkdown } from "~/server/services/workspaceUpdates/render";
 import { formatWindowLabel } from "~/server/services/workspaceUpdates/window";
 import type { EmitNotificationInput, NotificationContent } from "./types";
+import { summaryDedupeKey } from "./summarySchedule";
+
+// A Summary's dedupe key lives in summarySchedule.ts (the sent checks read it
+// too); re-exported here for its existing importers.
+export { summaryDedupeKey };
 
 /**
  * Resolve the workspace an action belongs to — directly, or inherited via its
@@ -41,9 +46,6 @@ async function resolveActionWorkspace(
  * one meeting (the recipient id follows). Exported so resolving the drafts
  * can find and settle that notification.
  */
-
-import { summaryDedupeKey } from "./summarySchedule";
-export { summaryDedupeKey };
 
 /**
  * A Due-date reminder's dedupe key: one per (action, offset), combined with the

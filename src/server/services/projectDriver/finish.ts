@@ -93,10 +93,11 @@ async function onCheckFailed(
   // Only a failure on a day whose scheduled check ran counts: a check an
   // answer started on another day is not retried.
   if (desk.lastCheckDate !== today) return;
-  // A check that succeeded today means the day's check ran: a later failure
+  // A check that finished with success today (by finish time: a run can
+  // start before midnight) means the day's check ran: a later failure
   // (a check an answer started) neither retries nor counts as a failed day.
   const succeededToday = await db.agentRun.count({
-    where: { actionId: desk.actionId, status: "SUCCEEDED", createdAt: { gte: startOfLocalDay(today, tz) } },
+    where: { actionId: desk.actionId, status: "SUCCEEDED", finishedAt: { gte: startOfLocalDay(today, tz) } },
   });
   if (succeededToday > 0) return;
   const failedToday = await db.agentRun.count({
