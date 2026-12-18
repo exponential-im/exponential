@@ -180,15 +180,18 @@ export function ActivityComposer({
             hint="⌘↵ to post"
             actions={
               <>
-                <Button
-                  variant="subtle"
-                  color="gray"
-                  size="xs"
-                  onClick={() => setUpdateContent("")}
-                  disabled={isSubmittingUpdate || !updateContent}
-                >
-                  Clear
-                </Button>
+                {/* Only with text to clear: a disabled subtle button draws as a grey slab. */}
+                {updateContent && (
+                  <Button
+                    variant="subtle"
+                    color="gray"
+                    size="xs"
+                    onClick={() => setUpdateContent("")}
+                    disabled={isSubmittingUpdate}
+                  >
+                    Clear
+                  </Button>
+                )}
                 <Button
                   size="xs"
                   color="brand"
