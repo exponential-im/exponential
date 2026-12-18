@@ -4,7 +4,7 @@ description: Every recorded, imported or hand-written meeting in one place, with
 section: meet
 order: 1
 icon: IconMicrophone
-updated: 2026-10-23
+updated: 2026-12-18
 ---
 
 A meeting is a conversation that happened: its transcript, an AI summary, the people who took part, and what came out of it. Meetings arrive from Fireflies automatically or you add them by hand, and each one can be turned into actions in a project and decisions in the Decision Log. A future booking is a scheduled meeting, made with **Schedule meeting**, and is a different thing.
@@ -38,30 +38,30 @@ Use this for meetings Fireflies did not record: pasted notes, a transcript from 
 
 A meeting page has four tabs and a side rail.
 
-- **Summary** — the AI summary (**Copy**, **Edit**, **Regenerate**), then two blocks: **Actions**, where **Create Actions** drafts actions from the transcript for you to review, and **Product features**, where **Ideate Features** proposes features for a product.
+- **Summary** — the AI summary (**Copy**, **Edit**, **Regenerate**), then two blocks: **Actions**, which lists the meeting's actions, and **Product features**, where **Ideate Features** proposes features for a product.
 - **Transcript** — the full, speaker-attributed transcript with search; **Export transcript** in the rail downloads it.
-- **Decisions** — the decisions and open questions logged from this meeting. **Extract decisions & questions** asks Zoe to draft them from the transcript; drafts are confirmed or rejected here and reach the Decision Log only once confirmed.
+- **Outputs** — the actions, decisions and open questions from this meeting. **Extract outputs** in the rail asks Zoe to draft them from the notes and the transcript; you confirm or reject the drafts here, under **To review**. A decision reaches the Decision Log only when a person confirms it.
 - **Screenshots** — images attached to the meeting.
 
-The rail holds **Participants** (add or remove people; talk-time shows when the transcript has speakers), **Linked** (the project, with **Open project**; **Link to an occurrence** for a ceremony; **Link to features**), **Details**, and the actions **Share with team** (copies the link), **Export transcript** and **Archive meeting**.
+The rail holds **Participants** (add or remove people; talk-time shows when the transcript has speakers), **Linked** (the project, with **Open project**; **Link to an occurrence** for a ceremony; **Link to features**), **Details**, and the actions **Extract outputs**, **Share with team** (copies the link), **Export transcript** and **Archive meeting**.
 
 ## How to turn a meeting into actions
 
 Nothing is created without your review.
 
 1. Assign the meeting to a project (from the card's **Assign to project** or the rail's **Linked** block).
-2. On the **Summary** tab click **Create Actions**. Zoe drafts actions from the transcript.
-3. Edit or delete each draft, then confirm the ones you want. They are added to the project and show up on [Today](/today) or in the project's board like any other [action](/docs/do/actions).
+2. Click **Extract outputs** in the rail. Zoe drafts the actions, decisions and open questions from the notes and the transcript.
+3. Open the **Outputs** tab. Under **To review**, edit or delete each draft action, then confirm the ones you want. They are added to the project and show up on [Today](/today) or in the project's board like any other [action](/docs/do/actions).
 
-If the meeting already has actions, **Create Actions** tells you so instead of drafting duplicates.
+To read the meeting again, click **Re-extract outputs**. It replaces the drafts that nobody reviewed. It does not change a confirmed or rejected item.
 
 ## How to log the decisions
 
-1. Open the **Decisions** tab and click **Extract decisions & questions**.
-2. Review the drafts with Zoe: confirm the real decisions, reject the rest. An open question is a decision with status Open.
+1. Click **Extract outputs** in the rail.
+2. Open the **Outputs** tab. Under **To review**, confirm the real decisions and reject the rest. An open question is a decision with status Open.
 3. Confirmed decisions appear in [**Plan → Decisions**](/go/decisions) with the quote from the transcript they came from.
 
-You can also log a decision by hand from the same tab.
+You can also log a decision by hand from the meeting page.
 
 ## How to archive or delete
 
@@ -83,8 +83,8 @@ You can also log a decision by hand from the same tab.
 **The summary is empty or wrong.**
 Click **Regenerate** on the Summary tab, or **Edit** to write your own.
 
-**Create Actions found nothing.**
-The transcript has no action-like statements, or it is too short. Add notes with the follow-ups and try again.
+**Extract outputs found nothing.**
+The transcript has no actions, decisions or open questions, or it is too short. Add notes with the follow-ups and click **Re-extract outputs**.
 
 **Who can see a meeting?**
 Members of its workspace; a meeting in a restricted project follows that project's access list. **Share with team** copies the link for people who already have access.

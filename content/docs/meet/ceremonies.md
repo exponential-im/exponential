@@ -4,7 +4,7 @@ description: Define each recurring team meeting once, and let every date get its
 section: meet
 order: 3
 icon: IconCalendarWeek
-updated: 2026-09-29
+updated: 2026-12-18
 ---
 
 A ceremony is a recurring team meeting defined once: standup, planning, review, retrospective, all-hands. It has an owner, a cadence, participants, a purpose and a "not for" list, an agenda template, required inputs and expected outputs. Each date it happens is an occurrence, which gets a generated agenda, collects participants' async updates, links the recorded meeting, and holds what came out: decisions, actions and a parking lot that carries to the next one.
@@ -36,7 +36,7 @@ A ceremony is a recurring team meeting defined once: standup, planning, review, 
 
 1. **Planned.** The occurrence exists with its date. Participants can post **Your update** early: for a standup, what you got done, what is next, and anything blocking you (**Draft from my activity** fills it from your recent work; **I'm blocked on something** flags it). **Async summary** shows who has answered.
 2. **Agenda circulated.** The agenda is generated at the lead time, or now with **Generate agenda** / **Generate & send to participants**. Every item comes from a real record; nothing is invented.
-3. **In progress → Captured.** Record the meeting as usual. A recording whose title matches an alias attaches itself; otherwise link it from the meeting's rail. The occurrence then shows the recording, and the decisions and actions extracted from it.
+3. **In progress → Captured.** Record the meeting as usual. A recording whose title matches an alias attaches itself; otherwise link it from the meeting's rail. The occurrence then shows the recording, and the decisions and actions that **Extract outputs** drafted from it.
 4. **Followed through.** Outputs are assigned and the parking lot carries into the next occurrence.
 
 An occurrence with nothing to cover can be **skipped** with a reason; the page shows it was skipped. Notes for an occurrence are a page of their own, opened from the occurrence.
@@ -50,7 +50,7 @@ An occurrence with nothing to cover can be **skipped** with a reason; the page s
 - **Retrospectives** — a retrospective ceremony's outputs are recorded on the product's Retro tab: [Retrospectives, insights & metrics](/docs/build/retros-insights-metrics).
 
 - **Meetings** — the recording that captures an occurrence: [Meetings](/docs/meet/meetings).
-- **Decisions** — decisions made in an occurrence are logged with it as their source: [Decisions](/docs/plan/decisions).
+- **Decisions** — an occurrence does not create decisions. Its agenda lists confirmed decisions from the Decision Log: **Decisions pending** lists the open and proposed ones, and **Decisions made** lists the ones accepted since the previous occurrence. A decision extracted from the occurrence's linked recording has that meeting as its source, and shows the occurrence through the meeting: [Decisions](/docs/plan/decisions).
 - **Actions** and **Projects** — outputs land in the projects the ceremony reviews: [Projects](/docs/do/projects).
 - **OKRs** — key results without a recent check-in surface on planning agendas: [OKRs](/docs/plan/okrs).
 - **Notifications** — "agenda ready" goes out through your notification channels: [Notifications](/docs/collaborate/notifications).
