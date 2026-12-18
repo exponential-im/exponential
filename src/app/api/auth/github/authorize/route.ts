@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { auth } from "~/server/auth";
+import { db } from "~/server/db";
+import { canEditProject, getProjectAccess } from "~/server/services/access";
+import { resolveInstallTarget } from "~/server/services/github/installReturn";
+import { workspaceGithubSettingsPath } from "~/lib/github/installResult";
 import { isGithubAppConfigured } from "~/server/services/github/connectionState";
 import {
   GITHUB_INSTALL_COOKIE,
@@ -19,9 +23,37 @@ const authorizeSchema = z.object({
 
 const BASE_URL = process.env.NEXTAUTH_URL || "http://localhost:3000";
 
-// GitHub App credentials (currently unused)
-// const GITHUB_APP_ID = process.env.GITHUB_APP_ID!;
-// const BASE_URL = process.env.NEXTAUTH_URL || "http://localhost:3000";
+/** The account integrations page, showing a message written in this file. */
+function accountErrorUrl(message: string): string {
+  return `${BASE_URL}/settings/integrations?error=${encodeURIComponent(message)}`;
+}
+
+/**
+ * Where to send someone who may not connect GitHub to what they named, or null
+ * when they may. The callback checks the same again: this check only saves the
+ * person the GitHub steps before a refusal.
+ */
+async function refusalUrl(
+  userId: string,
+  target: { projectId?: string; workspaceId?: string },
+): Promise<string | null> {
+  if (target.workspaceId) {
+    const install = await resolveInstallTarget(db, target.workspaceId, userId);
+    if (install.status === "not_member") {
+      return accountErrorUrl("Not a member of the target workspace");
+    }
+    if (install.status === "forbidden") {
+      return `${BASE_URL}${workspaceGithubSettingsPath(install.slug, "forbidden")}`;
+    }
+  }
+  if (target.projectId) {
+    const access = await getProjectAccess(db, userId, target.projectId);
+    if (!canEditProject(access)) {
+      return accountErrorUrl("You can't connect GitHub to that project");
+    }
+  }
+  return null;
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -46,6 +78,9 @@ export async function GET(request: NextRequest) {
 
     const { projectId, workspaceId, redirectUrl } =
       authorizeSchema.parse(params);
+
+    const refusal = await refusalUrl(session.user.id, { projectId, workspaceId });
+    if (refusal) return NextResponse.redirect(refusal);
 
     // Create state parameter to maintain context. `workspaceId` is what makes
     // the install round-trip back to the originating workspace (ADR-0020).

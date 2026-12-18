@@ -126,7 +126,7 @@ export function buildInstallAuthorizeUrl(opts: {
   return url.toString();
 }
 
-const MAX_INSTALLATION_PAGES = 10;
+const INSTALLATIONS_PER_PAGE = 100;
 
 /**
  * Exchange the OAuth `code` and ask GitHub whether its owner can reach the
@@ -161,9 +161,11 @@ export async function userCanAccessInstallation(opts: {
   const token = (await tokenResponse.json()) as { access_token?: unknown };
   if (typeof token.access_token !== "string" || !token.access_token) return false;
 
-  for (let page = 1; page <= MAX_INSTALLATION_PAGES; page += 1) {
+  // Every page: a refusal must mean GitHub did not list it, not that we stopped
+  // looking. A short page is the last one.
+  for (let page = 1; ; page += 1) {
     const response = await doFetch(
-      `https://api.github.com/user/installations?per_page=100&page=${page}`,
+      `https://api.github.com/user/installations?per_page=${INSTALLATIONS_PER_PAGE}&page=${page}`,
       {
         headers: {
           Accept: "application/vnd.github+json",
@@ -182,7 +184,6 @@ export async function userCanAccessInstallation(opts: {
     ) {
       return true;
     }
-    if (installations.length < 100) return false;
+    if (installations.length < INSTALLATIONS_PER_PAGE) return false;
   }
-  return false;
 }

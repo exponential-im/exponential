@@ -147,6 +147,12 @@ describe("userCanAccessInstallation", () => {
     expect(await userCanAccessInstallation({ ...base, installationId: "500", fetchImpl })).toBe(true);
   });
 
+  it("looks past the tenth page", async () => {
+    const fullPage = (n: number) => Array.from({ length: 100 }, (_, i) => n * 1000 + i + 1);
+    const fetchImpl = githubWith([...Array.from({ length: 11 }, (_, n) => fullPage(n)), [99999]]);
+    expect(await userCanAccessInstallation({ ...base, installationId: "99999", fetchImpl })).toBe(true);
+  });
+
   it("is false when the code is refused", async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ error: "bad_verification_code" })) as unknown as typeof fetch;
     expect(await userCanAccessInstallation({ ...base, installationId: "22", fetchImpl })).toBe(false);
