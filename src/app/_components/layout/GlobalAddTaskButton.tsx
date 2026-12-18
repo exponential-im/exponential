@@ -140,6 +140,8 @@ export function GlobalAddTaskButton({ variant = "icon" }: { variant?: "icon" | "
         epic: null,
         // A just-created action has no Agent run yet (ADR-0067).
         agentRuns: [],
+        // Filled in by the refetch; only the inbox's Actions tab names it.
+        workspace: null,
         project: newAction.projectId
           ? (previousState.projects?.find((p) => p.id === newAction.projectId) ??
             null)

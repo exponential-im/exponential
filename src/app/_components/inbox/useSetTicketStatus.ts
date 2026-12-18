@@ -1,7 +1,7 @@
 'use client';
 
 import { notifications } from '@mantine/notifications';
-import { api, type RouterOutputs } from '~/trpc/react';
+import { api, type RouterInputs, type RouterOutputs } from '~/trpc/react';
 
 type QaTicketStatus = RouterOutputs['inbox']['waitingOnMe']['qaTickets'][number]['status'];
 
@@ -16,9 +16,8 @@ type QaTicketStatus = RouterOutputs['inbox']['waitingOnMe']['qaTickets'][number]
  * beat later, at which point a ticket moved out of QA leaves the list and
  * the badge count drops.
  */
-export function useSetTicketStatus(startOfToday: Date) {
+export function useSetTicketStatus(input: RouterInputs['inbox']['waitingOnMe']) {
   const utils = api.useUtils();
-  const input = { startOfToday };
 
   return api.product.ticket.bulkUpdate.useMutation({
     onMutate: async ({ ids, status }) => {

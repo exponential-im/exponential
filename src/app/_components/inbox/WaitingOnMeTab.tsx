@@ -18,25 +18,17 @@ import { compactAge } from '~/app/_components/product/overview/overviewShared';
 import { ticketDisplayId, ticketUrlId } from '~/lib/fun-ids';
 import { toPlainText } from '~/lib/content/plainText';
 import { overdueAnchor } from '~/lib/actions/partition';
-import type { RouterOutputs } from '~/trpc/react';
+import type { RouterInputs, RouterOutputs } from '~/trpc/react';
 import { STATUS_OPTIONS, type TicketStatus } from '~/lib/ticket-statuses';
 import { TicketStatusBadge } from '~/app/_components/product/TicketStatusBadge';
 import { InboxPeekDrawer, inboxPeekLinkProps } from './InboxPeek';
 import { useSetTicketStatus } from './useSetTicketStatus';
+import { withWorkspace } from './workspaceLabel';
 import { Panel } from "~/app/_components/ui";
 import { DriverQuestionRow } from './DriverQuestionRow';
 
 type WaitingOnMe = RouterOutputs['inbox']['waitingOnMe'];
-
-interface WorkspaceRef {
-  slug: string;
-  name: string;
-}
-
-/** "Acme · …" — every row names its workspace, since the tab spans them all. */
-function withWorkspace(workspace: WorkspaceRef | null, detail: string): string {
-  return workspace ? `${workspace.name} · ${detail}` : detail;
-}
+type WaitingOnMeInput = RouterInputs['inbox']['waitingOnMe'];
 
 const hrefs = {
   assistantQuestion: (q: WaitingOnMe['assistantQuestions'][number]) =>
@@ -218,14 +210,15 @@ const STATUS_PICKER_COMBOBOX = { withinPortal: true, width: 170, position: 'bott
 function QaTicketsSection({
   tickets,
   total,
-  startOfToday,
+  queryInput,
 }: {
   tickets: WaitingOnMe['qaTickets'];
   total: number;
-  startOfToday: Date;
+  /** The tab's query input, so the optimistic status lands in its cache entry. */
+  queryInput: WaitingOnMeInput;
 }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
-  const setStatus = useSetTicketStatus(startOfToday);
+  const setStatus = useSetTicketStatus(queryInput);
 
   // Only rows still listed count — a promoted ticket leaves the list.
   const selectedIds = tickets.filter((t) => selected.has(t.id)).map((t) => t.id);
@@ -358,9 +351,10 @@ function QaTicketsSection({
  * overdue actions. Each section vanishes when empty; it clears by acting on
  * the item, not by reading it.
  */
-export function WaitingOnMeTab() {
+export function WaitingOnMeTab({ workspaceId }: { workspaceId: string | null }) {
   const startOfToday = useDayRollover();
-  const { data, isLoading } = api.inbox.waitingOnMe.useQuery({ startOfToday });
+  const queryInput: WaitingOnMeInput = workspaceId ? { startOfToday, workspaceId } : { startOfToday };
+  const { data, isLoading } = api.inbox.waitingOnMe.useQuery(queryInput);
 
   if (isLoading || !data) {
     return (
@@ -488,7 +482,7 @@ export function WaitingOnMeTab() {
       <QaTicketsSection
         tickets={data.qaTickets}
         total={counts.qaTickets}
-        startOfToday={startOfToday}
+        queryInput={queryInput}
       />
 
       <Section

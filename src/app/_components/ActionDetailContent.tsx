@@ -20,6 +20,9 @@ import {
   Anchor,
   Image,
   Modal,
+  Menu,
+  CopyButton,
+  UnstyledButton,
 } from "@mantine/core";
 import {
   IconArrowLeft,
@@ -34,6 +37,7 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconLock,
+  IconCheck,
 } from "@tabler/icons-react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
@@ -53,6 +57,7 @@ import { TagSelector } from "./TagSelector";
 import { useImagePaste } from "~/hooks/useImagePaste";
 import { InlineImageRenderer } from "./shared/InlineImageRenderer";
 import { HTMLContent } from "./HTMLContent";
+import { ColorDot, PropertyPill } from "./product/PropertyPill";
 import { toPlainText } from "~/lib/content/plainText";
 import { useDocumentTitle } from "~/hooks/useDocumentTitle";
 
@@ -325,25 +330,81 @@ export function ActionDetailContent({
           </Group>
         )}
 
-        {/* Status Badge — a spinning ring while an Assistant's run is live (ADR-0067) */}
-        <Group mb="md">
+        {/* Kicker row: status (a spinning ring while an Assistant's run is
+            live, ADR-0067), a copyable id and, in the peek, where the action
+            lives. The status pill is the same menu as the ticket peek's
+            type pill, so it changes in place. */}
+        {/* Wraps: a full cuid in monospace is ~180px, so in a narrow drawer
+            the workspace/project context moves to its own line instead of
+            truncating to nothing or overflowing. */}
+        <Group gap="xs" mb="md" className="min-w-0" style={{ rowGap: 4 }}>
           {action.activeRun ? (
-            <Group gap={6} data-testid="action-running-ring">
+            <Group gap={6} data-testid="action-running-ring" wrap="nowrap">
               <Loader size={14} />
-              <Text size="xs" className="text-text-secondary">
+              <Text size="xs" className="text-text-secondary whitespace-nowrap">
                 {action.activeRun.agent.name} is working
               </Text>
             </Group>
-          ) : action.kanbanStatus && (
-            <Badge color={statusColor} variant="light" size="sm">
-              {KANBAN_STATUS_OPTIONS.find(
-                (s) => s.value === action.kanbanStatus,
-              )?.label ?? action.kanbanStatus}
-            </Badge>
+          ) : (
+            <PropertyPill
+              tooltip="Status"
+              icon={<ColorDot color={statusColor} />}
+              label={
+                KANBAN_STATUS_OPTIONS.find((s) => s.value === action.kanbanStatus)
+                  ?.label ?? "Status"
+              }
+              ghost={!action.kanbanStatus}
+            >
+              {KANBAN_STATUS_OPTIONS.map((s) => (
+                <Menu.Item
+                  key={s.value}
+                  onClick={() => handleStatusChange(s.value)}
+                  leftSection={<ColorDot color={STATUS_COLORS[s.value] ?? "gray"} />}
+                  rightSection={
+                    s.value === action.kanbanStatus ? (
+                      <IconCheck size={13} className="text-text-muted" />
+                    ) : undefined
+                  }
+                >
+                  {s.label}
+                </Menu.Item>
+              ))}
+            </PropertyPill>
           )}
-          <Text size="xs" className="text-text-muted">
-            {action.id}
-          </Text>
+          <CopyButton value={action.id} timeout={1500}>
+            {({ copied, copy }) => (
+              <Tooltip label={copied ? "Copied" : "Copy ID"} position="bottom" openDelay={300}>
+                <UnstyledButton
+                  onClick={copy}
+                  aria-label="Copy action ID"
+                  className="inline-flex items-center gap-1 rounded px-1 font-mono text-xs text-text-muted transition-colors hover:bg-surface-hover hover:text-text-secondary"
+                >
+                  {action.id}
+                  {copied && <IconCheck size={12} />}
+                </UnstyledButton>
+              </Tooltip>
+            )}
+          </CopyButton>
+          {/* The peek has no breadcrumb, and the inbox spans workspaces:
+              name the workspace and project so the action has context. */}
+          {isPeek && (
+            <Text size="xs" className="min-w-0 truncate text-text-muted">
+              {workspace?.name}
+              {action.project && (
+                <>
+                  {workspace?.name && " / "}
+                  <Anchor
+                    component={Link}
+                    href={`/w/${workspaceSlug}/projects/${action.project.slug ?? action.project.id}`}
+                    size="xs"
+                    className="text-text-muted hover:text-text-primary"
+                  >
+                    {action.project.name}
+                  </Anchor>
+                </>
+              )}
+            </Text>
+          )}
         </Group>
 
         {/* Title - Inline Editable */}

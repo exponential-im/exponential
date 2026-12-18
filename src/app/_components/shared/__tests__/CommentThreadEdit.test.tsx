@@ -64,7 +64,7 @@ describe("CommentThread in-place edit", () => {
     expect(screen.getByLabelText("Bold")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
     // An edit is saved, not sent.
-    expect(screen.queryByLabelText("Send comment")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Comment" })).not.toBeInTheDocument();
   });
 
   it("saves the edit with mentions written back as markup, then closes", async () => {

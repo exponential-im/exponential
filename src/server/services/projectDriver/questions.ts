@@ -59,7 +59,7 @@ export interface OpenDriverQuestion {
 export async function loadOpenQuestions(
   db: Db,
   userId: string,
-  options: { take?: number; reminders?: boolean } = {},
+  options: { take?: number; reminders?: boolean; workspaceId?: string } = {},
 ): Promise<OpenDriverQuestion[]> {
   // As a reminder (summary, own message): an open question, or a park
   // proposal not yet shown. After the proposal the reminders stop; Waiting on
@@ -71,7 +71,7 @@ export async function loadOpenQuestions(
       }
     : { userId, status: { in: [...WAITING_QUESTION_STATUSES] } };
   const rows = await db.driverQuestion.findMany({
-    where,
+    where: options.workspaceId ? { ...where, project: { workspaceId: options.workspaceId } } : where,
     orderBy: { number: "asc" },
     ...(options.take ? { take: options.take } : {}),
     select: {

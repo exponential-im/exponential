@@ -22,9 +22,11 @@ import {
   TextInput,
   useCombobox,
 } from "@mantine/core";
+import type { SelectProps } from "@mantine/core";
 import { modals } from "@mantine/modals";
 import {
   IconAlertTriangle,
+  IconArchive,
   IconArrowLeft,
   IconBug,
   IconCalendar,
@@ -98,6 +100,43 @@ function PrioritySelectOption({ option }: { option: { value: string; label: stri
     </div>
   );
 }
+
+/**
+ * Sizing for the Status dropdown. Mantine caps a Select list at 220px and shows
+ * its scrollbar only while scrolling, which cut the ten statuses off after
+ * "Done" with no hint of more. This list is short and fixed, so its only height
+ * limit is the room left on screen, which the popover measures on open and
+ * resize. The fixed width keeps "Needs refinement" on one line, and stays put
+ * while a search narrows the list.
+ */
+const STATUS_LIST_MAX_HEIGHT_VAR = "--status-list-max-height";
+/** The dropdown's own padding (4px) and border (1px), top and bottom. */
+const STATUS_DROPDOWN_CHROME = 10;
+
+const STATUS_DROPDOWN_PROPS: Pick<
+  SelectProps,
+  "comboboxProps" | "maxDropdownHeight" | "scrollAreaProps"
+> = {
+  comboboxProps: {
+    withinPortal: true,
+    width: 180,
+    position: "bottom-start",
+    middlewares: {
+      size: {
+        padding: 8,
+        apply: ({ availableHeight, elements }) => {
+          elements.floating.style.setProperty(
+            STATUS_LIST_MAX_HEIGHT_VAR,
+            `${Math.max(0, availableHeight - STATUS_DROPDOWN_CHROME)}px`,
+          );
+        },
+      },
+    },
+  },
+  maxDropdownHeight: `var(${STATUS_LIST_MAX_HEIGHT_VAR})`,
+  // "auto" keeps the scrollbar visible for as long as the list overflows.
+  scrollAreaProps: { type: "auto" },
+};
 
 const TYPE_OPTIONS = [
   { value: "BUG", label: "Bug" },
@@ -509,6 +548,14 @@ export function TicketDetailClient() {
                     Link decision
                   </Menu.Item>
                   <Menu.Divider />
+                  {ticket.status !== "ARCHIVED" && (
+                    <Menu.Item
+                      leftSection={<IconArchive size={14} />}
+                      onClick={() => onStatusChange("ARCHIVED")}
+                    >
+                      Archive ticket
+                    </Menu.Item>
+                  )}
                   <Menu.Item
                     color="red"
                     leftSection={<IconTrash size={14} />}
@@ -597,7 +644,7 @@ export function TicketDetailClient() {
             data={STATUS_OPTIONS}
             size="xs"
             variant="unstyled"
-            comboboxProps={{ withinPortal: true }}
+            {...STATUS_DROPDOWN_PROPS}
             classNames={{ input: "text-text-primary text-xs font-medium cursor-pointer" }}
             styles={{ input: { height: 24, minHeight: 24 } }}
           />

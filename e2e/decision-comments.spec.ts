@@ -62,7 +62,7 @@ test.describe("Comments on a Decision", () => {
     // The quiet one-line composer opens into the Markdown editor.
     await section.getByRole("button", { name: "Add a comment…" }).click();
     await section.getByRole("textbox").fill("Why not the **cheaper** option?");
-    await section.getByRole("button", { name: "Send comment" }).click();
+    await section.getByRole("button", { name: "Comment", exact: true }).click();
 
     // The one comment card. Not matched by its text: the text gives way to
     // the editor while the comment is being edited.
@@ -72,7 +72,10 @@ test.describe("Comments on a Decision", () => {
     await expect(card.locator("strong", { hasText: "cheaper" })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("decision-comment-added.png") });
 
-    // Edit in place: the same editor, with its toolbar and preview.
+    // Edit in place: the same editor, with its toolbar and preview. A comment
+    // counts as edited only when it changed over a second after it was
+    // written (CommentThread), so a fast run must not edit sooner.
+    await page.waitForTimeout(1100);
     await card.hover();
     await card.getByRole("button", { name: "Edit comment" }).click();
     const editor = card.getByRole("textbox");

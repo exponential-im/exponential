@@ -29,7 +29,10 @@ No web-app changes beyond the Settings button; the server contract (`agentRun.*`
 4. **Wiki read access**: the shell serves `wiki_read_page`, `wiki_search`, `wiki_list_pages`
    as a local stdio MCP server (reusing `wiki.rs`'s jail). Run prompt adds: use wiki content to
    inform the work, never quote it into comments. Built in `src-tauri/src/wiki_mcp.rs`. The run's
-   transcript names the page and withholds its text, so the wiki is not uploaded with it.
+   transcript names the page and withholds what the wiki tools answered. The session's own
+   messages, progress notes, summary and other tools' inputs still go to the app; only the prompt
+   rule keeps wiki text out of them. A wiki server that does not connect leaves a line in the
+   run's transcript.
 5. **Usage**: on finish, `UsageEvent` with `onOwnKey: true`, `costMicros: 0`, reported model and
    tokens, and a local-agent marker (new `source` value or executor field — decide in build).
 6. **Waiting runs**: native notification on pickup; a "Run it in the cloud instead" action on a

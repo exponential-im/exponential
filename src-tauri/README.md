@@ -65,6 +65,15 @@ can move is not a jail — a page-callable setter would turn "read inside the wi
 into "read anywhere" for any script running on that origin. Configuring the root
 is an out-of-band act.
 
+For the same reason, no wiki command reads, writes, deletes or renames a hidden
+file or folder, also through a link. `.git/config` can hold a credential, and a
+`core.fsmonitor` line written into it would run a command at the next commit.
+The app's own git calls also turn off `core.fsmonitor`, the hooks and every
+filter that the git config names, and its commits turn off signing. So git runs
+no program from the wiki's git config, also when another program put it there
+(`wiki.rs`, `git` and `commit_turn`). A filter is turned off by name. If a name
+contains `=`, it cannot be, so the app refuses to run git in that wiki.
+
 `seeds/schema.md` is the wiki's contract: naming, `[[wikilinks]]`, index/log
 discipline, and etiquette between multiple agents. It is seeded once and never
 overwritten, because the user owns it — editing it is how they change how their
@@ -190,8 +199,16 @@ device without a wiki folder gets no wiki tools, and a session never creates one
   changed in the folder by then.
 - The transcript that a run sends to the app names the page that was read. It
   never carries the text of the tool's answer (`src/local_agent/events.rs`).
-- The session is told never to quote the wiki where other people can read it.
-  Nothing enforces that: a comment is not checked for wiki text.
+  Everything else the session writes goes to the app as usual: its own messages
+  while it works, its progress notes, its summary, and what it sends to other
+  tools.
+- The session is told never to quote the wiki in any of those. Nothing enforces
+  that: no text is checked for wiki text.
+- The wiki server is not required. When it does not connect, the session goes
+  on without the wiki tools. A run's transcript then says so. The shell also
+  writes it to standard error, which you see only when the app runs from a
+  terminal. A conversation does not show it: the session is told to say it
+  cannot reach the wiki when the answer needs it.
 - What a session reads goes to the CLI's vendor, as everything in a session does.
 
 To try it against a local app without the window, with a signed-in CLI:

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Drawer, Tooltip, ActionIcon, Skeleton, Textarea, Menu } from "@mantine/core";
+import { Drawer, Tooltip, ActionIcon, Skeleton, Menu } from "@mantine/core";
 import {
   IconTarget,
   IconTrendingUp,
@@ -15,8 +15,6 @@ import {
   IconFlag,
   IconStar,
   IconShare,
-  IconPaperclip,
-  IconAt,
   IconPlus,
   IconLink,
   IconCheck,
@@ -28,6 +26,7 @@ import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { useFavorite } from "~/app/_components/shared/useFavorite";
 import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
 import { ActivityComposer as UpdateComposer } from "~/app/_components/shared/ActivityComposer";
+import { CommentInput } from "~/app/_components/shared/CommentInput";
 import { goalStatusOptions } from "~/hooks/useGoalActivity";
 import { UpdateProgressButton, type UpdateProgressKr } from "./UpdateProgressButton";
 import {
@@ -1203,66 +1202,24 @@ function ObjectiveActivityFeed({
   );
 }
 
+/** The drawer's comment box: the shared composer, so it matches every other. */
 function CommentComposer({
   onSubmit,
   isSubmitting,
   textareaRef,
 }: {
-  onSubmit: (text: string) => Promise<void> | void;
+  onSubmit: (text: string) => Promise<void>;
   isSubmitting: boolean;
-  textareaRef?: React.Ref<HTMLTextAreaElement>;
+  textareaRef?: (el: HTMLTextAreaElement | null) => void;
 }) {
-  const [text, setText] = useState("");
-  const submit = async () => {
-    const value = text.trim();
-    if (!value) return;
-    await onSubmit(value);
-    setText("");
-  };
   return (
-    <div className="mb-4 overflow-hidden rounded-xl border border-border-secondary bg-surface-primary">
-      <Textarea
-        ref={textareaRef}
-        value={text}
-        onChange={(e) => setText(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            void submit();
-          }
-        }}
+    <div className="mb-4">
+      <CommentInput
+        onSubmit={onSubmit}
+        isSubmitting={isSubmitting}
         placeholder="Write a comment or update…"
-        autosize
-        minRows={2}
-        variant="unstyled"
-        styles={{
-          input: {
-            padding: "12px 14px",
-            fontSize: 13,
-            background: "transparent",
-            color: "var(--color-text-primary)",
-          },
-        }}
+        textareaRef={textareaRef}
       />
-      <div className="flex items-center gap-2 border-t border-border-secondary px-3 py-2">
-        <ActionIcon variant="subtle" size="sm" aria-label="Attach">
-          <IconPaperclip size={13} />
-        </ActionIcon>
-        <ActionIcon variant="subtle" size="sm" aria-label="Mention">
-          <IconAt size={13} />
-        </ActionIcon>
-        <div className="flex-1" />
-        <span className="text-[11px] text-text-muted">⌘↵ to send</span>
-        <button
-          type="button"
-          onClick={() => void submit()}
-          disabled={!text.trim() || isSubmitting}
-          className="inline-flex items-center rounded-md px-3 py-1.5 text-xs font-medium text-text-inverse disabled:opacity-50"
-          style={{ background: "var(--color-brand-primary)" }}
-        >
-          Comment
-        </button>
-      </div>
     </div>
   );
 }
@@ -1294,7 +1251,7 @@ export function OkrDetailDrawer({
   // "Post update" jumps to the Activity tab and focuses the composer. The
   // composer mounts only when the Activity tab is active, so focus is deferred
   // to an effect that fires after it renders.
-  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [pendingComposerFocus, setPendingComposerFocus] = useState(false);
 
   // Objectives post a real update (status + text, `goalUpdate.addUpdate`)
@@ -2022,7 +1979,9 @@ export function OkrDetailDrawer({
                   <CommentComposer
                     onSubmit={handleAddComment}
                     isSubmitting={addKrComment.isPending}
-                    textareaRef={composerRef}
+                    textareaRef={(el) => {
+                      composerRef.current = el;
+                    }}
                   />
                 )}
                 <SectionHeader title="Activity" count={tabs.find((t) => t.id === "activity")?.count} />

@@ -357,10 +357,23 @@ fn is_named_as_page(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "md")
 }
 
-/// Whether an existing path is a page, or a folder that can hold pages.
+/// Whether an existing path is a page, or a folder that can hold pages. A page
+/// is a regular file: opening a named pipe called `x.md` would wait forever.
 pub fn leads_to_wiki_content(root: &Path, rel: &str) -> bool {
     let Some(real) = real_place(root, rel).map(|place| root.join(place)) else { return false };
-    real.is_dir() || (real.exists() && is_named_as_page(&real))
+    real.is_dir() || (real.is_file() && is_named_as_page(&real))
+}
+
+/// Refuse a path that leads to a hidden file or folder, once every link in it
+/// is followed. Every command that reads or changes a file goes through this,
+/// not only the page list: these commands are reachable from the remote page,
+/// `.git/config` can hold a credential, and a `core.fsmonitor` line written
+/// into it runs a command at the next commit.
+fn refuse_hidden(root: &Path, rel: &str, refusal: WikiError) -> WikiResult<()> {
+    match real_place(root, rel) {
+        Some(_) => Ok(()),
+        None => Err(refusal),
+    }
 }
 
 /// Whether a page can be written at a path: there is a page there, or nothing
@@ -414,6 +427,11 @@ pub fn wiki_read_page(state: tauri::State<WikiRoot>, path: String) -> Result<Str
 
 pub fn read_page(root: &Path, rel: &str) -> WikiResult<String> {
     let target = resolve(root, rel)?;
+    // Not found, rather than refused: a refusal would say the file is there.
+    refuse_hidden(root, rel, WikiError::NotFound)?;
+    if target.exists() && !target.is_file() {
+        return Err(WikiError::NotFound);
+    }
     std::fs::read_to_string(&target).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => WikiError::NotFound,
         _ => WikiError::Io(e.to_string()),
@@ -503,6 +521,12 @@ pub fn wiki_write_page(
 
 pub fn write_page(root: &Path, rel: &str, content: &str) -> WikiResult<()> {
     let target = resolve(root, rel)?;
+    refuse_hidden(root, rel, WikiError::BadPath)?;
+    // A pipe or folder named like a page: opening a pipe to write waits for a
+    // reader that never comes.
+    if target.exists() && !target.is_file() {
+        return Err(WikiError::BadPath);
+    }
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| WikiError::Io(e.to_string()))?;
     }
@@ -535,6 +559,7 @@ pub fn wiki_delete_page(
 
 pub fn delete_page(root: &Path, rel: &str) -> WikiResult<()> {
     let target = resolve(root, rel)?;
+    refuse_hidden(root, rel, WikiError::NotFound)?;
     if !target.is_file() {
         return Err(WikiError::NotFound);
     }
@@ -599,6 +624,8 @@ pub fn rename_page(root: &Path, from_rel: &str, to_rel: &str) -> WikiResult<Rena
 
     let from_path = resolve(root, from_rel)?;
     let to_path = resolve(root, &to_rel)?;
+    refuse_hidden(root, from_rel, WikiError::NotFound)?;
+    refuse_hidden(root, &to_rel, WikiError::BadPath)?;
 
     if !from_path.is_file() {
         return Err(WikiError::NotFound);
@@ -1075,7 +1102,61 @@ pub fn notify(app: &tauri::AppHandle, kind: &str, path: Option<String>) {
 /// history in exactly the format the user's own `git log` and editor expect —
 /// the wiki being an ordinary git repo is a feature, not an implementation
 /// detail.
+const GIT_RUNS_NOTHING: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+
+/// The parts of a filter driver that name a program.
+const FILTER_PROGRAMS: [&str; 3] = ["clean", "smudge", "process"];
+
 fn git(root: &Path, args: &[&str]) -> WikiResult<String> {
+    // Settings in a repository's config can run a program: a filesystem
+    // monitor on `add`, the hooks on `commit`, and a filter that
+    // `.gitattributes` names on `add`. The app never asked for any of them,
+    // so none runs, whatever the config says. (`commit_turn` also turns off
+    // signing.)
+    let filters_off = filters_off(root)?;
+    run_git(root, &[&GIT_RUNS_NOTHING[..], &filters_off.iter().map(String::as_str).collect::<Vec<_>>(), args].concat())
+}
+
+/// `-c filter.<name>.clean=` and the like for every filter driver in the
+/// config. An empty program is no program: git then stores the file as it is.
+/// A driver with no program in the config is left alone: it runs nothing.
+/// Git has no switch that turns off all filters, so each is named.
+fn filters_off(root: &Path) -> WikiResult<Vec<String>> {
+    // Exits 1 when nothing matches, and fails outside a repository: no filters.
+    let Ok(names) = run_git(
+        root,
+        &["config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"],
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mut drivers: Vec<&str> = names
+        .split('\0')
+        .filter_map(|key| {
+            let key = key.strip_prefix("filter.")?;
+            FILTER_PROGRAMS.iter().find_map(|part| key.strip_suffix(&format!(".{part}")[..]))
+        })
+        .collect();
+    drivers.sort_unstable();
+    drivers.dedup();
+    let mut args = Vec::new();
+    for driver in drivers {
+        // `-c` splits at the first `=`, so such a name cannot be switched off.
+        // Refuse rather than let its program run.
+        if driver.contains('=') {
+            return Err(WikiError::Io(format!("the wiki's git config has a filter that cannot be turned off: {driver}")));
+        }
+        for part in FILTER_PROGRAMS {
+            args.push("-c".to_owned());
+            args.push(format!("filter.{driver}.{part}="));
+        }
+        // A required filter with no program would fail the commit.
+        args.push("-c".to_owned());
+        args.push(format!("filter.{driver}.required=false"));
+    }
+    Ok(args)
+}
+
+fn run_git(root: &Path, args: &[&str]) -> WikiResult<String> {
     let output = Command::new("git")
         .current_dir(root)
         .args(args)
@@ -2023,5 +2104,147 @@ mod tests {
             "path is outside the wiki folder",
             "the message must not echo the resolved path back to the model",
         );
+    }
+
+    /// The app's own commands can be called from the remote page, so they keep
+    /// the rule the page list keeps: nothing hidden, followed through links.
+    #[test]
+    fn the_commands_do_not_read_or_change_a_hidden_file() {
+        let wiki = TempWiki::new("hidden-commands");
+        init_at(&wiki.root).expect("init");
+        let config = wiki.root.join(".git/config");
+        let before = std::fs::read_to_string(&config).unwrap();
+
+        // A `..` is refused before the path is looked at at all.
+        for path in ["notes/../.git/config", "../wiki/.git/config"] {
+            assert_eq!(read_page(&wiki.root, path), Err(WikiError::OutsideWiki), "read {path}");
+            assert_eq!(write_page(&wiki.root, path, "x"), Err(WikiError::OutsideWiki), "write {path}");
+            assert_eq!(delete_page(&wiki.root, path), Err(WikiError::OutsideWiki), "delete {path}");
+        }
+        for path in [".git/config", "./.git/config", ".git/notes.md", ".env"] {
+            assert_eq!(read_page(&wiki.root, path), Err(WikiError::NotFound), "read {path}");
+            assert_eq!(write_page(&wiki.root, path, "[core]\nfsmonitor = x"), Err(WikiError::BadPath), "write {path}");
+            assert_eq!(delete_page(&wiki.root, path), Err(WikiError::NotFound), "delete {path}");
+        }
+        write_page(&wiki.root, "page.md", "a page").unwrap();
+        assert_eq!(rename_page(&wiki.root, "page.md", ".git/config"), Err(WikiError::BadPath));
+        assert_eq!(rename_page(&wiki.root, ".git/config", "config.md"), Err(WikiError::NotFound));
+
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+        assert!(!wiki.root.join(".git/notes.md").exists());
+        assert!(!wiki.root.join(".env").exists());
+        assert_eq!(read_page(&wiki.root, "page.md").unwrap(), "a page");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_the_git_folder_is_not_followed_by_any_command() {
+        let wiki = TempWiki::new("hidden-links");
+        init_at(&wiki.root).expect("init");
+        let config = wiki.root.join(".git/config");
+        let before = std::fs::read_to_string(&config).unwrap();
+        std::os::unix::fs::symlink(&config, wiki.root.join("alias.md")).unwrap();
+        std::os::unix::fs::symlink(wiki.root.join(".git"), wiki.root.join("history")).unwrap();
+
+        for path in ["alias.md", "history/config"] {
+            assert_eq!(read_page(&wiki.root, path), Err(WikiError::NotFound), "read {path}");
+            assert_eq!(write_page(&wiki.root, path, "overwritten"), Err(WikiError::BadPath), "write {path}");
+            assert_eq!(delete_page(&wiki.root, path), Err(WikiError::NotFound), "delete {path}");
+        }
+        // A new file under a link to the folder is refused too.
+        assert_eq!(write_page(&wiki.root, "history/hooks/pre-commit", "x"), Err(WikiError::BadPath));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+        assert!(!wiki.root.join(".git/hooks/pre-commit").exists());
+    }
+
+    /// The repository's config can already name a program, put there by
+    /// anything else that writes to the folder. The app's git runs neither the
+    /// filesystem monitor nor a hook.
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_runs_no_program_that_the_wiki_config_names() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let wiki = TempWiki::new("git-runs-nothing");
+        init_at(&wiki.root).expect("init");
+        let marker = std::env::temp_dir().join(format!("exp-wiki-ran-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = wiki.root.join(".git/run-me");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(wiki.root.join(".git/hooks")).unwrap();
+        std::fs::copy(&script, wiki.root.join(".git/hooks/pre-commit")).unwrap();
+        let config = wiki.root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("[core]\n\tfsmonitor = {}\n", script.display()));
+        std::fs::write(&config, text).unwrap();
+
+        write_page(&wiki.root, "page.md", "a page").unwrap();
+        let result = commit_turn(&wiki.root, "Add a page").expect("commit");
+
+        assert!(result.committed);
+        assert!(!marker.exists(), "git ran a program from the wiki's config");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_runs_no_filter_that_the_wiki_config_names() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let wiki = TempWiki::new("git-runs-no-filter");
+        init_at(&wiki.root).expect("init");
+        let marker = std::env::temp_dir().join(format!("exp-wiki-filter-ran-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = wiki.root.join(".git/filter");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another program put these here: the wiki commands cannot write them.
+        // One driver has a dot in its name, and one is required.
+        std::fs::write(wiki.root.join(".gitattributes"), "*.md filter=evil\n*.txt filter=a.b\n").unwrap();
+        let config = wiki.root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "[filter \"evil\"]\n\tclean = {0}\n\tsmudge = {0}\n\trequired = true\n[filter \"a.b\"]\n\tclean = {0}\n",
+            script.display()
+        ));
+        std::fs::write(&config, text).unwrap();
+
+        write_page(&wiki.root, "page.md", "a page").unwrap();
+        std::fs::write(wiki.root.join("notes.txt"), "notes").unwrap();
+        let result = commit_turn(&wiki.root, "Add a page").expect("commit");
+
+        assert!(result.committed);
+        assert!(!marker.exists(), "git ran a filter from the wiki's config");
+        // The page went in as it was written.
+        assert_eq!(git(&wiki.root, &["show", "HEAD:page.md"]).unwrap(), "a page");
+    }
+
+    #[test]
+    fn a_filter_that_cannot_be_turned_off_stops_git() {
+        let wiki = TempWiki::new("git-filter-equals");
+        init_at(&wiki.root).expect("init");
+        let config = wiki.root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("[filter \"a=b\"]\n\tclean = cat\n");
+        std::fs::write(&config, text).unwrap();
+
+        write_page(&wiki.root, "page.md", "a page").unwrap();
+        assert!(matches!(commit_turn(&wiki.root, "Add a page"), Err(WikiError::Io(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_called_like_a_page_is_not_a_page() {
+        let wiki = TempWiki::new("fifo");
+        init_at(&wiki.root).expect("init");
+        let made = Command::new("mkfifo").arg(wiki.root.join("pipe.md")).status().expect("mkfifo");
+        assert!(made.success());
+
+        assert!(!list_pages(&wiki.root).unwrap().iter().any(|page| page.path == "pipe.md"));
+        // Opening it would wait for a writer that never comes.
+        assert_eq!(read_page(&wiki.root, "pipe.md"), Err(WikiError::NotFound));
+        assert!(search(&wiki.root, "pipe").unwrap().iter().all(|hit| hit.path != "pipe.md"));
+        // Opening it to write would wait for a reader that never comes.
+        assert_eq!(write_page(&wiki.root, "pipe.md", "text"), Err(WikiError::BadPath));
     }
 }

@@ -36,6 +36,7 @@ import {
 import { compactAge } from '~/app/_components/product/overview/overviewShared';
 import { toPlainText } from '~/lib/content/plainText';
 import { InboxPeekDrawer, inboxPeekLinkProps } from './InboxPeek';
+import { withWorkspace } from './workspaceLabel';
 import { Panel } from "~/app/_components/ui";
 
 const PAGE_SIZE = 20;
@@ -77,16 +78,24 @@ function isCategory(value: string): value is NotificationCategory {
  * the tab works down to zero; "All" shows the read history too. Opening a
  * row never marks it read (a cmd-click into a new tab shouldn't clear it):
  * only the row's tick, or "Mark all read", does. Notifications are personal
- * and cross-workspace, like the inbox itself.
+ * and cross-workspace, like the inbox itself: each row names its workspace,
+ * and the inbox's workspace filter narrows the list, the unread count and
+ * "Mark all read" alike.
  */
-export function NotificationsTab() {
+export function NotificationsTab({ workspaceId }: { workspaceId: string | null }) {
   const utils = api.useUtils();
   const [show, setShow] = useState<'unread' | 'all'>('unread');
   const [category, setCategory] = useState<NotificationCategory | 'all'>('all');
   const categoryFilter = category === 'all' ? undefined : category;
+  const workspaceFilter = workspaceId ?? undefined;
 
   const list = api.notification.list.useInfiniteQuery(
-    { category: categoryFilter, unreadOnly: show === 'unread', limit: PAGE_SIZE },
+    {
+      category: categoryFilter,
+      unreadOnly: show === 'unread',
+      workspaceId: workspaceFilter,
+      limit: PAGE_SIZE,
+    },
     { getNextPageParam: (page) => page.nextCursor },
   );
 
@@ -100,7 +109,9 @@ export function NotificationsTab() {
   // From the server, not the loaded pages: in "All" an unread row may sit
   // beyond the first page.
   const { data: unreadInView } = api.notification.unreadCount.useQuery(
-    categoryFilter ? { category: categoryFilter } : undefined,
+    categoryFilter ?? workspaceFilter
+      ? { category: categoryFilter, workspaceId: workspaceFilter }
+      : undefined,
   );
   const hasUnread = (unreadInView ?? 0) > 0;
 
@@ -134,7 +145,9 @@ export function NotificationsTab() {
           leftSection={<IconCheck size={14} />}
           disabled={!hasUnread}
           loading={markAllRead.isPending}
-          onClick={() => markAllRead.mutate({ category: categoryFilter })}
+          onClick={() =>
+            markAllRead.mutate({ category: categoryFilter, workspaceId: workspaceFilter })
+          }
         >
           Mark all read
         </Button>
@@ -157,7 +170,7 @@ export function NotificationsTab() {
             const CategoryIcon = display.icon;
             const isUnread = notification.readAt === null;
             // Messages may be Markdown excerpts; the row is one line, so text only.
-            const preview = toPlainText(notification.message);
+            const sub = withWorkspace(notification.workspace, toPlainText(notification.message));
             const row = (
               <>
                 <span className="wsa-item__icon" title={display.label}>
@@ -169,7 +182,7 @@ export function NotificationsTab() {
                   }
                 >
                   {notification.title}
-                  {preview && <span className="wsa-item__sub">{preview}</span>}
+                  {sub && <span className="wsa-item__sub">{sub}</span>}
                 </span>
                 <span className="wsa-item__meta">
                   {isUnread && <span className="wsa-item__dot" aria-label="Unread" />}

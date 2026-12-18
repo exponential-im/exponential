@@ -145,6 +145,8 @@ export const actionRouter = createTRPCRouter({
       where: whereClause,
       include: {
         project: true,
+        // Named on rows that span workspaces (the inbox's Actions tab).
+        workspace: { select: { id: true, name: true, slug: true } },
         syncs: true, // Include ActionSync records to show sync status
         ...activeRunInclude,
         assignees: {

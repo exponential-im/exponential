@@ -388,6 +388,9 @@ pub(super) struct StreamParser {
     model: Option<String>,
     /// The MCP servers the session cannot work without.
     required_servers: Vec<String>,
+    /// The MCP servers the session can do without. When one does not connect,
+    /// the session goes on and the owner is told.
+    optional_servers: Vec<String>,
     /// A `result` line arrived: the turn ended in the CLI's own words.
     pub(super) saw_done: bool,
     /// The session cannot do its work and must be stopped now.
@@ -399,14 +402,10 @@ pub(super) struct StreamParser {
 impl StreamParser {
     /// A parser for a session that needs the required ones of `servers`.
     pub(super) fn requiring(servers: &[McpServer]) -> Self {
-        Self {
-            required_servers: servers
-                .iter()
-                .filter(|server| server.required)
-                .map(|server| server.name.clone())
-                .collect(),
-            ..Self::default()
-        }
+        let names = |required: bool| {
+            servers.iter().filter(|server| server.required == required).map(|server| server.name.clone()).collect()
+        };
+        Self { required_servers: names(true), optional_servers: names(false), ..Self::default() }
     }
 
     /// Feed one line. Returns the events it produced, possibly none.
@@ -426,7 +425,7 @@ impl StreamParser {
                         self.must_stop = true;
                         vec![AgentEvent::Error(message)]
                     }
-                    None => Vec::new(),
+                    None => self.optional_servers_missing(&parsed),
                 }
             }
             Some("assistant") => {
@@ -448,16 +447,28 @@ impl StreamParser {
     /// A line that does not report its servers at all passes: a CLI release
     /// that drops the field must not fail every run.
     fn server_not_connected(&self, init: &Value) -> Option<String> {
-        let reported = init.get("mcp_servers")?.as_array()?;
         self.required_servers.iter().find_map(|required| {
-            let status = reported
-                .iter()
-                .find(|server| server.get("name").and_then(Value::as_str) == Some(required))
-                .map(|server| server.get("status").and_then(Value::as_str).unwrap_or("unknown"))
-                .unwrap_or("missing");
+            let status = server_status(init, required)?;
             (status != "connected")
                 .then(|| format!("Claude Code could not connect to the {required} tools (MCP server {status})"))
         })
+    }
+
+    /// A server that the session can do without, and that did not connect. The session
+    /// goes on, but its prompt names those tools, and without a word here the
+    /// owner would not learn why the answer ignored them.
+    fn optional_servers_missing(&self, init: &Value) -> Vec<AgentEvent> {
+        self.optional_servers
+            .iter()
+            .filter_map(|name| {
+                let status = server_status(init, name)?;
+                (status != "connected").then(|| {
+                    let notice = format!("The {name} tools are not available in this session (MCP server {status}).");
+                    eprintln!("[local-agent] {notice}");
+                    AgentEvent::Notice(notice)
+                })
+            })
+            .collect()
     }
 
     fn result_events(&mut self, parsed: &Value) -> Vec<AgentEvent> {
@@ -488,6 +499,20 @@ impl StreamParser {
         });
         events
     }
+}
+
+/// What the `init` line says of one MCP server: its status, or "missing" when
+/// the line leaves it out. `None` when the line does not report its servers
+/// at all: a CLI release that drops the field must not fail every run.
+fn server_status<'a>(init: &'a Value, name: &str) -> Option<&'a str> {
+    let reported = init.get("mcp_servers")?.as_array()?;
+    Some(
+        reported
+            .iter()
+            .find(|server| server.get("name").and_then(Value::as_str) == Some(name))
+            .map(|server| server.get("status").and_then(Value::as_str).unwrap_or("unknown"))
+            .unwrap_or("missing"),
+    )
 }
 
 fn string_at(value: &Value, key: &str) -> Option<String> {
@@ -954,8 +979,27 @@ mod tests {
         let mut parser = StreamParser::requiring(&request_with_wiki().mcp_servers);
         let init = r#"{"type":"system","subtype":"init","session_id":"s","mcp_servers":[
             {"name":"exponential","status":"connected"},{"name":"wiki","status":"failed"}]}"#;
-        assert!(parser.feed(init).is_empty());
+        // The session goes on, and the owner learns why it had no wiki.
+        assert_eq!(
+            parser.feed(init),
+            [AgentEvent::Notice("The wiki tools are not available in this session (MCP server failed).".to_owned())]
+        );
         assert!(!parser.must_stop);
+    }
+
+    #[test]
+    fn a_server_the_run_can_do_without_is_noted_only_when_it_is_not_connected() {
+        let init = |servers: &str| format!(r#"{{"type":"system","subtype":"init","session_id":"s"{servers}}}"#);
+        let notices = |line: String| StreamParser::requiring(&request_with_wiki().mcp_servers).feed(&line);
+        let connected = r#","mcp_servers":[{"name":"exponential","status":"connected"},{"name":"wiki","status":"connected"}]"#;
+        assert!(notices(init(connected)).is_empty());
+        // A CLI that does not report its servers says nothing about them.
+        assert!(notices(init("")).is_empty());
+        let left_out = r#","mcp_servers":[{"name":"exponential","status":"connected"}]"#;
+        assert_eq!(
+            notices(init(left_out)),
+            [AgentEvent::Notice("The wiki tools are not available in this session (MCP server missing).".to_owned())]
+        );
     }
 
     #[test]

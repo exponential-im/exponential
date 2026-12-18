@@ -33,7 +33,7 @@ test("mentioning an unassigned Assistant starts nothing and offers the assignmen
   await expect(optionRow).toContainText("Agent");
   await page.keyboard.press("Enter");
   await box.pressSequentially("please find a restaurant");
-  await page.getByRole("button", { name: "Send comment" }).click();
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
 
   // The comment posts; nothing started, so the author is offered the assignment.
   await expect(

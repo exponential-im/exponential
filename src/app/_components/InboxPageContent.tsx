@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Tabs, Text, Title } from "@mantine/core";
+import { Badge, Select, Tabs, Text, Title } from "@mantine/core";
 import { IconBell, IconHourglass, IconListCheck, IconRobot } from "@tabler/icons-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { DocsHelpLink } from "~/app/_components/docs/DocsHelpLink";
@@ -47,6 +47,11 @@ function TabCount({ count }: { count: number | undefined }) {
  * deliberately not here — it never clears — it's the "Mine" filter on
  * `/activity`.
  *
+ * A workspace filter in `?workspace=` (an id, as on a person's page)
+ * narrows every tab to one workspace; without it, all of them. The tab
+ * counts stay totals across workspaces, the same numbers as the sidebar
+ * badge.
+ *
  * The `activity-layout` wrapper supplies the milestone chip's text colour,
  * the one colour the shared row styles do not take from the shared tokens.
  */
@@ -60,6 +65,23 @@ export function InboxPageContent() {
   // Unread list shows; only the sidebar badge leaves summaries out.
   const { data: notifications } = api.notification.unreadCount.useQuery();
   const { inboxCount } = useSidebarActionCounts();
+  const { data: workspaces = [] } = api.workspace.list.useQuery();
+
+  // Only one of the user's workspaces is a valid filter; anything else in the
+  // URL (a stale or hand-typed id) falls back to every workspace.
+  const requestedWorkspace = searchParams.get("workspace");
+  const workspaceId =
+    workspaces.find((workspace) => workspace.id === requestedWorkspace)?.id ?? null;
+
+  function setWorkspace(next: string | null) {
+    const params = new URLSearchParams(searchParams.toString());
+    // An open peek may be outside the workspace picked.
+    params.delete("peek");
+    if (!next || next === "all") params.delete("workspace");
+    else params.set("workspace", next);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname);
+  }
 
   function setTab(next: string | null) {
     const params = new URLSearchParams(searchParams.toString());
@@ -81,6 +103,26 @@ export function InboxPageContent() {
             Inbox
           </Title>
           <DocsHelpLink pathname="/inbox" />
+          {/* One workspace has nothing to filter. */}
+          {workspaces.length > 1 && (
+            <Select
+              size="xs"
+              aria-label="Workspace"
+              className="ml-auto"
+              value={workspaceId ?? "all"}
+              onChange={setWorkspace}
+              data={[
+                { value: "all", label: "All workspaces" },
+                ...workspaces.map((workspace) => ({
+                  value: workspace.id,
+                  label: workspace.name,
+                })),
+              ]}
+              allowDeselect={false}
+              searchable={workspaces.length > 8}
+              w={200}
+            />
+          )}
         </div>
         <Text size="sm" c="dimmed" mt={4}>
           {SUBTITLES[tab]}
@@ -120,16 +162,16 @@ export function InboxPageContent() {
         </Tabs.List>
 
         <Tabs.Panel value="notifications">
-          <NotificationsTab />
+          <NotificationsTab workspaceId={workspaceId} />
         </Tabs.Panel>
         <Tabs.Panel value="waiting">
-          <WaitingOnMeTab />
+          <WaitingOnMeTab workspaceId={workspaceId} />
         </Tabs.Panel>
         <Tabs.Panel value="delegated">
-          <DelegatedTab />
+          <DelegatedTab workspaceId={workspaceId} />
         </Tabs.Panel>
         <Tabs.Panel value="actions">
-          <Actions viewName="inbox" />
+          <Actions viewName="inbox" workspaceId={workspaceId} showWorkspace />
         </Tabs.Panel>
       </Tabs>
     </div>
