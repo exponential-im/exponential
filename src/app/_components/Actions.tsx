@@ -80,6 +80,15 @@ interface ActionsProps {
   filters?: FilterState;
   /** Externally controlled tag ids - when provided, hides the internal tag filter UI */
   tagIds?: string[];
+  /**
+   * Narrow "my actions" to one workspace (the inbox's filter): the action's
+   * own workspace, or its project's when it has none. Applied here, not in
+   * the query, so the shared `getAll` cache entry that mutations patch stays
+   * the same.
+   */
+  workspaceId?: string | null;
+  /** Name each row's workspace, for lists that span workspaces (the inbox). */
+  showWorkspace?: boolean;
   /** Project sync info for showing Notion sync button */
   projectSyncInfo?: {
     taskManagementTool?: string | null;
@@ -90,7 +99,7 @@ interface ActionsProps {
   };
 }
 
-export function Actions({ viewName, defaultView = 'list', projectId, displayAlignment = false, searchQuery, filters, tagIds, projectSyncInfo }: ActionsProps) {
+export function Actions({ viewName, defaultView = 'list', projectId, displayAlignment = false, searchQuery, filters, tagIds, workspaceId, showWorkspace = false, projectSyncInfo }: ActionsProps) {
   const searchParams = useSearchParams();
   const pathname = usePathname();
   const viewFromUrl = searchParams.get("view");
@@ -278,10 +287,16 @@ export function Actions({ viewName, defaultView = 'list', projectId, displayAlig
   // Outside a project, these are "my actions" views (today, inbox, upcoming,
   // all): an On hold, Completed or Cancelled project's actions are off the
   // plate there. The project's own page lists all of its actions.
-  const myPlateActions = useMemo(
-    () => (allActionsQuery.data ? withoutPausedProjects(allActionsQuery.data) : undefined),
-    [allActionsQuery.data],
-  );
+  const myPlateActions = useMemo(() => {
+    if (!allActionsQuery.data) return undefined;
+    const onPlate = withoutPausedProjects(allActionsQuery.data);
+    if (!workspaceId) return onPlate;
+    return onPlate.filter((action) =>
+      action.workspaceId
+        ? action.workspaceId === workspaceId
+        : action.project?.workspaceId === workspaceId,
+    );
+  }, [allActionsQuery.data, workspaceId]);
 
   // Use filtered results if Notion unassigned filter is active, otherwise use normal query
   // All three queries return the same shape, so we can safely union them
@@ -1101,6 +1116,7 @@ export function Actions({ viewName, defaultView = 'list', projectId, displayAlig
           projectId={projectId}
           actions={(filteredActions ?? []) as Action[]}
           showProject={!projectId}
+          showWorkspace={showWorkspace}
           bulkActions={bulkActions}
           workspaceProjects={projectsQuery.data?.map((p) => ({ id: p.id, name: p.name })) ?? []}
           schedulingSuggestions={schedulingSuggestionsMap}

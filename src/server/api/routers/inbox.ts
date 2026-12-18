@@ -17,13 +17,15 @@ import { countDelegated, listDelegated, reviewDelegatedRun } from "~/server/serv
  * boundary, not the server's.
  */
 const todayInput = z.object({ startOfToday: z.date() });
+/** The inbox's workspace filter; omitted, every workspace. Counts for the badges never take it. */
+const workspaceFilter = { workspaceId: z.string().optional() };
 
 export const inboxRouter = createTRPCRouter({
   /** Rows (capped per kind) and full counts for the tab. */
   waitingOnMe: protectedProcedure
-    .input(todayInput)
+    .input(todayInput.extend(workspaceFilter))
     .query(({ ctx, input }) =>
-      listWaitingOnMe(ctx.db, ctx.session.user.id, input.startOfToday),
+      listWaitingOnMe(ctx.db, ctx.session.user.id, input.startOfToday, input.workspaceId),
     ),
 
   /** Counts only — for the sidebar badge, which renders on every page. */
@@ -39,9 +41,11 @@ export const inboxRouter = createTRPCRouter({
    * last week's reviewed. Scoped to runs the viewer requested or their own
    * Assistant performed (`services/inbox/delegated`).
    */
-  delegated: protectedProcedure.query(({ ctx }) =>
-    listDelegated(ctx.db, ctx.session.user.id, new Date()),
-  ),
+  delegated: protectedProcedure
+    .input(z.object(workspaceFilter).optional())
+    .query(({ ctx, input }) =>
+      listDelegated(ctx.db, ctx.session.user.id, new Date(), input?.workspaceId),
+    ),
 
   /** Counts only; `attention` (waiting + unreviewed, never live) feeds the badge. */
   delegatedCounts: protectedProcedure.query(({ ctx }) =>

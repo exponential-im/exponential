@@ -42,6 +42,8 @@ interface ActionsListProps {
   actions: Action[];
   isLoading?: boolean;
   showProject?: boolean;
+  /** Name each row's workspace, for lists that span workspaces (the inbox). */
+  showWorkspace?: boolean;
   showCheckboxes?: boolean;
   bulkActions?: BulkActionDef[];
   completedSection?: "hidden" | "collapsed" | "expanded";
@@ -68,6 +70,7 @@ export function ActionsList({
   actions,
   isLoading = false,
   showProject = true,
+  showWorkspace = false,
   bulkActions,
   completedSection = "hidden",
   deepLinkActionId,
@@ -250,6 +253,7 @@ export function ActionsList({
           : undefined
       }
       showProject={showProject}
+      showWorkspace={showWorkspace}
       bulkMode={bulkMode}
       bulkSelected={selection.isSelected(a.id)}
       onBulkToggle={selection.toggle}
