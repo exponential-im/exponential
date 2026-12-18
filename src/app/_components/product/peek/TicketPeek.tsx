@@ -58,7 +58,16 @@ const TYPE_COLORS: Record<string, string> = {
  * (feature/epic/cycle/labels) appear when set or when revealed via the
  * ⋯ overflow - the CreateTicketModal pattern.
  */
-export function TicketPeek({ ticketId, basePath }: { ticketId: string; basePath: string }) {
+export function TicketPeek({
+  ticketId,
+  basePath,
+  showWorkspace = false,
+}: {
+  ticketId: string;
+  basePath: string;
+  /** Name the workspace in the kicker row: the inbox spans workspaces and has no breadcrumb. */
+  showWorkspace?: boolean;
+}) {
   const { workspace, workspaceId } = useWorkspace();
   const effortUnit = useWorkspaceEffortUnit();
   const utils = api.useUtils();
@@ -186,6 +195,12 @@ export function TicketPeek({ ticketId, basePath }: { ticketId: string; basePath:
             openBlockerCount={ticket.openBlockerCount}
             isBlocked={ticket.isBlocked}
           />
+          {/* Same muted label as the inbox's action peek. */}
+          {showWorkspace && workspace?.name && (
+            <Text size="xs" className="min-w-0 truncate text-text-muted">
+              {workspace.name}
+            </Text>
+          )}
         </div>
         <Textarea
           value={titleValue}
