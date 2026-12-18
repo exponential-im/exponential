@@ -4,6 +4,7 @@ import { createTRPCRouter, protectedProcedure, humanOnlyProcedure } from "~/serv
 import { requireLiveRunForCaller } from "~/server/services/agentRuns/callbacks";
 import { postRunQuestion } from "~/server/services/agentRuns/question";
 import { appendRunEvent } from "~/server/services/agentRuns/events";
+import { applyDriverPlan, driverPlanInput } from "~/server/services/projectDriver/plan";
 import { enqueueAgentRunsForAssignees } from "~/server/services/agentRuns/enqueue";
 import { triggerDispatch } from "~/server/services/agentRuns/dispatch";
 import { createActionComment } from "~/server/services/actions/comments";
@@ -1274,6 +1275,29 @@ export const mastraRouter = createTRPCRouter({
         status: "WAITING_ON_OWNER" as const,
         commentId: asked?.commentId ?? null,
       };
+    }),
+
+  /**
+   * record-driver-plan (feature "Project driver", Agent PRD D5): a project
+   * check's plan, one next move, who it waits on and a wake-up date for each
+   * driven project, plus at most three questions for the DRI. Only on a run
+   * on a driver desk; every limit is in `applyDriverPlan`.
+   */
+  recordDriverPlan: protectedProcedure
+    .input(driverPlanInput)
+    .mutation(async ({ ctx, input }) => {
+      const run = await requireLiveRunForCaller(ctx.db, {
+        agentRunId: ctx.agentRunId,
+        tokenType: ctx.tokenType,
+        userId: ctx.session.user.id,
+      });
+      const result = await applyDriverPlan(ctx.db, run, input);
+      await appendRunEvent(ctx.db, {
+        runId: run.id,
+        kind: "tool_call",
+        payload: { tool: "record-driver-plan", ...result },
+      });
+      return result;
     }),
 
   getAllGoals: protectedProcedure

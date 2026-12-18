@@ -6,6 +6,7 @@ import { retryPendingDeliveries } from "~/server/services/notifications/emit/pro
 import { generateDueDateReminders } from "~/server/services/notifications/emit/dueDateReminders";
 import { generateApprovalReminders } from "~/server/services/decisions/decisionApprovals";
 import { generateScheduledSummaries } from "~/server/services/notifications/emit/summaries";
+import { startDueChecks } from "~/server/services/projectDriver/schedule";
 import { deliverPendingOutboundPosts } from "~/server/services/outboundPosts/deliver";
 
 /**
@@ -47,6 +48,17 @@ export async function GET(_request: NextRequest) {
       console.error("[cron/process-notifications] approval reminders failed:", error);
       approvals = { error: error instanceof Error ? error.message : "unknown error" };
     }
+    // Morning project checks (feature "Project driver") start before the
+    // summaries that carry their questions. Isolated: a failure here must not
+    // stop the summaries.
+    let driverChecks: { started: number; skipped: number; held: number } | { error: string };
+    try {
+      const checks = await startDueChecks(db);
+      driverChecks = { started: checks.started.length, skipped: checks.skipped.length, held: checks.held.length };
+    } catch (error) {
+      console.error("[cron/process-notifications] project checks failed:", error);
+      driverChecks = { error: error instanceof Error ? error.message : "unknown error" };
+    }
     const summaries = await generateScheduledSummaries(db);
     // Retry backstop: re-attempt any delivery that hasn't succeeded.
     const retry = await retryPendingDeliveries(db);
@@ -61,7 +73,7 @@ export async function GET(_request: NextRequest) {
       outbound = { error: error instanceof Error ? error.message : "unknown error" };
     }
 
-    return NextResponse.json({ ok: true, dueDate, approvals, summaries, retry, outbound });
+    return NextResponse.json({ ok: true, dueDate, approvals, driverChecks, summaries, retry, outbound });
   } catch (error) {
     console.error("[cron/process-notifications] failed:", error);
     return NextResponse.json(

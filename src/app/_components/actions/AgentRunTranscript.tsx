@@ -14,6 +14,8 @@ const TOOL_LABELS: Record<string, { running: string; completed: string }> = {
   "comment-on-action": { running: "Commenting", completed: "Commented on the action" },
   "reassign-action": { running: "Reassigning", completed: "Added an assignee" },
   "ask-owner": { running: "Asking you", completed: "Asked you a question" },
+  "record-driver-plan": { running: "Planning the projects", completed: "Recorded the project plan" },
+  "start-driver-work": { running: "Starting work", completed: "Started work in a project" },
   "finish-run": { running: "Wrapping up", completed: "Finished" },
 };
 
