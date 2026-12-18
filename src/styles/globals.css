@@ -865,6 +865,12 @@ body {
   /* Mantine's <Anchor> reads this; keep it on the same link token as the
      Tailwind `text-link` utility and the Markdown renderer. */
   --mantine-color-anchor: var(--color-link);
+  /* Mantine's subtle and light gray variants (icon buttons, Cancel buttons,
+     gray badges) colour their content with this. Mantine derives it from
+     primaryShade 5: gray-5 in light (too pale, reads as disabled) and gray-0
+     in dark (near white, louder than primary text). Secondary text is what
+     these controls are, in every theme. */
+  --mantine-color-gray-light-color: var(--color-text-secondary);
 }
 
 /* --- Semantic text utilities on Mantine components --- */
