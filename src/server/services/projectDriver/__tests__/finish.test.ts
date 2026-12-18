@@ -1,0 +1,114 @@
+/**
+ * The end of a project check: its questions go out as their own message when
+ * the Daily summary is off or already sent, and wait for the summary
+ * otherwise. Mocked Prisma; the notification emit is mocked.
+ */
+
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
+import type { PrismaClient } from "@prisma/client";
+
+const emitNotification = vi.fn();
+vi.mock("~/server/services/notifications/emit/emitNotification", () => ({
+  emitNotification: (...args: unknown[]) => emitNotification(...args) as unknown,
+}));
+vi.mock("~/server/services/ai/requireAi", () => ({ isAiConfigured: () => true }));
+
+import { onDriverCheckFinished } from "../finish";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
+const DRI = "dri";
+const RUN = { id: "run", status: "SUCCEEDED", actionId: "desk-action", finishedAt: new Date("2026-12-16T10:00:00Z") };
+const NOW = new Date("2026-12-16T10:00:00Z");
+
+function summary(opts: { on: boolean; sent: boolean }) {
+  db.notificationPreference.findFirst.mockResolvedValue({
+    timezone: null,
+    dailySummaryTime: "09:00",
+    dailySummary: opts.on,
+    enabled: true,
+  } as any);
+  db.notification.findUnique.mockResolvedValue(opts.sent ? ({ id: "n" } as any) : null);
+}
+
+beforeEach(() => {
+  mockReset(db);
+  emitNotification.mockReset();
+  emitNotification.mockResolvedValue([DRI]);
+  db.projectDriverDesk.findUnique.mockResolvedValue({ id: "desk", userId: DRI, workspaceId: "ws", actionId: "desk-action" } as any);
+  db.user.findUnique.mockResolvedValue({ timezone: "UTC" } as any);
+  db.driverQuestion.count.mockResolvedValue(1);
+  db.driverQuestion.findMany.mockResolvedValue([
+    {
+      id: "q14",
+      number: 14,
+      text: "Sell hosting?",
+      recommendation: "Yes.",
+      status: "OPEN",
+      askedAt: NOW,
+      sourceRunId: "run",
+      project: { id: "p1", name: "Syntromaniak", slug: "syn", workspace: { slug: "s" } },
+    },
+    {
+      id: "q13",
+      number: 13,
+      text: "Older question",
+      recommendation: "No.",
+      status: "OPEN",
+      askedAt: NOW,
+      sourceRunId: "earlier-run",
+      project: { id: "p1", name: "Syntromaniak", slug: "syn", workspace: { slug: "s" } },
+    },
+  ] as any);
+});
+
+describe("onDriverCheckFinished", () => {
+  it("stamps lastCheckedAt on the desk's driven projects", async () => {
+    summary({ on: true, sent: false });
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(db.projectDriver.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { lastCheckedAt: RUN.finishedAt } }),
+    );
+  });
+
+  it("leaves the questions for the summary when it is on and not yet sent", async () => {
+    summary({ on: true, sent: false });
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(emitNotification).not.toHaveBeenCalled();
+  });
+
+  it("sends this check's questions alone when the summary was already sent", async () => {
+    summary({ on: true, sent: true });
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(emitNotification).toHaveBeenCalledTimes(1);
+    const subject = emitNotification.mock.calls[0]![0].subject;
+    expect(subject).toMatchObject({ kind: "driver_questions", userId: DRI, periodKey: "2026-12-16:run" });
+    expect(subject.markdown).toContain("**Q14**");
+    expect(subject.markdown).not.toContain("Q13");
+    expect(subject.agentContext).toContain("Q14 =");
+    expect(db.driverQuestion.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: { in: ["q14"] } }) }),
+    );
+  });
+
+  it("sends them alone when the summary is off", async () => {
+    summary({ on: false, sent: false });
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(emitNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not count a showing when the message reached nobody", async () => {
+    summary({ on: false, sent: false });
+    emitNotification.mockResolvedValue([]);
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(db.driverQuestion.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing for a check that asked nothing", async () => {
+    summary({ on: false, sent: false });
+    db.driverQuestion.count.mockResolvedValue(0);
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(emitNotification).not.toHaveBeenCalled();
+  });
+});

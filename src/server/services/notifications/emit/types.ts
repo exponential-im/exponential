@@ -168,8 +168,12 @@ export interface DueDateSubject {
  */
 export interface SummarySubject {
   userId: string;
-  /** `shutdown` is the weekday end-of-day recap (Shutdown recap). */
-  kind: "daily" | "weekly" | "shutdown";
+  /**
+   * `shutdown` is the weekday end-of-day recap (Shutdown recap).
+   * `driver_questions` is a project check's questions sent on their own, when
+   * the Daily summary is off or already sent (feature "Project driver").
+   */
+  kind: "daily" | "weekly" | "shutdown" | "driver_questions";
   title: string;
   /** Plain-text rendering with bare URLs — what every channel gets by default. */
   message: string;

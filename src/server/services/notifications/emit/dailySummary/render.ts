@@ -208,6 +208,17 @@ export function driverQuestionLines(mode: Mode, questions: DailySummaryDriverQue
   return lines;
 }
 
+/**
+ * The questions' own message (feature "Project driver"): the same lines as the
+ * summary's section, for when the summary is off or already sent.
+ */
+export function renderDriverQuestionsMessage(questions: DailySummaryDriverQuestion[]) {
+  return {
+    markdown: driverQuestionLines("markdown", questions).join("\n"),
+    message: driverQuestionLines("plain", questions).join("\n"),
+  };
+}
+
 function render(digest: DailySummaryDigest, mode: Mode): string {
   const lines: string[] = [`☀️ Good morning ${digest.firstName}! 👋`, ...sectionGap(mode)];
 

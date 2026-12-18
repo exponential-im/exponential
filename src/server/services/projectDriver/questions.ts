@@ -14,6 +14,13 @@ import { TRPCError } from "@trpc/server";
 import { startDriverCheckRun, type QueuedRun } from "~/server/services/agentRuns/enqueue";
 import { resolveAssistantForUser } from "~/server/services/assistant/resolveAssistant";
 import { driProjectPath } from "~/server/services/projects/driProjects";
+import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
+import { summaryBaseUrl } from "~/server/services/notifications/emit/summarySchedule";
+import {
+  DRIVER_QUESTIONS_HEADING,
+  DRIVER_QUESTIONS_REPLY_HINT,
+  renderDriverQuestionsMessage,
+} from "~/server/services/notifications/emit/dailySummary/render";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -33,6 +40,8 @@ export interface OpenDriverQuestion {
   recommendation: string;
   parkProposed: boolean;
   askedAt: Date;
+  /** The check that asked it. */
+  sourceRunId: string | null;
   project: { id: string; name: string };
   /** App-relative project link; null without a workspace. */
   path: string | null;
@@ -59,6 +68,7 @@ export async function loadOpenQuestions(
       recommendation: true,
       status: true,
       askedAt: true,
+      sourceRunId: true,
       project: { select: { id: true, name: true, slug: true, workspace: { select: { slug: true } } } },
     },
   });
@@ -70,6 +80,7 @@ export async function loadOpenQuestions(
     recommendation: q.recommendation,
     parkProposed: q.status === "PARK_PROPOSED",
     askedAt: q.askedAt,
+    sourceRunId: q.sourceRunId,
     project: { id: q.project.id, name: q.project.name },
     path: driProjectPath({ id: q.project.id, slug: q.project.slug, workspaceSlug: q.project.workspace?.slug ?? null }),
   }));
@@ -160,4 +171,51 @@ export async function answerQuestion(
       ? await startDriverCheckRun(db, { actionId: desk.actionId, agentId: assistant.externalAgentId, requestedById: userId })
       : null;
   return { number: input.number, status, run };
+}
+
+/**
+ * Send a project check's new questions as their own message (Agent PRD D6),
+ * through the Summary row of the person's channels, with the reply context.
+ * The caller decides that the Daily summary is off or already sent. One
+ * message for each check: the dedupe key carries the run.
+ */
+export async function sendQuestionsMessage(
+  db: PrismaClient,
+  input: { userId: string; runId: string; localDate: string },
+): Promise<number> {
+  const questions = (await loadOpenQuestions(db, input.userId)).filter((q) => q.sourceRunId === input.runId);
+  if (questions.length === 0) return 0;
+  const baseUrl = summaryBaseUrl();
+  const items = questions.slice(0, MAX_QUESTIONS_SHOWN).map((q) => ({
+    id: q.id,
+    label: q.label,
+    projectName: q.project.name,
+    text: q.text,
+    recommendation: q.recommendation,
+    parkProposed: q.parkProposed,
+    url: q.path ? `${baseUrl}${q.path}` : null,
+  }));
+  const rendered = renderDriverQuestionsMessage(items);
+  const agentContext = renderQuestionsAgentContext(items);
+  // Lazy: the emit pipeline loads every channel (and the DB client), which the
+  // summary builder and the tests that import this module do not need.
+  const { emitNotification } = await import("~/server/services/notifications/emit/emitNotification");
+  const sent = await emitNotification({
+    category: NOTIFICATION_CATEGORIES.SUMMARY,
+    actorUserId: null,
+    subject: {
+      userId: input.userId,
+      kind: "driver_questions",
+      title: DRIVER_QUESTIONS_HEADING,
+      message: rendered.message,
+      markdown: rendered.markdown,
+      replyHint: DRIVER_QUESTIONS_REPLY_HINT,
+      ...(agentContext ? { agentContext } : {}),
+      periodKey: `${input.localDate}:${input.runId}`,
+    },
+    db,
+  });
+  if (!sent?.includes(input.userId)) return 0;
+  await recordShown(db, items.map((q) => q.id));
+  return items.length;
 }

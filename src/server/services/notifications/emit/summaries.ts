@@ -25,7 +25,14 @@ import {
   renderShutdownRecapPlainText,
   type NarrateRecapOptions,
 } from "./shutdownRecap";
-import { DEFAULT_SHUTDOWN_RECAP_TIME, DEFAULT_SUMMARY_TIME, resolveSummaryTimezone } from "./summarySchedule";
+import {
+  DEFAULT_SHUTDOWN_RECAP_TIME,
+  DEFAULT_SUMMARY_TIME,
+  isDailySummarySent,
+  resolveSummaryTimezone,
+} from "./summarySchedule";
+
+export { isDailySummarySent };
 
 /**
  * A summary fires at the first cron tick at/after its configured local time,
@@ -126,20 +133,6 @@ async function buildShutdownDigest(
     markdown: renderShutdownRecapMarkdown(recap, opening),
     ...(agentContext ? { replyHint: SHUTDOWN_RECAP_REPLY_HINT, agentContext } : {}),
   };
-}
-
-/**
- * Whether the user's Daily summary for their local day `now` exists already.
- * Read by the summary tick and by a project check that ends after the
- * summary (feature "Project driver"), which then sends its questions alone.
- */
-export async function isDailySummarySent(db: PrismaClient, userId: string, now: Date, tz: string): Promise<boolean> {
-  const periodKey = format(toZonedTime(now, tz), "yyyy-MM-dd");
-  const row = await db.notification.findUnique({
-    where: { dedupeKey_userId: { dedupeKey: summaryDedupeKey("daily", periodKey), userId } },
-    select: { id: true },
-  });
-  return Boolean(row);
 }
 
 /** Monday to Friday in the user's zone: the recap closes working days only. */
