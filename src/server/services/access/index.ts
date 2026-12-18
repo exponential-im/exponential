@@ -77,6 +77,7 @@ export {
   isWorkspaceOwner,
   isWorkspaceGuest,
   buildWorkspaceAccessWhere,
+  buildWorkspaceDirectMemberWhere,
   buildWorkspaceWriteWhere,
   buildWorkspaceVisibilityWhere,
 } from "./resolvers/workspaceResolver";

@@ -8,6 +8,7 @@ import {
   buildProjectAccessWhere,
   buildTranscriptionAccessWhere,
   buildWorkspaceAccessWhere,
+  buildWorkspaceDirectMemberWhere,
   buildWorkspaceVisibilityWhere,
   buildWorkspaceWriteWhere,
   getWorkspaceMembership,
@@ -536,7 +537,7 @@ async function searchContacts({ db, userId, q, workspaceId, limit }: SearchArgs)
   const contacts = await db.crmContact.findMany({
     where: {
       ...(workspaceId ? { workspaceId } : {}),
-      workspace: { members: { some: { userId } } },
+      workspace: buildWorkspaceDirectMemberWhere(userId),
       OR: [{ firstName: insensitive(q) }, { lastName: insensitive(q) }],
     },
     select: {
@@ -562,7 +563,7 @@ async function searchOrganizations({ db, userId, q, workspaceId, limit }: Search
   const organizations = await db.crmOrganization.findMany({
     where: {
       ...(workspaceId ? { workspaceId } : {}),
-      workspace: { members: { some: { userId } } },
+      workspace: buildWorkspaceDirectMemberWhere(userId),
       name: insensitive(q),
     },
     select: {
@@ -615,8 +616,10 @@ function oneLine(text: string, max = 120): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-// Mirrors decision.list (buildDecisionAccessWhere): confirmed Decisions only,
-// visible through the meeting, the project or the workspace. Matches the
+// Mirrors decision.list (buildDecisionAccessWhere): confirmed Decisions only
+// (the builder itself carries `reviewState: CONFIRMED`; the list adds no
+// default filter of its own), visible through the meeting, the project or
+// the workspace. Matches the
 // title, the statement (older rows have no title) and a `D-0042` label.
 async function searchDecisions({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
   const number = parseDecisionLabel(q);
@@ -952,7 +955,7 @@ async function searchAutomations({ db, userId, q, workspaceId, limit }: SearchAr
   const automations = await db.workflowDefinition.findMany({
     where: {
       ...(workspaceId ? { workspaceId } : {}),
-      workspace: { members: { some: { userId } } },
+      workspace: buildWorkspaceDirectMemberWhere(userId),
       triggerType: CRM_CONTACT_TYPE_TRIGGER,
       name: insensitive(q),
     },
@@ -979,7 +982,7 @@ async function searchForms({ db, userId, q, workspaceId, limit }: SearchArgs): P
   const forms = await db.form.findMany({
     where: {
       ...(workspaceId ? { workspaceId } : {}),
-      workspace: { members: { some: { userId } } },
+      workspace: buildWorkspaceDirectMemberWhere(userId),
       name: insensitive(q),
     },
     select: {

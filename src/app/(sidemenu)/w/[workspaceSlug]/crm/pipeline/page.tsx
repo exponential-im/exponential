@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useState, useEffect } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Group,
   Button,
@@ -30,12 +30,30 @@ function PipelineBoard() {
   // "Executing work" list); otherwise the first pipeline wins below.
   // `?deal=<id>` opens that deal's drawer (deep links from Cmd+K search).
   const searchParams = useSearchParams();
-  const [selectedDealId, setSelectedDealId] = useState<string | null>(
-    () => searchParams.get("deal"),
-  );
-  const [selectedPipelineId, setSelectedPipelineId] = useState<string | null>(
-    () => searchParams.get("pipeline"),
-  );
+  const router = useRouter();
+  const pathname = usePathname();
+  const dealParam = searchParams.get("deal");
+  const pipelineParam = searchParams.get("pipeline");
+  const [selectedDealId, setSelectedDealId] = useState<string | null>(dealParam);
+  const [selectedPipelineId, setSelectedPipelineId] = useState<string | null>(pipelineParam);
+  // A Cmd+K result chosen while already on this page changes the URL without
+  // remounting the board, so follow the params when they change (React's
+  // "adjust state when a prop changes" pattern, not an effect).
+  const [seenParams, setSeenParams] = useState({ deal: dealParam, pipeline: pipelineParam });
+  if (seenParams.deal !== dealParam || seenParams.pipeline !== pipelineParam) {
+    setSeenParams({ deal: dealParam, pipeline: pipelineParam });
+    if (seenParams.deal !== dealParam) setSelectedDealId(dealParam);
+    if (pipelineParam && seenParams.pipeline !== pipelineParam) setSelectedPipelineId(pipelineParam);
+  }
+  // Closing the drawer drops `?deal=` so the same link opens it again.
+  const closeDeal = () => {
+    setSelectedDealId(null);
+    if (!dealParam) return;
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("deal");
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  };
   const [newPipelineOpen, setNewPipelineOpen] = useState(false);
   const [newPipelineName, setNewPipelineName] = useState("");
 
@@ -236,7 +254,7 @@ function PipelineBoard() {
         dealId={selectedDealId}
         projectId={pipeline.id}
         opened={!!selectedDealId}
-        onClose={() => setSelectedDealId(null)}
+        onClose={closeDeal}
         pipelines={pipelines ?? []}
       />
 
