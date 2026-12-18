@@ -1104,17 +1104,26 @@ pub fn notify(app: &tauri::AppHandle, kind: &str, path: Option<String>) {
 /// detail.
 const GIT_RUNS_NOTHING: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
+/// The git commands that can show a patch, and so run a diff program.
+const SHOWS_PATCHES: [&str; 3] = ["diff", "log", "show"];
+
 /// The parts of a filter driver that name a program.
 const FILTER_PROGRAMS: [&str; 3] = ["clean", "smudge", "process"];
 
 fn git(root: &Path, args: &[&str]) -> WikiResult<String> {
     // Settings in a repository's config can run a program: a filesystem
-    // monitor on `add`, the hooks on `commit`, and a filter that
-    // `.gitattributes` names on `add`. The app never asked for any of them,
-    // so none runs, whatever the config says. (`commit_turn` also turns off
-    // signing.)
+    // monitor on `add`, the hooks on `commit`, a filter that `.gitattributes`
+    // names on `add`, and a diff program when git shows a patch. The app never
+    // asked for any of them, so none runs, whatever the config says.
+    // (`commit_turn` also turns off signing.)
     let filters_off = filters_off(root)?;
-    run_git(root, &[&GIT_RUNS_NOTHING[..], &filters_off.iter().map(String::as_str).collect::<Vec<_>>(), args].concat())
+    let filters_off: Vec<&str> = filters_off.iter().map(String::as_str).collect();
+    // A diff program has no setting that turns it off, but these commands take
+    // a switch for it. `--no-ext-diff` also covers `GIT_EXTERNAL_DIFF`.
+    let (command, rest) = args.split_at(args.len().min(1));
+    let diffs_off: &[&str] =
+        if command.first().is_some_and(|c| SHOWS_PATCHES.contains(c)) { &["--no-ext-diff", "--no-textconv"] } else { &[] };
+    run_git(root, &[&GIT_RUNS_NOTHING[..], &filters_off, command, diffs_off, rest].concat())
 }
 
 /// `-c filter.<name>.clean=` and the like for every filter driver in the
@@ -2217,6 +2226,42 @@ mod tests {
         assert!(!marker.exists(), "git ran a filter from the wiki's config");
         // The page went in as it was written.
         assert_eq!(git(&wiki.root, &["show", "HEAD:page.md"]).unwrap(), "a page");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_runs_no_diff_program_that_the_wiki_config_names() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let wiki = TempWiki::new("git-runs-no-diff");
+        init_at(&wiki.root).expect("init");
+        let marker = std::env::temp_dir().join(format!("exp-wiki-diff-ran-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = wiki.root.join(".git/differ");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another program put these here: the wiki commands cannot write them.
+        std::fs::write(wiki.root.join(".gitattributes"), "*.md diff=evil\n").unwrap();
+        let config = wiki.root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "[diff]\n\texternal = {0}\n[diff \"evil\"]\n\tcommand = {0}\n\ttextconv = {0}\n",
+            script.display()
+        ));
+        std::fs::write(&config, text).unwrap();
+
+        write_page(&wiki.root, "page.md", "one").unwrap();
+        commit_turn(&wiki.root, "Add a page").expect("commit");
+        write_page(&wiki.root, "page.md", "two").unwrap();
+        commit_turn(&wiki.root, "Change the page").expect("commit");
+        page_history(&wiki.root, "page.md", 10).expect("history");
+        // The calls the app makes today show no patch. One that does must
+        // still run no diff program.
+        git(&wiki.root, &["log", "-p"]).expect("log -p");
+        git(&wiki.root, &["show", "HEAD"]).expect("show");
+        git(&wiki.root, &["diff", "HEAD~1"]).expect("diff");
+
+        assert!(!marker.exists(), "git ran a diff program from the wiki's config");
     }
 
     #[test]

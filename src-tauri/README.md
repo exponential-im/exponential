@@ -68,11 +68,13 @@ is an out-of-band act.
 For the same reason, no wiki command reads, writes, deletes or renames a hidden
 file or folder, also through a link. `.git/config` can hold a credential, and a
 `core.fsmonitor` line written into it would run a command at the next commit.
-The app's own git calls also turn off `core.fsmonitor`, the hooks and every
-filter that the git config names, and its commits turn off signing. So git runs
-no program from the wiki's git config, also when another program put it there
-(`wiki.rs`, `git` and `commit_turn`). A filter is turned off by name. If a name
-contains `=`, it cannot be, so the app refuses to run git in that wiki.
+The app's own git calls also turn off `core.fsmonitor`, the hooks, every
+filter that the git config names and every diff program (`diff`, `log` and
+`show` get `--no-ext-diff --no-textconv`), and its commits turn off signing.
+So git runs no program from the wiki's git config, also when another program
+put it there (`wiki.rs`, `git` and `commit_turn`). A filter is turned off by
+name. If a name contains `=`, it cannot be, so the app refuses to run git in
+that wiki.
 
 `seeds/schema.md` is the wiki's contract: naming, `[[wikilinks]]`, index/log
 discipline, and etiquette between multiple agents. It is seeded once and never
