@@ -38,15 +38,24 @@ export interface PositionAssignedSubject {
  * Project driver: a change the DRI must know about. V1: `dri_changed`, sent to
  * the new DRI, who can turn the driver on again.
  */
-export interface ProjectDriverSubject {
-  projectId: string;
-  /** The one person told. */
-  recipientUserId: string;
-  reason: "dri_changed";
-  previousDriId: string | null;
-  /** ISO time of the change, fixed when it happened: the dedupe key's event id. */
-  changedAt: string;
-}
+export type ProjectDriverSubject =
+  | {
+      projectId: string;
+      /** The one person told. */
+      recipientUserId: string;
+      reason: "dri_changed";
+      previousDriId: string | null;
+      /** ISO time of the change, fixed when it happened: the dedupe key's event id. */
+      changedAt: string;
+    }
+  | {
+      /** The desk's workspace: its project checks failed three days in a row, or its allowance is used up. */
+      workspaceId: string;
+      recipientUserId: string;
+      reason: "check_failed" | "allowance";
+      /** Fixed per event (a local date): the dedupe key's event id. */
+      eventKey: string;
+    };
 
 /**
  * Assignment: the item and the users just assigned to it. The item is an

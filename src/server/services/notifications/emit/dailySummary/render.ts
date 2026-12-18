@@ -42,6 +42,9 @@ export const DAILY_SUMMARY_HEADINGS = {
 /** The project driver's section: first, and only when it has questions, so not in the headings above. */
 export const DRIVER_QUESTIONS_HEADING = "❓ Questions from your Assistant";
 
+/** Agent PRD open decision 3: the check stopped, but the summary still goes out. */
+export const DRIVER_PAUSED_LINE = "⏸️ Your Assistant is paused: the workspace allowance is used up.";
+
 /** The reply line under the questions (Matrix only, like the recap's). */
 export const DRIVER_QUESTIONS_REPLY_HINT = "_Reply with the label, e.g. “Q14 yes”._";
 
@@ -221,6 +224,9 @@ export function renderDriverQuestionsMessage(questions: DailySummaryDriverQuesti
 
 function render(digest: DailySummaryDigest, mode: Mode): string {
   const lines: string[] = [`☀️ Good morning ${digest.firstName}! 👋`, ...sectionGap(mode)];
+
+  // ---- Project driver paused by the allowance: one line, only then ----
+  if (digest.driverPaused) lines.push(DRIVER_PAUSED_LINE, ...sectionGap(mode));
 
   // ---- Project driver questions: first, and only when there are any ----
   if (digest.driverQuestions?.length) {

@@ -246,6 +246,7 @@ export async function buildDailySummary(
     time,
     driProjects,
     openQuestions,
+    pausedDrivers,
   ] = await Promise.all([
     readCalendarSafely,
     loadYesterdayRecordings(db, userId, scope?.workspaceId ?? null, window),
@@ -253,7 +254,8 @@ export async function buildDailySummary(
     scope ? loadCycleBlocks(db, userId, scope, now, tz, baseUrl) : Promise.resolve([]),
     loadYesterdayTime(db, userId, scope?.workspaceId ?? null, window, baseUrl),
     loadDriProjects(db, userId, now, baseUrl),
-    loadOpenQuestions(db, userId, { take: MAX_QUESTIONS_SHOWN }),
+    loadOpenQuestions(db, userId, { take: MAX_QUESTIONS_SHOWN, reminders: true }),
+    db.projectDriver.count({ where: { enabledById: userId, enabled: true, pausedReason: "allowance" } }),
   ]);
 
   const yesterdayEvents = eventsOnLocalDay(events, window.yesterdayKey, tz);
@@ -301,5 +303,6 @@ export async function buildDailySummary(
       parkProposed: q.parkProposed,
       url: q.path ? `${baseUrl}${q.path}` : null,
     })),
+    driverPaused: (pausedDrivers ?? 0) > 0,
   };
 }

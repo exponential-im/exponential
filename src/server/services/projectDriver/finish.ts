@@ -6,22 +6,39 @@
 import type { PrismaClient } from "@prisma/client";
 
 import { isDailySummarySent } from "~/server/services/notifications/emit/summarySchedule";
-import { drivenProjectsWhere, loadDriverSchedule, localDate } from "./driven";
+import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
+import { drivenProjectsWhere, loadDriverSchedule, localDate, startOfLocalDay } from "./driven";
 import { sendQuestionsMessage } from "./questions";
+import { startDriverCheckRun } from "~/server/services/agentRuns/enqueue";
+
+/** After this many working days in a row with a failed check, the DRI is told. */
+export const FAILED_DAYS_NOTICE = 3;
 
 /**
- * - SUCCEEDED: stamp `lastCheckedAt` on the desk's driven projects. If the
- *   check asked questions and the Daily summary is off, or was already sent
- *   today, send them as their own message; otherwise the summary shows them.
+ * - SUCCEEDED: stamp `lastCheckedAt` on the desk's driven projects and reset
+ *   the failure count. If the check asked questions and the Daily summary is
+ *   off, or was already sent today, send them as their own message;
+ *   otherwise the summary shows them.
+ * - FAILED or TIMED_OUT: the first failure of the day's check starts one
+ *   more check at once (not on the next tick, which may be past the window).
+ *   The second ends the day as failed; after `FAILED_DAYS_NOTICE` such days
+ *   in a row the DRI is told.
  */
 export async function onDriverCheckFinished(
   db: PrismaClient,
-  run: { id: string; status: string; actionId: string; finishedAt: Date | null },
+  run: { id: string; status: string; actionId: string; finishedAt: Date | null; agent: { id: string } },
   now: Date = new Date(),
 ): Promise<void> {
   const desk = await db.projectDriverDesk.findUnique({ where: { actionId: run.actionId } });
   if (!desk) return;
+  if (run.status === "FAILED" || run.status === "TIMED_OUT") {
+    await onCheckFailed(db, desk, run.agent.id, now);
+    return;
+  }
   if (run.status === "SUCCEEDED") {
+    if (desk.failedDays > 0) {
+      await db.projectDriverDesk.update({ where: { id: desk.id }, data: { failedDays: 0 } });
+    }
     await db.projectDriver.updateMany({
       where: { project: drivenProjectsWhere(desk) },
       data: { lastCheckedAt: run.finishedAt ?? now },
@@ -37,5 +54,45 @@ export async function onDriverCheckFinished(
         await sendQuestionsMessage(db, { userId: desk.userId, runId: run.id, localDate: localDate(now, schedule.tz) });
       }
     }
+  }
+}
+
+async function onCheckFailed(
+  db: PrismaClient,
+  desk: { id: string; userId: string; workspaceId: string; actionId: string; lastCheckDate: string | null },
+  agentId: string,
+  now: Date,
+): Promise<void> {
+  const { tz } = await loadDriverSchedule(db, desk.userId);
+  const today = localDate(now, tz);
+  // Only a failure on a day whose scheduled check ran counts: a check an
+  // answer started on another day is not retried.
+  if (desk.lastCheckDate !== today) return;
+  const failedToday = await db.agentRun.count({
+    where: {
+      actionId: desk.actionId,
+      status: { in: ["FAILED", "TIMED_OUT"] },
+      createdAt: { gte: startOfLocalDay(today, tz) },
+    },
+  });
+  if (failedToday <= 1) {
+    // One more try today. Coalesces with a check that is already live.
+    await startDriverCheckRun(db, { actionId: desk.actionId, agentId, requestedById: desk.userId });
+    return;
+  }
+  if (failedToday > 2) return; // the day was already counted
+  const updated = await db.projectDriverDesk.update({
+    where: { id: desk.id },
+    data: { failedDays: { increment: 1 } },
+    select: { failedDays: true },
+  });
+  if (updated.failedDays === FAILED_DAYS_NOTICE) {
+    const { emitNotification } = await import("~/server/services/notifications/emit/emitNotification");
+    await emitNotification({
+      db,
+      actorUserId: null,
+      category: NOTIFICATION_CATEGORIES.PROJECT_DRIVER,
+      subject: { workspaceId: desk.workspaceId, recipientUserId: desk.userId, reason: "check_failed", eventKey: today },
+    });
   }
 }

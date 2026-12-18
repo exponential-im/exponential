@@ -13,6 +13,7 @@ import { TRPCError } from "@trpc/server";
 
 import { startDriverCheckRun, type QueuedRun } from "~/server/services/agentRuns/enqueue";
 import { resolveAssistantForUser } from "~/server/services/assistant/resolveAssistant";
+import { checkDriverAllowance } from "./allowance";
 import { driProjectPath } from "~/server/services/projects/driProjects";
 import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
 import { summaryBaseUrl } from "~/server/services/notifications/emit/summarySchedule";
@@ -29,6 +30,9 @@ export const MAX_QUESTIONS_SHOWN = 3;
 
 /** Statuses of a question still waiting for the DRI. */
 export const WAITING_QUESTION_STATUSES = ["OPEN", "PARK_PROPOSED"] as const;
+
+/** After this many showings without an answer, the reminders stop and the next one proposes to park. */
+export const MAX_REMINDERS = 3;
 
 export const questionLabel = (number: number) => `Q${number}`;
 
@@ -55,10 +59,19 @@ export interface OpenDriverQuestion {
 export async function loadOpenQuestions(
   db: Db,
   userId: string,
-  options: { take?: number } = {},
+  options: { take?: number; reminders?: boolean } = {},
 ): Promise<OpenDriverQuestion[]> {
+  // As a reminder (summary, own message): an open question, or a park
+  // proposal not yet shown. After the proposal the reminders stop; Waiting on
+  // me still lists the question.
+  const where: Prisma.DriverQuestionWhereInput = options.reminders
+    ? {
+        userId,
+        OR: [{ status: "OPEN" }, { status: "PARK_PROPOSED", timesShown: { lte: MAX_REMINDERS } }],
+      }
+    : { userId, status: { in: [...WAITING_QUESTION_STATUSES] } };
   const rows = await db.driverQuestion.findMany({
-    where: { userId, status: { in: [...WAITING_QUESTION_STATUSES] } },
+    where,
     orderBy: { number: "asc" },
     ...(options.take ? { take: options.take } : {}),
     select: {
@@ -86,12 +99,20 @@ export async function loadOpenQuestions(
   }));
 }
 
-/** Count one showing of each question (Daily summary or own message). */
+/**
+ * Count one showing of each question (Daily summary or own message). A
+ * question shown `MAX_REMINDERS` times without an answer becomes
+ * PARK_PROPOSED: the next showing proposes to park it, and is the last.
+ */
 export async function recordShown(db: Db, questionIds: string[]): Promise<void> {
   if (questionIds.length === 0) return;
   await db.driverQuestion.updateMany({
     where: { id: { in: questionIds }, status: { in: [...WAITING_QUESTION_STATUSES] } },
     data: { timesShown: { increment: 1 } },
+  });
+  await db.driverQuestion.updateMany({
+    where: { id: { in: questionIds }, status: "OPEN", timesShown: { gte: MAX_REMINDERS } },
+    data: { status: "PARK_PROPOSED" },
   });
 }
 
@@ -165,7 +186,11 @@ export async function answerQuestion(
     where: { userId_workspaceId: { userId, workspaceId: question.project.workspaceId } },
     select: { actionId: true },
   });
-  const assistant = desk ? await resolveAssistantForUser(db, userId) : null;
+  // The allowance gates this check as it gates the morning one.
+  const allowed = desk
+    ? await checkDriverAllowance(db, { userId, workspaceId: question.project.workspaceId })
+    : false;
+  const assistant = desk && allowed ? await resolveAssistantForUser(db, userId) : null;
   const run =
     desk && assistant
       ? await startDriverCheckRun(db, { actionId: desk.actionId, agentId: assistant.externalAgentId, requestedById: userId })
@@ -183,7 +208,9 @@ export async function sendQuestionsMessage(
   db: PrismaClient,
   input: { userId: string; runId: string; localDate: string },
 ): Promise<number> {
-  const questions = (await loadOpenQuestions(db, input.userId)).filter((q) => q.sourceRunId === input.runId);
+  const questions = (await loadOpenQuestions(db, input.userId, { reminders: true })).filter(
+    (q) => q.sourceRunId === input.runId,
+  );
   if (questions.length === 0) return 0;
   const baseUrl = summaryBaseUrl();
   const items = questions.slice(0, MAX_QUESTIONS_SHOWN).map((q) => ({

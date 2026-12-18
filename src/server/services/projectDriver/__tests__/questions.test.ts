@@ -8,10 +8,21 @@ import { mockDeep, mockReset, type DeepMockProxy } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";
 
 vi.mock("~/server/services/ai/requireAi", () => ({ isAiConfigured: () => true }));
+const checkDriverAllowance = vi.fn();
+vi.mock("../allowance", () => ({
+  checkDriverAllowance: (...args: unknown[]) => checkDriverAllowance(...args) as unknown,
+}));
 
-import { answerQuestion, recordShown, renderQuestionsAgentContext } from "../questions";
+import {
+  answerQuestion,
+  loadOpenQuestions,
+  MAX_REMINDERS,
+  recordShown,
+  renderQuestionsAgentContext,
+} from "../questions";
 import {
   DAILY_SUMMARY_HEADINGS,
+  DRIVER_PAUSED_LINE,
   DRIVER_QUESTIONS_HEADING,
   renderDailySummaryMarkdown,
   renderDailySummaryPlainText,
@@ -67,6 +78,11 @@ describe("Daily summary with driver questions", () => {
     expect(md).toContain("Park this? Reply Q14 park.");
   });
 
+  it("says when the allowance paused the driver, and not otherwise", () => {
+    expect(renderDailySummaryPlainText({ ...digest, driverPaused: true })).toContain(DRIVER_PAUSED_LINE);
+    expect(renderDailySummaryPlainText(digest)).not.toContain(DRIVER_PAUSED_LINE);
+  });
+
   it("leaves the section out when there are no questions", () => {
     expect(renderDailySummaryMarkdown(digest)).not.toContain(DRIVER_QUESTIONS_HEADING);
     expect(renderDailySummaryMarkdown({ ...digest, driverQuestions: [] })).not.toContain(
@@ -94,15 +110,51 @@ describe("recordShown", () => {
     });
   });
 
+  it(`proposes to park a question shown ${MAX_REMINDERS} times without an answer`, async () => {
+    await recordShown(db, ["a"]);
+    expect(db.driverQuestion.updateMany).toHaveBeenLastCalledWith({
+      where: { id: { in: ["a"] }, status: "OPEN", timesShown: { gte: MAX_REMINDERS } },
+      data: { status: "PARK_PROPOSED" },
+    });
+  });
+
   it("does nothing for no questions", async () => {
     await recordShown(db, []);
     expect(db.driverQuestion.updateMany).not.toHaveBeenCalled();
   });
 });
 
+describe("loadOpenQuestions", () => {
+  beforeEach(() => {
+    mockReset(db);
+    db.driverQuestion.findMany.mockResolvedValue([]);
+  });
+
+  it("as reminders, stops after the park proposal was shown once", async () => {
+    await loadOpenQuestions(db, "dri", { reminders: true });
+    expect(db.driverQuestion.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: "dri",
+          OR: [{ status: "OPEN" }, { status: "PARK_PROPOSED", timesShown: { lte: MAX_REMINDERS } }],
+        },
+      }),
+    );
+  });
+
+  it("for Waiting on me, lists every waiting question", async () => {
+    await loadOpenQuestions(db, "dri");
+    expect(db.driverQuestion.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: "dri", status: { in: ["OPEN", "PARK_PROPOSED"] } } }),
+    );
+  });
+});
+
 describe("answerQuestion", () => {
   beforeEach(() => {
     mockReset(db);
+    checkDriverAllowance.mockReset();
+    checkDriverAllowance.mockResolvedValue(true);
     db.driverQuestion.findUnique.mockResolvedValue({
       id: "q14",
       status: "OPEN",
@@ -140,6 +192,13 @@ describe("answerQuestion", () => {
       }),
     );
     expect(res).toMatchObject({ status: "ANSWERED", run: { id: "run" } });
+  });
+
+  it("records the answer but starts no check when the allowance is used up", async () => {
+    checkDriverAllowance.mockResolvedValue(false);
+    const res = await answerQuestion(db, "dri", { number: 14, answer: "yes" });
+    expect(res).toMatchObject({ status: "ANSWERED", run: null });
+    expect(db.agentRun.create).not.toHaveBeenCalled();
   });
 
   it("refuses a second answer", async () => {

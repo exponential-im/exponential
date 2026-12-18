@@ -7,6 +7,7 @@ import { generateDueDateReminders } from "~/server/services/notifications/emit/d
 import { generateApprovalReminders } from "~/server/services/decisions/decisionApprovals";
 import { generateScheduledSummaries } from "~/server/services/notifications/emit/summaries";
 import { startDueChecks } from "~/server/services/projectDriver/schedule";
+import { checkDriverAllowance } from "~/server/services/projectDriver/allowance";
 import { deliverPendingOutboundPosts } from "~/server/services/outboundPosts/deliver";
 
 /**
@@ -53,7 +54,9 @@ export async function GET(_request: NextRequest) {
     // stop the summaries.
     let driverChecks: { started: number; skipped: number; held: number } | { error: string };
     try {
-      const checks = await startDueChecks(db);
+      const checks = await startDueChecks(db, new Date(), {
+        beforeStart: (desk) => checkDriverAllowance(db, desk),
+      });
       driverChecks = { started: checks.started.length, skipped: checks.skipped.length, held: checks.held.length };
     } catch (error) {
       console.error("[cron/process-notifications] project checks failed:", error);

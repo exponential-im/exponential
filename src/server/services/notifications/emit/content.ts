@@ -233,6 +233,25 @@ export async function buildContent(
       };
     }
     case NOTIFICATION_CATEGORIES.PROJECT_DRIVER: {
+      if (input.subject.reason !== "dri_changed") {
+        const { workspaceId, reason, eventKey } = input.subject;
+        const ws = await db.workspace.findUnique({ where: { id: workspaceId }, select: { id: true, slug: true, name: true } });
+        if (!ws) return null;
+        const failed = reason === "check_failed";
+        return {
+          category: NOTIFICATION_CATEGORIES.PROJECT_DRIVER,
+          title: failed
+            ? `Your project check in ${ws.name} failed three days in a row`
+            : `Your project driver in ${ws.name} is paused`,
+          message: failed
+            ? "Your Assistant could not run the morning project check for three working days. Your driven projects have no new next moves. Look at the run on the Action \"Drive my projects\", or turn the driver off."
+            : "The workspace's Assistant allowance is used up, so your Assistant does not check your driven projects. It starts again when the allowance allows it.",
+          deeplink: `/w/${ws.slug}/projects`,
+          metadata: { workspaceId, reason },
+          workspaceId: ws.id,
+          dedupeKey: `project_driver:${reason}:${workspaceId}:${recipientId}:${eventKey}`,
+        };
+      }
       const { projectId, reason, previousDriId, changedAt } = input.subject;
       const project = await db.project.findUnique({
         where: { id: projectId },

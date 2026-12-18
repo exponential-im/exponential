@@ -82,7 +82,10 @@ export async function buildDriverSnapshot(
     where: {
       userId: desk.userId,
       projectId: { in: projectIds },
-      OR: [{ status: { in: ["OPEN", "PARK_PROPOSED"] } }, { status: "ANSWERED", answeredAt: { gte: since } }],
+      OR: [
+        { status: { in: ["OPEN", "PARK_PROPOSED"] } },
+        { status: { in: ["ANSWERED", "PARKED"] }, answeredAt: { gte: since } },
+      ],
     },
     orderBy: { number: "asc" },
     select: { projectId: true, number: true, text: true, status: true, answer: true, answeredAt: true },
@@ -146,7 +149,7 @@ export async function buildDriverSnapshot(
     const qs = questions.filter(
       (q) =>
         q.projectId === p.id &&
-        (q.status !== "ANSWERED" || !checkedAt || !q.answeredAt || q.answeredAt > checkedAt),
+        (!["ANSWERED", "PARKED"].includes(q.status) || !checkedAt || !q.answeredAt || q.answeredAt > checkedAt),
     );
     if (qs.length) {
       lines.push(
@@ -155,7 +158,9 @@ export async function buildDriverSnapshot(
             .map((q) =>
               q.status === "ANSWERED"
                 ? `- Q${q.number} ${q.text} — answered: ${q.answer ?? ""}. Apply this answer.`
-                : `- Q${q.number} ${q.text} — still open. Do not ask it again.`,
+                : q.status === "PARKED"
+                  ? `- Q${q.number} ${q.text} — parked by the DRI. Do not ask it again; plan around it.`
+                  : `- Q${q.number} ${q.text} — still open. Do not ask it again.`,
             )
             .join("\n"),
       );

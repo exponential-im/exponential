@@ -19,7 +19,13 @@ import { onDriverCheckFinished } from "../finish";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const db: DeepMockProxy<PrismaClient> = mockDeep<PrismaClient>();
 const DRI = "dri";
-const RUN = { id: "run", status: "SUCCEEDED", actionId: "desk-action", finishedAt: new Date("2026-12-16T10:00:00Z") };
+const RUN = {
+  id: "run",
+  status: "SUCCEEDED",
+  actionId: "desk-action",
+  finishedAt: new Date("2026-12-16T10:00:00Z"),
+  agent: { id: "agent" },
+};
 const NOW = new Date("2026-12-16T10:00:00Z");
 
 function summary(opts: { on: boolean; sent: boolean }) {
@@ -36,7 +42,14 @@ beforeEach(() => {
   mockReset(db);
   emitNotification.mockReset();
   emitNotification.mockResolvedValue([DRI]);
-  db.projectDriverDesk.findUnique.mockResolvedValue({ id: "desk", userId: DRI, workspaceId: "ws", actionId: "desk-action" } as any);
+  db.projectDriverDesk.findUnique.mockResolvedValue({
+    id: "desk",
+    userId: DRI,
+    workspaceId: "ws",
+    actionId: "desk-action",
+    lastCheckDate: "2026-12-16",
+    failedDays: 0,
+  } as any);
   db.user.findUnique.mockResolvedValue({ timezone: "UTC" } as any);
   db.driverQuestion.count.mockResolvedValue(1);
   db.driverQuestion.findMany.mockResolvedValue([
@@ -110,5 +123,74 @@ describe("onDriverCheckFinished", () => {
     db.driverQuestion.count.mockResolvedValue(0);
     await onDriverCheckFinished(db, RUN, NOW);
     expect(emitNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe("a failed project check", () => {
+  const FAILED = { ...RUN, status: "FAILED" };
+
+  beforeEach(() => {
+    summary({ on: true, sent: false });
+    db.externalAgent.findFirst.mockResolvedValue({ id: "agent" } as any);
+    db.agentRun.create.mockResolvedValue({ id: "retry", agentId: "agent", executor: "MASTRA" } as any);
+  });
+
+  it("tries one more time on that day, on the hosted Assistant", async () => {
+    db.agentRun.count.mockResolvedValue(1);
+    await onDriverCheckFinished(db, FAILED, NOW);
+    expect(db.agentRun.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ actionId: "desk-action", executor: "MASTRA" }) }),
+    );
+    expect(db.projectDriverDesk.update).not.toHaveBeenCalled();
+  });
+
+  it("counts the day as failed when the retry fails too, and does not retry again", async () => {
+    db.agentRun.count.mockResolvedValue(2);
+    db.projectDriverDesk.update.mockResolvedValue({ failedDays: 1 } as any);
+    await onDriverCheckFinished(db, FAILED, NOW);
+    expect(db.agentRun.create).not.toHaveBeenCalled();
+    expect(db.projectDriverDesk.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { failedDays: { increment: 1 } } }),
+    );
+    expect(emitNotification).not.toHaveBeenCalled();
+  });
+
+  it("tells the DRI after three failed days in a row", async () => {
+    db.agentRun.count.mockResolvedValue(2);
+    db.projectDriverDesk.update.mockResolvedValue({ failedDays: 3 } as any);
+    await onDriverCheckFinished(db, FAILED, NOW);
+    expect(emitNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subject: { workspaceId: "ws", recipientUserId: DRI, reason: "check_failed", eventKey: "2026-12-16" },
+      }),
+    );
+  });
+
+  it("ignores a failure on a day without a scheduled check", async () => {
+    db.projectDriverDesk.findUnique.mockResolvedValue({
+      id: "desk",
+      userId: DRI,
+      workspaceId: "ws",
+      actionId: "desk-action",
+      lastCheckDate: "2026-12-15",
+      failedDays: 0,
+    } as any);
+    await onDriverCheckFinished(db, FAILED, NOW);
+    expect(db.agentRun.create).not.toHaveBeenCalled();
+    expect(db.projectDriverDesk.update).not.toHaveBeenCalled();
+  });
+
+  it("resets the count after a check succeeds", async () => {
+    db.projectDriverDesk.findUnique.mockResolvedValue({
+      id: "desk",
+      userId: DRI,
+      workspaceId: "ws",
+      actionId: "desk-action",
+      lastCheckDate: "2026-12-16",
+      failedDays: 2,
+    } as any);
+    db.driverQuestion.count.mockResolvedValue(0);
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(db.projectDriverDesk.update).toHaveBeenCalledWith({ where: { id: "desk" }, data: { failedDays: 0 } });
   });
 });

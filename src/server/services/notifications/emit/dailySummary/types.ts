@@ -142,4 +142,6 @@ export interface DailySummaryDigest {
    * top of the summary only when there are any.
    */
   driverQuestions?: DailySummaryDriverQuestion[];
+  /** The workspace allowance paused at least one of the person's project drivers. */
+  driverPaused?: boolean;
 }
