@@ -475,3 +475,60 @@ test("Decision page: edit the title, statement and status in place", async ({ pa
   await expect(statusBadge(page)).toHaveAccessibleName(/proposed/i);
   await attachScreenshot(page, "decision-edit-in-place");
 });
+
+/**
+ * A draft never reaches the Decision Log (ADR-0070), so the log says how many
+ * are waiting for this person and links to the Inbox, where the draft is
+ * listed. The draft here is one an agent logged: no meeting, status OPEN.
+ */
+test("Decision Log: points the reviewer at drafts waiting in the Inbox", async ({ page }) => {
+  loadDevEnvOrThrow();
+  const { PrismaClient } = await import("@prisma/client");
+  const db = new PrismaClient();
+  const statement = `E2E: agent draft the log points at (${Date.now()})`;
+  try {
+    const workspace = await db.workspace.findUniqueOrThrow({
+      where: { slug: fixture.workspaceSlug },
+      select: { id: true },
+    });
+    await db.$transaction(async (tx) => {
+      const counter = await tx.workspace.update({
+        where: { id: workspace.id },
+        data: { decisionCounter: { increment: 1 } },
+        select: { decisionCounter: true },
+      });
+      await tx.decision.create({
+        data: {
+          workspaceId: workspace.id,
+          number: counter.decisionCounter,
+          statement,
+          status: "OPEN",
+          reviewState: "DRAFT",
+          source: "AGENT",
+          createdById: fixture.userId,
+        },
+      });
+    });
+
+    await page.goto(fixture.decisionsUrl);
+    await expect(page.getByRole("heading", { name: "Decisions", exact: true })).toBeVisible({
+      timeout: FIRST_PAINT_TIMEOUT,
+    });
+    // The draft itself stays out of the log.
+    await expect(page.locator('a.dec-row[data-kind="decision"]', { hasText: statement })).toHaveCount(0);
+    const pointer = page.getByRole("link", { name: /draft decisions? (is|are) waiting for your review/ });
+    await expect(pointer).toBeVisible();
+    await attachScreenshot(page, "decision-log-drafts-pointer");
+
+    await pointer.click();
+    // First hit on the Inbox route compiles it.
+    await expect(page).toHaveURL(/\/inbox\?tab=waiting&workspace=/, { timeout: FIRST_PAINT_TIMEOUT });
+    // It opens on Waiting on me, narrowed to this workspace.
+    await expect(page.getByRole("tab", { name: /Waiting on me/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText(statement)).toBeVisible({ timeout: FIRST_PAINT_TIMEOUT });
+  } finally {
+    // By its unique statement, never by a captured id.
+    await db.decision.deleteMany({ where: { statement } });
+    await db.$disconnect();
+  }
+});

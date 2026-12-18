@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { actionWriteDeps, applyActionUpdate } from "~/server/services/actions";
 import {
+  countDraftDecisionsToReview,
   countWaitingOnMe,
   listWaitingOnMe,
 } from "~/server/services/inbox/waitingOnMe";
@@ -34,6 +35,17 @@ export const inboxRouter = createTRPCRouter({
     .query(({ ctx, input }) =>
       countWaitingOnMe(ctx.db, ctx.session.user.id, input.startOfToday),
     ),
+
+  /**
+   * How many draft decisions in one workspace are the caller's to confirm or
+   * reject. The Decision Log shows it as a link here, since it never lists a
+   * draft itself (ADR-0070).
+   */
+  draftDecisionsToReview: protectedProcedure
+    .input(z.object({ workspaceId: z.string() }))
+    .query(async ({ ctx, input }) => ({
+      count: await countDraftDecisionsToReview(ctx.db, ctx.session.user.id, input.workspaceId),
+    })),
 
   /**
    * The Delegated tab (ADR-0067): actions handed to an Assistant with their

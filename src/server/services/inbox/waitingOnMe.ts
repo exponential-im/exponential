@@ -120,6 +120,34 @@ export function agentDraftsToReviewWhere(
 }
 
 /**
+ * Every draft decision in one workspace that is the user's to confirm or
+ * reject: the drafts extracted from an unarchived meeting they own, plus the
+ * agent drafts above. Counts decisions, not meetings. Backs the Decision
+ * Log's "drafts waiting for your review" line, which is the only sign of a
+ * draft on that page: the log itself never lists or counts one (ADR-0070).
+ */
+export function draftDecisionsToReviewWhere(
+  userId: string,
+  workspaceId: string,
+): Prisma.DecisionWhereInput {
+  return {
+    workspaceId,
+    OR: [
+      agentDraftsToReviewWhere(userId),
+      { reviewState: "DRAFT", transcriptionSession: { userId, archivedAt: null } },
+    ],
+  };
+}
+
+export function countDraftDecisionsToReview(
+  db: PrismaClient,
+  userId: string,
+  workspaceId: string,
+): Promise<number> {
+  return db.decision.count({ where: draftDecisionsToReviewWhere(userId, workspaceId) });
+}
+
+/**
  * QA tickets that are the user's to promote — assigned to them, or created
  * by them and unassigned (agent-shipped work commonly has no assignee) — in
  * any workspace they are a member of.

@@ -13,8 +13,10 @@ import {
   OVERDUE_WINDOW,
   WAITING_ROW_CAP,
   agentDraftsToReviewWhere,
+  countDraftDecisionsToReview,
   countWaitingOnMe,
   decisionsAwaitingMeWhere,
+  draftDecisionsToReviewWhere,
   listWaitingOnMe,
   meetingsWithDraftsToReviewWhere,
   qaTicketsWaitingOnMeWhere,
@@ -84,6 +86,26 @@ describe("waiting-on-me WHERE builders", () => {
       ],
     });
     expect(where.AND).toHaveLength(4);
+  });
+
+  it("drafts to review in a workspace: my agent drafts, and the drafts of unarchived meetings I own", () => {
+    expect(draftDecisionsToReviewWhere(USER, "ws1")).toEqual({
+      workspaceId: "ws1",
+      OR: [
+        agentDraftsToReviewWhere(USER),
+        { reviewState: "DRAFT", transcriptionSession: { userId: USER, archivedAt: null } },
+      ],
+    });
+  });
+
+  it("counts draft decisions, not meetings, for the Decision Log's review line", async () => {
+    const db = mockDeep<PrismaClient>();
+    db.decision.count.mockResolvedValue(3);
+
+    await expect(countDraftDecisionsToReview(db, USER, "ws1")).resolves.toBe(3);
+    expect(db.decision.count).toHaveBeenCalledWith({
+      where: draftDecisionsToReviewWhere(USER, "ws1"),
+    });
   });
 
   it("QA tickets: assigned to me, or mine and unassigned, in workspaces I belong to", () => {
