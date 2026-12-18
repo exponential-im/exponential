@@ -44,6 +44,8 @@ export interface OpenDriverQuestion {
   recommendation: string;
   parkProposed: boolean;
   askedAt: Date;
+  /** How many times a summary or message has shown it. */
+  timesShown: number;
   /** The check that asked it. */
   sourceRunId: string | null;
   project: { id: string; name: string };
@@ -81,6 +83,7 @@ export async function loadOpenQuestions(
       recommendation: true,
       status: true,
       askedAt: true,
+      timesShown: true,
       sourceRunId: true,
       project: { select: { id: true, name: true, slug: true, workspace: { select: { slug: true } } } },
     },
@@ -93,6 +96,7 @@ export async function loadOpenQuestions(
     recommendation: q.recommendation,
     parkProposed: q.status === "PARK_PROPOSED",
     askedAt: q.askedAt,
+    timesShown: q.timesShown ?? 0,
     sourceRunId: q.sourceRunId,
     project: { id: q.project.id, name: q.project.name },
     path: driProjectPath({ id: q.project.id, slug: q.project.slug, workspaceSlug: q.project.workspace?.slug ?? null }),
@@ -206,10 +210,10 @@ export async function answerQuestion(
  */
 export async function sendQuestionsMessage(
   db: PrismaClient,
-  input: { userId: string; runId: string; localDate: string },
+  input: { userId: string; runId: string; localDate: string; onlyUnshown?: boolean },
 ): Promise<number> {
   const questions = (await loadOpenQuestions(db, input.userId, { reminders: true })).filter(
-    (q) => q.sourceRunId === input.runId,
+    (q) => q.sourceRunId === input.runId && (!input.onlyUnshown || q.timesShown === 0),
   );
   if (questions.length === 0) return 0;
   const baseUrl = summaryBaseUrl();

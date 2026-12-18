@@ -42,14 +42,8 @@ async function resolveActionWorkspace(
  * can find and settle that notification.
  */
 
-/**
- * A Summary's dedupe key: one per (kind, period), combined with the user by the
- * (dedupeKey, userId) unique index. Exported so the summaries cron's
- * shutdown-recap sent check looks up exactly the key the emit writes.
- */
-export function summaryDedupeKey(kind: string, periodKey: string): string {
-  return `summary:${kind}:${periodKey}`;
-}
+import { summaryDedupeKey } from "./summarySchedule";
+export { summaryDedupeKey };
 
 /**
  * A Due-date reminder's dedupe key: one per (action, offset), combined with the

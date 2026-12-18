@@ -5,7 +5,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 
-import { isDailySummarySent } from "~/server/services/notifications/emit/summarySchedule";
+import { dailySummarySentAt } from "~/server/services/notifications/emit/summarySchedule";
 import { NOTIFICATION_CATEGORIES } from "~/server/services/notifications/emit/constants";
 import { drivenProjectsWhere, loadDriverSchedule, localDate, startOfLocalDay } from "./driven";
 import { sendQuestionsMessage } from "./questions";
@@ -59,15 +59,24 @@ export async function onDriverCheckFinished(
         await startDriverCheckRun(db, { actionId: desk.actionId, agentId: run.agent.id, requestedById: desk.userId });
       }
     }
-    const asked = await db.driverQuestion.count({
-      where: { sourceRunId: run.id, status: { in: ["OPEN", "PARK_PROPOSED"] } },
+    // Not shown yet: the summary counts a showing for each question it
+    // carries, so a summary that left one out (its limit, or it was built
+    // before the check) leaves it at zero.
+    const unshown = await db.driverQuestion.count({
+      where: { sourceRunId: run.id, status: { in: ["OPEN", "PARK_PROPOSED"] }, timesShown: 0 },
     });
-    if (asked > 0) {
+    if (unshown > 0) {
       const schedule = await loadDriverSchedule(db, desk.userId);
-      const summaryWillShow =
-        schedule.dailySummaryOn && !(await isDailySummarySent(db, desk.userId, now, schedule.tz));
-      if (!summaryWillShow) {
-        await sendQuestionsMessage(db, { userId: desk.userId, runId: run.id, localDate: localDate(now, schedule.tz) });
+      // A summary still to come shows them.
+      const summaryToCome =
+        schedule.dailySummaryOn && (await dailySummarySentAt(db, desk.userId, now, schedule.tz)) === null;
+      if (!summaryToCome) {
+        await sendQuestionsMessage(db, {
+          userId: desk.userId,
+          runId: run.id,
+          localDate: localDate(now, schedule.tz),
+          onlyUnshown: true,
+        });
       }
     }
   }
@@ -84,6 +93,12 @@ async function onCheckFailed(
   // Only a failure on a day whose scheduled check ran counts: a check an
   // answer started on another day is not retried.
   if (desk.lastCheckDate !== today) return;
+  // A check that succeeded today means the day's check ran: a later failure
+  // (a check an answer started) neither retries nor counts as a failed day.
+  const succeededToday = await db.agentRun.count({
+    where: { actionId: desk.actionId, status: "SUCCEEDED", createdAt: { gte: startOfLocalDay(today, tz) } },
+  });
+  if (succeededToday > 0) return;
   const failedToday = await db.agentRun.count({
     where: {
       actionId: desk.actionId,

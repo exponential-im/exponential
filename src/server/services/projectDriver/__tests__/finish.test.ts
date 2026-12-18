@@ -35,7 +35,15 @@ function summary(opts: { on: boolean; sent: boolean }) {
     dailySummary: opts.on,
     enabled: true,
   } as any);
-  db.notification.findUnique.mockResolvedValue(opts.sent ? ({ id: "n" } as any) : null);
+  // Sent before this check recorded its questions (askedAt = NOW).
+  db.notification.findUnique.mockResolvedValue(
+    opts.sent ? ({ id: "n", createdAt: new Date("2026-12-16T09:00:00Z") } as any) : null,
+  );
+}
+
+/** Today's failed desk runs; no check succeeded today. */
+function failedRuns(n: number) {
+  db.agentRun.count.mockImplementation((async (args: any) => (args?.where?.status === "SUCCEEDED" ? 0 : n)) as any);
 }
 
 beforeEach(() => {
@@ -56,6 +64,7 @@ beforeEach(() => {
   } as any);
   db.user.findUnique.mockResolvedValue({ timezone: "UTC" } as any);
   db.driverQuestion.count.mockResolvedValue(1);
+  db.driverQuestion.findFirst.mockResolvedValue({ askedAt: NOW } as any);
   db.driverQuestion.findMany.mockResolvedValue([
     {
       id: "q14",
@@ -149,6 +158,27 @@ describe("onDriverCheckFinished", () => {
   });
 });
 
+describe("a check that ran past the summary", () => {
+  it("does not send questions the summary already showed", async () => {
+    summary({ on: true, sent: true });
+    db.driverQuestion.count.mockResolvedValue(0); // none left with no showing
+    await onDriverCheckFinished(db, RUN, NOW);
+    expect(emitNotification).not.toHaveBeenCalled();
+  });
+
+  it("sends only the questions the summary left out", async () => {
+    summary({ on: true, sent: true });
+    db.driverQuestion.findMany.mockResolvedValue([
+      { id: "q14", number: 14, text: "Shown", recommendation: "Yes.", status: "OPEN", askedAt: NOW, timesShown: 1, sourceRunId: "run", project: { id: "p1", name: "P", slug: "p", workspace: { slug: "s" } } },
+      { id: "q15", number: 15, text: "Left out", recommendation: "No.", status: "OPEN", askedAt: NOW, timesShown: 0, sourceRunId: "run", project: { id: "p1", name: "P", slug: "p", workspace: { slug: "s" } } },
+    ] as any);
+    await onDriverCheckFinished(db, RUN, NOW);
+    const markdown = emitNotification.mock.calls[0]![0].subject.markdown as string;
+    expect(markdown).toContain("**Q15**");
+    expect(markdown).not.toContain("Q14");
+  });
+});
+
 describe("a failed project check", () => {
   const FAILED = { ...RUN, status: "FAILED" };
 
@@ -159,7 +189,7 @@ describe("a failed project check", () => {
   });
 
   it("tries one more time on that day, on the hosted Assistant", async () => {
-    db.agentRun.count.mockResolvedValue(1);
+    failedRuns(1);
     await onDriverCheckFinished(db, FAILED, NOW);
     expect(db.agentRun.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ actionId: "desk-action", executor: "MASTRA" }) }),
@@ -168,7 +198,7 @@ describe("a failed project check", () => {
   });
 
   it("counts the day as failed when the retry fails too, and does not retry again", async () => {
-    db.agentRun.count.mockResolvedValue(2);
+    failedRuns(2);
     db.projectDriverDesk.update.mockResolvedValue({ failedDays: 1 } as any);
     await onDriverCheckFinished(db, FAILED, NOW);
     expect(db.agentRun.create).not.toHaveBeenCalled();
@@ -178,8 +208,15 @@ describe("a failed project check", () => {
     expect(emitNotification).not.toHaveBeenCalled();
   });
 
+  it("ignores a failure on a day whose check already succeeded", async () => {
+    db.agentRun.count.mockResolvedValue(1);
+    await onDriverCheckFinished(db, FAILED, NOW);
+    expect(db.agentRun.create).not.toHaveBeenCalled();
+    expect(db.projectDriverDesk.update).not.toHaveBeenCalled();
+  });
+
   it("tells the DRI after three failed days in a row", async () => {
-    db.agentRun.count.mockResolvedValue(2);
+    failedRuns(2);
     db.projectDriverDesk.update.mockResolvedValue({ failedDays: 3 } as any);
     await onDriverCheckFinished(db, FAILED, NOW);
     expect(emitNotification).toHaveBeenCalledWith(
