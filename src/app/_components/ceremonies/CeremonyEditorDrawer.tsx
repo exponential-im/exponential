@@ -31,6 +31,7 @@ import {
   type Icon,
 } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
+import { useSession } from "next-auth/react";
 import { CeremonyKind } from "@prisma/client";
 import { api, type RouterOutputs } from "~/trpc/react";
 import { MarkdownInput } from "~/app/_components/shared/MarkdownInput";
@@ -86,6 +87,8 @@ interface FormState {
   includeProjects: boolean;
   /** Run "Extract outputs" on every recording that attaches to an occurrence. */
   autoExtractOutputs: boolean;
+  /** Notes and pre-read pages visible to the participants and the owner only. */
+  privateToParticipants: boolean;
   isActive: boolean;
   /**
    * Whether agendas go to a Matrix room. Not stored: the ceremony posts
@@ -134,6 +137,7 @@ function emptyForm(): FormState {
     agendaTemplate: [],
     includeProjects: true,
     autoExtractOutputs: false,
+    privateToParticipants: false,
     isActive: true,
     postToMatrix: false,
     matrixRoomId: null,
@@ -199,6 +203,7 @@ function fromCeremony(c: CeremonyDetail): FormState {
     agendaTemplate: readAgendaTemplate(c.agendaTemplate),
     includeProjects: c.includeProjects,
     autoExtractOutputs: c.autoExtractOutputs,
+    privateToParticipants: c.privateToParticipants,
     isActive: c.isActive,
     postToMatrix: Boolean(c.matrixRoomId),
     matrixRoomId: c.matrixRoomId,
@@ -234,6 +239,7 @@ export function CeremonyEditorDrawer({
   const utils = api.useUtils();
   const isEdit = Boolean(ceremonyId);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const { data: session } = useSession();
 
   const { data: existing, error: existingError } = api.ceremony.get.useQuery(
     { workspaceId, id: ceremonyId ?? "" },
@@ -338,6 +344,11 @@ export function CeremonyEditorDrawer({
 
   const meetingUrlInvalid = form.meetingUrl.trim() !== "" && meetingUrlKey(form.meetingUrl) === null;
   const matrixRoomMissing = form.postToMatrix && !form.matrixRoomId;
+  // Only the ceremony owner changes who sees a private ceremony's pages
+  // (`ceremony.update` refuses anyone else): the switch itself, and while it
+  // is on, the owner, team and participants.
+  const isCeremonyOwner = !isEdit || (existing ? existing.ownerId === session?.user?.id : false);
+  const audienceLocked = isEdit && Boolean(existing?.privateToParticipants) && !isCeremonyOwner;
   const canSave =
     isSeeded &&
     form.name.trim().length > 0 &&
@@ -371,6 +382,7 @@ export function CeremonyEditorDrawer({
       agendaTemplate: form.agendaTemplate,
       includeProjects: form.includeProjects,
       autoExtractOutputs: form.autoExtractOutputs,
+      privateToParticipants: form.privateToParticipants,
       matrixRoomId: form.postToMatrix ? form.matrixRoomId : null,
       meetingUrl: orNull(form.meetingUrl.trim()),
     };
@@ -538,6 +550,7 @@ export function CeremonyEditorDrawer({
                       workspaceId={workspaceId}
                       value={form.ownerId}
                       onChange={(id) => set("ownerId", id)}
+                      disabled={audienceLocked}
                     />
                     <Select
                       label="Team"
@@ -547,6 +560,7 @@ export function CeremonyEditorDrawer({
                       placeholder="None"
                       clearable
                       searchable
+                      disabled={audienceLocked}
                     />
                   </div>
                   <MultiSelect
@@ -562,6 +576,19 @@ export function CeremonyEditorDrawer({
                     placeholder={form.participantUserIds.length ? undefined : "Add workspace members"}
                     searchable
                     clearable
+                    disabled={audienceLocked}
+                  />
+                  <Switch
+                    label="Private to participants"
+                    description={
+                      isCeremonyOwner
+                        ? "Only the participants and the owner can open this ceremony's notes and pre-read pages. Not even workspace admins can."
+                        : "Only the ceremony owner can change this."
+                    }
+                    checked={form.privateToParticipants}
+                    onChange={(e) => set("privateToParticipants", e.currentTarget.checked)}
+                    disabled={!isCeremonyOwner}
+                    data-testid="ceremony-private-to-participants"
                   />
                   <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
                     <Select

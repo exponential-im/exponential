@@ -21,6 +21,7 @@ import { syncPageLinks } from "~/server/services/pages/page-links";
 import { recordPageActivity } from "~/server/services/pages/pageActivity";
 import { getEmbeddingTriggerService } from "~/server/services/embedding/EmbeddingTriggerService";
 import { formatNotesPageTitle, resolveNotesPageProjectId } from "../notesPage";
+import { privatePageCreateData, resolvePrivatePageAudience } from "../pageAccess";
 import { withAgendaTransaction } from "./items";
 import { readAgendaSnapshot, type AgendaItem, type AgendaSnapshot } from "./types";
 
@@ -252,7 +253,18 @@ export async function createPreReadPage(
       workspaceId: true,
       scheduledStart: true,
       agenda: true,
-      ceremony: { select: { name: true, timezone: true, projects: { select: { projectId: true } } } },
+      ceremony: {
+        select: {
+          id: true,
+          name: true,
+          timezone: true,
+          ownerId: true,
+          teamId: true,
+          privateToParticipants: true,
+          participants: { select: { userId: true } },
+          projects: { select: { projectId: true } },
+        },
+      },
     },
   });
   const agenda = readAgendaSnapshot(occurrence.agenda);
@@ -272,6 +284,9 @@ export async function createPreReadPage(
   );
   const body = renderPreReadMarkdown(groups, prose);
   const bodyDoc = markdownToDocServer(body);
+  // A private ceremony's pre-read is shared with its participants and owner
+  // only, from the moment it exists (`pageAccess.ts`).
+  const privateAudience = await resolvePrivatePageAudience(db, ceremony);
 
   // The serializable transaction every agenda writer uses (`generateAgenda`,
   // item edits, circulation): a regeneration that read the agenda before this
@@ -295,6 +310,7 @@ export async function createPreReadPage(
         bodyDoc: bodyDoc as Prisma.InputJsonValue,
         includeInSearch: true,
         createdById: userId,
+        ...(privateAudience ? privatePageCreateData(privateAudience, userId, userId) : {}),
       },
       select: { id: true },
     });

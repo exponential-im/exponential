@@ -931,6 +931,116 @@ describe("ceremony router", () => {
     });
   });
 
+  describe("update on a private ceremony", () => {
+    const OWNER = "owner-1";
+    const base = {
+      id: "cer-1",
+      workspaceId: WORKSPACE_ID,
+      name: "1:1",
+      slug: "one-on-one",
+      teamId: null,
+      isOneOff: false,
+      isActive: true,
+      durationMinutes: 30,
+      leadTimeHours: 24,
+      agendaTemplate: [],
+      ...cadence,
+    };
+
+    /** Wire the reads `applyCeremonyPageAccess` makes: one occurrence with a notes page. */
+    function withOnePage(ceremony: Record<string, unknown>) {
+      db.ceremony.findUnique.mockResolvedValue(ceremony as never);
+      db.ceremonyOccurrence.findMany.mockResolvedValue([{ notesPageId: "page-1", agenda: null }] as never);
+      db.knowledgePage.findMany.mockResolvedValue([{ id: "page-1", createdById: OWNER }] as never);
+      db.knowledgePage.updateMany.mockResolvedValue({ count: 1 });
+      db.knowledgePageMember.createMany.mockResolvedValue({ count: 1 });
+      db.knowledgePageMember.deleteMany.mockResolvedValue({ count: 1 });
+    }
+
+    it("refuses a participant change by anyone but the owner, workspace admins included", async () => {
+      withWorkspaceRole(db, "admin");
+      db.ceremony.findFirst.mockResolvedValue({ ...base, ownerId: OWNER, privateToParticipants: true } as never);
+      db.ceremonyParticipant.findMany.mockResolvedValue([{ userId: "p-1" }] as never);
+
+      await expect(
+        caller(db).ceremony.update({ workspaceId: WORKSPACE_ID, id: "cer-1", participantUserIds: ["p-1", USER_ID] }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(db.ceremony.update).not.toHaveBeenCalled();
+    });
+
+    it("refuses turning it on by anyone but the owner", async () => {
+      withWorkspaceRole(db, "member");
+      db.ceremony.findFirst.mockResolvedValue({ ...base, ownerId: OWNER, privateToParticipants: false } as never);
+      db.ceremonyParticipant.findMany.mockResolvedValue([] as never);
+
+      await expect(
+        caller(db).ceremony.update({ workspaceId: WORKSPACE_ID, id: "cer-1", privateToParticipants: true }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(db.ceremony.update).not.toHaveBeenCalled();
+    });
+
+    it("lets a non-owner save other fields when the drawer resends the same people", async () => {
+      withWorkspaceRole(db, "member");
+      withAgendaTransactionMock(db);
+      const existing = { ...base, ownerId: OWNER, privateToParticipants: true };
+      db.ceremony.findFirst.mockResolvedValue(existing as never);
+      db.ceremonyParticipant.findMany.mockResolvedValue([{ userId: "p-1" }] as never);
+      db.ceremony.update.mockResolvedValue({ ...existing, name: "Weekly 1:1" } as never);
+
+      await caller(db).ceremony.update({
+        workspaceId: WORKSPACE_ID,
+        id: "cer-1",
+        name: "Weekly 1:1",
+        ownerId: OWNER,
+        participantUserIds: ["p-1"],
+        privateToParticipants: true,
+      });
+
+      expect(db.ceremony.update).toHaveBeenCalled();
+      expect(db.knowledgePage.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("when the owner turns it on, makes the pages invite-only and grants the participants", async () => {
+      withWorkspaceRole(db, "member");
+      withAgendaTransactionMock(db);
+      const existing = { ...base, ownerId: USER_ID, privateToParticipants: false };
+      db.ceremony.findFirst.mockResolvedValue(existing as never);
+      db.ceremonyParticipant.findMany.mockResolvedValue([{ userId: "p-1" }] as never);
+      db.ceremony.update.mockResolvedValue({ ...existing, privateToParticipants: true } as never);
+      withOnePage({ ...existing, privateToParticipants: true, participants: [{ userId: "p-1" }] });
+      db.knowledgePage.findMany.mockResolvedValue([{ id: "page-1", createdById: USER_ID }] as never);
+
+      await caller(db).ceremony.update({ workspaceId: WORKSPACE_ID, id: "cer-1", privateToParticipants: true });
+
+      expect(db.knowledgePage.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ["page-1"] } },
+        data: { isInviteOnly: true },
+      });
+      // The owner created the page and needs no grant; the participant gets one.
+      expect(db.knowledgePageMember.createMany).toHaveBeenCalledWith({
+        data: [{ pageId: "page-1", userId: "p-1", role: "editor", invitedById: USER_ID }],
+        skipDuplicates: true,
+      });
+      expect(db.knowledgePageMember.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("when the owner removes a participant, removes that person's grants", async () => {
+      withWorkspaceRole(db, "member");
+      withAgendaTransactionMock(db);
+      const existing = { ...base, ownerId: USER_ID, privateToParticipants: true };
+      db.ceremony.findFirst.mockResolvedValue(existing as never);
+      db.ceremonyParticipant.findMany.mockResolvedValue([{ userId: "p-1" }, { userId: "p-2" }] as never);
+      db.ceremony.update.mockResolvedValue(existing as never);
+      withOnePage({ ...existing, participants: [{ userId: "p-1" }] });
+
+      await caller(db).ceremony.update({ workspaceId: WORKSPACE_ID, id: "cer-1", participantUserIds: ["p-1"] });
+
+      expect(db.knowledgePageMember.deleteMany).toHaveBeenCalledWith({
+        where: { pageId: { in: ["page-1"] }, userId: { in: ["p-2"] } },
+      });
+    });
+  });
+
   describe("getOccurrence sent status", () => {
     it("reports an agenda regenerated after it was sent, and how many people the send reached", async () => {
       withWorkspaceRole(db, "member");

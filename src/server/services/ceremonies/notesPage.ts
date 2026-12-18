@@ -10,6 +10,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import type { JSONContent } from "@tiptap/core";
 import { recordPageRevision } from "~/server/services/pages/revisions";
 import { syncPageLinks } from "~/server/services/pages/page-links";
+import { privatePageCreateData } from "./pageAccess";
 
 export interface NotesPageOccurrence {
   id: string;
@@ -23,6 +24,12 @@ export interface NotesPageCeremony {
   /** The page is owned by the ceremony owner, whoever triggered generation. */
   ownerId: string;
   projects: { projectId: string }[];
+  /**
+   * Set when the ceremony is private to participants (`pageAccess.ts`): the
+   * page is created invite-only, shared with these people. Null or absent:
+   * it follows its placement.
+   */
+  privateAudience?: string[] | null;
 }
 
 export interface EnsureNotesPageOptions {
@@ -93,6 +100,11 @@ export async function ensureOccurrenceNotesPage(
         createdById: ceremony.ownerId,
         includeInSearch: true,
         ...(opts.seed ? { bodyDoc: opts.seed.bodyDoc, body: opts.seed.body } : {}),
+        // Private from the first write: there is no moment where the
+        // ceremony's project or workspace can open it.
+        ...(ceremony.privateAudience
+          ? privatePageCreateData(ceremony.privateAudience, ceremony.ownerId, null)
+          : {}),
       },
       select: { id: true },
     });

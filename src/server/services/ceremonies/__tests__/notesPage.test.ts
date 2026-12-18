@@ -31,6 +31,25 @@ const ceremony = {
 };
 
 describe("ensureOccurrenceNotesPage", () => {
+  it("creates the page invite-only, shared with the audience, when the ceremony is private", async () => {
+    const db = mockDb();
+    db.ceremonyOccurrence.findUnique.mockResolvedValue({ notesPageId: null } as never);
+    db.knowledgePage.create.mockResolvedValue({ id: "page-1" } as never);
+    db.ceremonyOccurrence.updateMany.mockResolvedValue({ count: 1 });
+
+    await ensureOccurrenceNotesPage(db, occurrence, { ...ceremony, privateAudience: ["u-owner", "u-a"] });
+
+    expect(db.knowledgePage.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          createdById: "u-owner",
+          isInviteOnly: true,
+          members: { create: [{ userId: "u-a", role: "editor", invitedById: null }] },
+        }),
+      }),
+    );
+  });
+
   it("creates the page in the ceremony's project, owned by the ceremony owner, and links it", async () => {
     const db = mockDb();
     db.ceremonyOccurrence.findUnique.mockResolvedValue({ notesPageId: null } as never);
