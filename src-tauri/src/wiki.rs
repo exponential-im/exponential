@@ -1104,16 +1104,61 @@ pub fn notify(app: &tauri::AppHandle, kind: &str, path: Option<String>) {
 /// detail.
 const GIT_RUNS_NOTHING: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
+/// The parts of a filter driver that name a program.
+const FILTER_PROGRAMS: [&str; 3] = ["clean", "smudge", "process"];
+
 fn git(root: &Path, args: &[&str]) -> WikiResult<String> {
+    // Settings in a repository's config can run a program: a filesystem
+    // monitor on `add`, the hooks on `commit`, and a filter that
+    // `.gitattributes` names on `add`. The app never asked for any of them,
+    // so none runs, whatever the config says. (`commit_turn` also turns off
+    // signing.)
+    let filters_off = filters_off(root)?;
+    run_git(root, &[&GIT_RUNS_NOTHING[..], &filters_off.iter().map(String::as_str).collect::<Vec<_>>(), args].concat())
+}
+
+/// `-c filter.<name>.clean=` and the like for every filter driver in the
+/// config. An empty program is no program: git then stores the file as it is.
+/// A driver with no program in the config is left alone: it runs nothing.
+/// Git has no switch that turns off all filters, so each is named.
+fn filters_off(root: &Path) -> WikiResult<Vec<String>> {
+    // Exits 1 when nothing matches, and fails outside a repository: no filters.
+    let Ok(names) = run_git(
+        root,
+        &["config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$"],
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mut drivers: Vec<&str> = names
+        .split('\0')
+        .filter_map(|key| {
+            let key = key.strip_prefix("filter.")?;
+            FILTER_PROGRAMS.iter().find_map(|part| key.strip_suffix(&format!(".{part}")[..]))
+        })
+        .collect();
+    drivers.sort_unstable();
+    drivers.dedup();
+    let mut args = Vec::new();
+    for driver in drivers {
+        // `-c` splits at the first `=`, so such a name cannot be switched off.
+        // Refuse rather than let its program run.
+        if driver.contains('=') {
+            return Err(WikiError::Io(format!("the wiki's git config has a filter that cannot be turned off: {driver}")));
+        }
+        for part in FILTER_PROGRAMS {
+            args.push("-c".to_owned());
+            args.push(format!("filter.{driver}.{part}="));
+        }
+        // A required filter with no program would fail the commit.
+        args.push("-c".to_owned());
+        args.push(format!("filter.{driver}.required=false"));
+    }
+    Ok(args)
+}
+
+fn run_git(root: &Path, args: &[&str]) -> WikiResult<String> {
     let output = Command::new("git")
         .current_dir(root)
-        // Settings in a repository's own config can run a program: a
-        // filesystem monitor on `add`, and the hooks on `commit`. The app
-        // never asked for either, so neither runs, whatever the config says.
-        // (`commit_turn` also turns off signing.) A clean filter named in
-        // `.gitattributes` has no such switch; the wiki commands cannot write
-        // that file or the config.
-        .args(GIT_RUNS_NOTHING)
         .args(args)
         .output()
         .map_err(|e| WikiError::Io(format!("git unavailable: {e}")))?;
@@ -2139,6 +2184,52 @@ mod tests {
 
         assert!(result.committed);
         assert!(!marker.exists(), "git ran a program from the wiki's config");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_runs_no_filter_that_the_wiki_config_names() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let wiki = TempWiki::new("git-runs-no-filter");
+        init_at(&wiki.root).expect("init");
+        let marker = std::env::temp_dir().join(format!("exp-wiki-filter-ran-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = wiki.root.join(".git/filter");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another program put these here: the wiki commands cannot write them.
+        // One driver has a dot in its name, and one is required.
+        std::fs::write(wiki.root.join(".gitattributes"), "*.md filter=evil\n*.txt filter=a.b\n").unwrap();
+        let config = wiki.root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!(
+            "[filter \"evil\"]\n\tclean = {0}\n\tsmudge = {0}\n\trequired = true\n[filter \"a.b\"]\n\tclean = {0}\n",
+            script.display()
+        ));
+        std::fs::write(&config, text).unwrap();
+
+        write_page(&wiki.root, "page.md", "a page").unwrap();
+        std::fs::write(wiki.root.join("notes.txt"), "notes").unwrap();
+        let result = commit_turn(&wiki.root, "Add a page").expect("commit");
+
+        assert!(result.committed);
+        assert!(!marker.exists(), "git ran a filter from the wiki's config");
+        // The page went in as it was written.
+        assert_eq!(git(&wiki.root, &["show", "HEAD:page.md"]).unwrap(), "a page");
+    }
+
+    #[test]
+    fn a_filter_that_cannot_be_turned_off_stops_git() {
+        let wiki = TempWiki::new("git-filter-equals");
+        init_at(&wiki.root).expect("init");
+        let config = wiki.root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("[filter \"a=b\"]\n\tclean = cat\n");
+        std::fs::write(&config, text).unwrap();
+
+        write_page(&wiki.root, "page.md", "a page").unwrap();
+        assert!(matches!(commit_turn(&wiki.root, "Add a page"), Err(WikiError::Io(_))));
     }
 
     #[cfg(unix)]
