@@ -6,7 +6,7 @@ vi.mock("~/server/services/actions/comments", () => ({ createActionComment: vi.f
 const followUpMock = vi.hoisted(() => vi.fn());
 vi.mock("~/server/services/matrixRoomRelay/followUpRun", () => ({ startRoomFollowUpRun: followUpMock }));
 vi.mock("~/server/services/matrixRoomRelay/outbox", () => ({ recordRoomRunChange: vi.fn() }));
-vi.mock("../events", () => ({ appendRunEvent: vi.fn() }));
+vi.mock("../events", () => ({ tryAppendRunEvent: vi.fn() }));
 
 import { mockDeep } from "vitest-mock-extended";
 import type { PrismaClient } from "@prisma/client";

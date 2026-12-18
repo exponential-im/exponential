@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { createActionComment } from "~/server/services/actions/comments";
 import { startRoomFollowUpRun } from "~/server/services/matrixRoomRelay/followUpRun";
 import { recordRoomRunChange } from "~/server/services/matrixRoomRelay/outbox";
-import { appendRunEvent } from "./events";
+import { tryAppendRunEvent } from "./events";
 
 /** What a run needs to ask its question: who assigned it, and whose agent it is. */
 export interface QuestionRun {
@@ -74,7 +74,9 @@ export async function postRunQuestion(
     authorId: input.authorId,
     content: `@[${mentionLabel(recipient.name)}](${recipient.id}) ${input.question}`,
   });
-  await appendRunEvent(db, {
+  // The row is parked and the mention is posted: a lost transcript entry must
+  // not skip the Room thread, the follow-up run or the caller's usage record.
+  await tryAppendRunEvent(db, {
     runId: input.run.id,
     kind: "tool_call",
     payload: {
