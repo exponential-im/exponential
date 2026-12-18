@@ -1,17 +1,24 @@
 import { z } from "zod";
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
+import { assertHumanPrincipal, createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import {
   buildActionAccessWhere,
+  buildDecisionAccessWhereAcrossWorkspaces,
   buildKnowledgePageAccessWhere,
   buildProjectAccessWhere,
   buildTranscriptionAccessWhere,
   buildWorkspaceAccessWhere,
   buildWorkspaceVisibilityWhere,
+  buildWorkspaceWriteWhere,
   getWorkspaceMembership,
   isWorkspaceGuest,
 } from "~/server/services/access";
 import { stripHtml } from "~/lib/utils";
+import { PILLAR_CATEGORY } from "~/types/tag";
+import { pillarPath } from "~/lib/pillars/pillarPath";
+import { decisionPath, formatDecisionLabel, parseDecisionLabel } from "~/lib/decision-label";
+import { CRM_CONTACT_TYPE_TRIGGER } from "~/server/services/crm/automation/triggerResolver";
+import { resolveResourceScope, visibleResourceRows } from "~/server/api/routers/resource";
 import { ticketUrlId } from "~/lib/fun-ids";
 import { searchTicketsIdFirst } from "~/plugins/product/server/services/ticketTextSearch";
 import { getKnowledgeService } from "~/server/services/KnowledgeService";
@@ -43,7 +50,21 @@ export interface SearchResult {
     | "ceremony"
     | "contact"
     | "organization"
-    | "product";
+    | "product"
+    | "decision"
+    | "adr"
+    | "pillar"
+    | "insight"
+    | "research"
+    | "retrospective"
+    | "scope"
+    | "resource"
+    | "deal"
+    | "crmList"
+    | "automation"
+    | "form"
+    | "team"
+    | "person";
   id: string;
   title: string;
   subtitle: string | null;
@@ -64,6 +85,10 @@ type SearchArgs = {
   q: string;
   workspaceId?: string;
   limit: number;
+  /** A person signed in as themselves, not an agent (the humanOnlyProcedure gate). */
+  isPerson: boolean;
+  /** The Resource rows the caller may read (resource.list's rule). */
+  resourceRows: () => Promise<Prisma.ResourceWhereInput>;
 };
 
 const insensitive = (q: string) => ({ contains: q, mode: "insensitive" as const });
@@ -584,6 +609,456 @@ async function searchProducts({ db, userId, q, workspaceId, limit }: SearchArgs)
   }));
 }
 
+/** The first line of a long text, cut to a length a result row can show. */
+function oneLine(text: string, max = 120): string {
+  const line = text.trim().split("\n")[0]?.trim() ?? "";
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+// Mirrors decision.list (buildDecisionAccessWhere): confirmed Decisions only,
+// visible through the meeting, the project or the workspace. Matches the
+// title, the statement (older rows have no title) and a `D-0042` label.
+async function searchDecisions({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const number = parseDecisionLabel(q);
+  const decisions = await db.decision.findMany({
+    where: {
+      AND: [
+        buildDecisionAccessWhereAcrossWorkspaces(userId),
+        ...(workspaceId ? [{ workspaceId }] : []),
+        {
+          OR: [
+            { title: insensitive(q) },
+            { statement: insensitive(q) },
+            ...(number !== null ? [{ number }] : []),
+          ],
+        },
+      ],
+    },
+    select: {
+      id: true,
+      number: true,
+      title: true,
+      statement: true,
+      status: true,
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: limit,
+  });
+  return decisions.map((d) => ({
+    type: "decision",
+    id: d.id,
+    title: d.title ?? oneLine(d.statement),
+    subtitle: `${formatDecisionLabel(d.number)} ${d.status}`,
+    workspace: d.workspace,
+    url: decisionPath(d.workspace.slug, d.number),
+  }));
+}
+
+// Mirrors adr.list: a person only (never an agent), with edit rights in the
+// workspace, and only ADRs of repositories enrolled in ADR sync.
+async function searchAdrs({ db, userId, q, workspaceId, limit, isPerson }: SearchArgs): Promise<SearchResult[]> {
+  if (!isPerson) return [];
+  const adrs = await db.adrDocument.findMany({
+    where: {
+      deletedAt: null,
+      title: insensitive(q),
+      repository: {
+        ...(workspaceId ? { workspaceId } : {}),
+        workspace: buildWorkspaceWriteWhere(userId),
+        adrSyncConfigs: { some: {} },
+      },
+    },
+    select: {
+      id: true,
+      title: true,
+      number: true,
+      status: true,
+      repository: { select: { workspace: { select: { id: true, slug: true, name: true } } } },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: limit,
+  });
+  return adrs.map((a) => ({
+    type: "adr",
+    id: a.id,
+    title: a.title,
+    subtitle: `${a.number !== null ? `ADR-${String(a.number).padStart(4, "0")} ` : ""}${a.status}`,
+    workspace: a.repository.workspace,
+    url: `/w/${a.repository.workspace.slug}/decisions/${a.id}`,
+  }));
+}
+
+// Mirrors pillar.list: workspace membership (direct or team-based), active
+// Pillars only.
+async function searchPillars({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const pillars = await db.tag.findMany({
+    where: {
+      category: PILLAR_CATEGORY,
+      archivedAt: null,
+      ...(workspaceId ? { workspaceId } : {}),
+      workspace: { is: buildWorkspaceAccessWhere(userId) },
+      name: insensitive(q),
+    },
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { name: "asc" },
+    take: limit,
+  });
+  return pillars.map((p) => ({
+    type: "pillar",
+    id: p.id,
+    title: p.name,
+    subtitle: null,
+    workspace: p.workspace,
+    url: p.workspace ? pillarPath(p.workspace.slug, p) : null,
+  }));
+}
+
+// Same workspace-membership-via-product gate as tickets (insight.list's
+// loadProductWithAccess). Duplicates defer to their canonical insight, as in
+// the list.
+async function searchInsights({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const insights = await db.insight.findMany({
+    where: {
+      product: {
+        ...(workspaceId ? { workspaceId } : {}),
+        workspace: { is: buildWorkspaceAccessWhere(userId) },
+      },
+      duplicateOfId: null,
+      title: insensitive(q),
+    },
+    select: {
+      id: true,
+      title: true,
+      type: true,
+      status: true,
+      product: {
+        select: { slug: true, workspace: { select: { id: true, slug: true, name: true } } },
+      },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: limit,
+  });
+  return insights.map((i) => ({
+    type: "insight",
+    id: i.id,
+    title: i.title,
+    subtitle: `${i.type} ${i.status}`,
+    workspace: i.product.workspace,
+    url: `/w/${i.product.workspace.slug}/products/${i.product.slug}/insights/${i.id}`,
+  }));
+}
+
+// Same gate as insights (research.list's loadProductWithAccess).
+async function searchResearch({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const research = await db.research.findMany({
+    where: {
+      product: {
+        ...(workspaceId ? { workspaceId } : {}),
+        workspace: { is: buildWorkspaceAccessWhere(userId) },
+      },
+      title: insensitive(q),
+    },
+    select: {
+      id: true,
+      title: true,
+      type: true,
+      product: {
+        select: { slug: true, workspace: { select: { id: true, slug: true, name: true } } },
+      },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: limit,
+  });
+  return research.map((r) => ({
+    type: "research",
+    id: r.id,
+    title: r.title,
+    subtitle: r.type,
+    workspace: r.product.workspace,
+    url: `/w/${r.product.workspace.slug}/products/${r.product.slug}/research/${r.id}`,
+  }));
+}
+
+// Mirrors retrospective.list's assertWorkspaceAccess gate (direct or
+// team-based workspace membership).
+async function searchRetrospectives({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const retros = await db.retrospective.findMany({
+    where: {
+      ...(workspaceId ? { workspaceId } : {}),
+      workspace: { is: buildWorkspaceAccessWhere(userId) },
+      title: insensitive(q),
+    },
+    select: {
+      id: true,
+      title: true,
+      workspace: { select: { id: true, slug: true, name: true } },
+      product: { select: { slug: true } },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: limit,
+  });
+  return retros.map((r) => ({
+    type: "retrospective",
+    id: r.id,
+    title: r.title,
+    subtitle: null,
+    workspace: r.workspace,
+    // The detail route is product-nested, so a retrospective with no product
+    // stays unlinked, like an epic or a cycle with none.
+    url: r.product
+      ? `/w/${r.workspace.slug}/products/${r.product.slug}/retrospectives/${r.id}`
+      : null,
+  }));
+}
+
+// Same gate as features: a scope is read through its feature's product. A
+// scope has no name, so the match is on its description and the row names
+// the feature and version it belongs to.
+async function searchScopes({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const scopes = await db.featureScope.findMany({
+    where: {
+      feature: {
+        product: {
+          ...(workspaceId ? { workspaceId } : {}),
+          workspace: { is: buildWorkspaceAccessWhere(userId) },
+        },
+      },
+      description: insensitive(q),
+    },
+    select: {
+      id: true,
+      version: true,
+      description: true,
+      feature: {
+        select: {
+          id: true,
+          name: true,
+          product: {
+            select: { slug: true, workspace: { select: { id: true, slug: true, name: true } } },
+          },
+        },
+      },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: limit,
+  });
+  return scopes.map((s) => ({
+    type: "scope",
+    id: s.id,
+    title: oneLine(s.description),
+    subtitle: `${s.feature.name} ${s.version}`,
+    workspace: s.feature.product.workspace,
+    url: `/w/${s.feature.product.workspace.slug}/products/${s.feature.product.slug}/features/${s.feature.id}/scopes/${s.id}`,
+  }));
+}
+
+// Mirrors resource.list: the caller's own Resources, and for a person the
+// ones filed under Projects they are in (ADR-0082); an agent reaches only its
+// owner's rows in its delegated workspaces (ADR-0079). Unarchived only. As in
+// the list, a workspace-scoped search keeps the caller's workspace-less rows.
+async function searchResources({ db, q, workspaceId, limit, resourceRows }: SearchArgs): Promise<SearchResult[]> {
+  const resources = await db.resource.findMany({
+    where: {
+      AND: [
+        await resourceRows(),
+        ...(workspaceId ? [{ OR: [{ workspaceId }, { workspaceId: null }] }] : []),
+        { archivedAt: null, title: insensitive(q) },
+      ],
+    },
+    select: {
+      id: true,
+      title: true,
+      contentType: true,
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: limit,
+  });
+  return resources.map((r) => ({
+    type: "resource",
+    id: r.id,
+    title: r.title,
+    subtitle: r.contentType,
+    workspace: r.workspace,
+    url: r.workspace ? `/w/${r.workspace.slug}/knowledge-base/${r.id}` : `/knowledge-base/${r.id}`,
+  }));
+}
+
+// Mirrors pipeline.getDeals (requireProjectAccess "view"): a deal is read
+// through its pipeline project.
+async function searchDeals({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const deals = await db.deal.findMany({
+    where: {
+      ...(workspaceId ? { workspaceId } : {}),
+      project: buildProjectAccessWhere(userId),
+      title: insensitive(q),
+    },
+    select: {
+      id: true,
+      title: true,
+      projectId: true,
+      stage: { select: { name: true } },
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { updatedAt: "desc" },
+    take: limit,
+  });
+  return deals.map((d) => ({
+    type: "deal",
+    id: d.id,
+    title: d.title,
+    subtitle: d.stage.name,
+    workspace: d.workspace,
+    url: `/w/${d.workspace.slug}/crm/pipeline?pipeline=${d.projectId}&deal=${d.id}`,
+  }));
+}
+
+// Mirrors collection.list (requireWorkspaceMembership "view": direct or
+// team-based workspace membership).
+async function searchCrmLists({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const lists = await db.collection.findMany({
+    where: {
+      ...(workspaceId ? { workspaceId } : {}),
+      workspace: { is: buildWorkspaceAccessWhere(userId) },
+      name: insensitive(q),
+    },
+    select: {
+      id: true,
+      name: true,
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { name: "asc" },
+    take: limit,
+  });
+  return lists.map((l) => ({
+    type: "crmList",
+    id: l.id,
+    title: l.name,
+    subtitle: null,
+    workspace: l.workspace,
+    url: `/w/${l.workspace.slug}/crm/lists/${l.id}`,
+  }));
+}
+
+// Mirrors crmAutomation.list: DIRECT workspace membership only, CRM
+// automations only (other workflow definitions have no page here).
+async function searchAutomations({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const automations = await db.workflowDefinition.findMany({
+    where: {
+      ...(workspaceId ? { workspaceId } : {}),
+      workspace: { members: { some: { userId } } },
+      triggerType: CRM_CONTACT_TYPE_TRIGGER,
+      name: insensitive(q),
+    },
+    select: {
+      id: true,
+      name: true,
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { name: "asc" },
+    take: limit,
+  });
+  return automations.map((a) => ({
+    type: "automation",
+    id: a.id,
+    title: a.name,
+    subtitle: null,
+    workspace: a.workspace,
+    url: `/w/${a.workspace.slug}/crm/automations/${a.id}`,
+  }));
+}
+
+// Mirrors form.list: DIRECT workspace membership only.
+async function searchForms({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const forms = await db.form.findMany({
+    where: {
+      ...(workspaceId ? { workspaceId } : {}),
+      workspace: { members: { some: { userId } } },
+      name: insensitive(q),
+    },
+    select: {
+      id: true,
+      name: true,
+      isActive: true,
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { name: "asc" },
+    take: limit,
+  });
+  return forms.map((f) => ({
+    type: "form",
+    id: f.id,
+    title: f.name,
+    subtitle: f.isActive ? "Active" : "Inactive",
+    workspace: f.workspace,
+    url: `/w/${f.workspace.slug}/crm/forms/${f.id}`,
+  }));
+}
+
+// Mirrors team.list: only the teams the caller is a member of.
+async function searchTeams({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const teams = await db.team.findMany({
+    where: {
+      members: { some: { userId } },
+      ...(workspaceId ? { workspaceId } : {}),
+      name: insensitive(q),
+    },
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      workspace: { select: { id: true, slug: true, name: true } },
+    },
+    orderBy: { name: "asc" },
+    take: limit,
+  });
+  return teams.map((t) => ({
+    type: "team",
+    id: t.id,
+    title: t.name,
+    subtitle: null,
+    workspace: t.workspace,
+    url: `/teams/${t.slug}`,
+  }));
+}
+
+// Mirrors the Person page's first rule (resolvePersonScope): someone who
+// belongs, directly or through a team, to a workspace the caller belongs to.
+// Narrower than the page on purpose: a departed teammate the page still
+// shows through their old activity is not listed here. Matches the name only,
+// never the email.
+async function searchPeople({ db, userId, q, workspaceId, limit }: SearchArgs): Promise<SearchResult[]> {
+  const shared: Prisma.WorkspaceWhereInput = {
+    AND: [buildWorkspaceAccessWhere(userId), ...(workspaceId ? [{ id: workspaceId }] : [])],
+  };
+  const people = await db.user.findMany({
+    where: {
+      name: insensitive(q),
+      OR: [
+        { workspaceMemberships: { some: { workspace: shared } } },
+        { teams: { some: { team: { workspace: { is: shared } } } } },
+      ],
+    },
+    select: { id: true, name: true, handle: true, isAgent: true },
+    orderBy: { name: "asc" },
+    take: limit,
+  });
+  return people.map((p) => ({
+    type: "person",
+    id: p.id,
+    title: p.name ?? "Unnamed person",
+    subtitle: p.isAgent ? "Agent" : null,
+    workspace: null,
+    url: `/people/${p.handle ?? p.id}`,
+  }));
+}
+
 /** One Knowledge Base hit: the best-matching chunk of one indexed source. */
 export interface KnowledgeSearchResult {
   sourceType: "transcription" | "resource" | "document" | "page";
@@ -642,6 +1117,11 @@ export const searchRouter = createTRPCRouter({
       q: input.query,
       workspaceId: input.workspaceId,
       limit: input.limit,
+      isPerson: await assertHumanPrincipal(ctx).then(
+        () => true,
+        () => false,
+      ),
+      resourceRows: async () => visibleResourceRows(ctx.db, await resolveResourceScope(ctx)),
     };
 
     const groups = await Promise.all([
@@ -660,6 +1140,20 @@ export const searchRouter = createTRPCRouter({
       searchContacts(args),
       searchOrganizations(args),
       searchProducts(args),
+      searchDecisions(args),
+      searchAdrs(args),
+      searchPillars(args),
+      searchInsights(args),
+      searchResearch(args),
+      searchRetrospectives(args),
+      searchScopes(args),
+      searchResources(args),
+      searchDeals(args),
+      searchCrmLists(args),
+      searchAutomations(args),
+      searchForms(args),
+      searchTeams(args),
+      searchPeople(args),
     ]);
 
     return {

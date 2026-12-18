@@ -26,10 +26,13 @@ function PipelineBoard() {
   const { workspace, workspaceId } = useWorkspace();
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
-  const [selectedDealId, setSelectedDealId] = useState<string | null>(null);
   // `?pipeline=<id>` pre-selects a pipeline (deep links from a key result's
   // "Executing work" list); otherwise the first pipeline wins below.
+  // `?deal=<id>` opens that deal's drawer (deep links from Cmd+K search).
   const searchParams = useSearchParams();
+  const [selectedDealId, setSelectedDealId] = useState<string | null>(
+    () => searchParams.get("deal"),
+  );
   const [selectedPipelineId, setSelectedPipelineId] = useState<string | null>(
     () => searchParams.get("pipeline"),
   );

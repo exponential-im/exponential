@@ -41,6 +41,20 @@ import {
   IconNotebook,
   IconLink,
   IconCalendarClock,
+  IconGavel,
+  IconFileText,
+  IconCompass,
+  IconMessage2,
+  IconMicroscope,
+  IconHistory,
+  IconVersions,
+  IconBookmark,
+  IconCurrencyDollar,
+  IconList,
+  IconSettingsAutomation,
+  IconForms,
+  IconUsersGroup,
+  IconUserCircle,
 } from '@tabler/icons-react';
 import { api } from '~/trpc/react';
 import type { RouterOutputs } from '~/trpc/react';
@@ -110,19 +124,33 @@ const RESULT_SECTIONS: { type: SearchType; label: string; icon: React.ElementTyp
   { type: 'goal', label: 'Goals', icon: IconTarget },
   { type: 'keyResult', label: 'Key results', icon: IconTrophy },
   { type: 'feature', label: 'Features', icon: IconBulb },
+  { type: 'scope', label: 'Scopes', icon: IconVersions },
   { type: 'product', label: 'Products', icon: IconLayoutGrid },
+  { type: 'pillar', label: 'Pillars', icon: IconCompass },
+  { type: 'decision', label: 'Decisions', icon: IconGavel },
+  { type: 'adr', label: 'ADRs', icon: IconFileText },
+  { type: 'insight', label: 'Insights', icon: IconMessage2 },
+  { type: 'research', label: 'Research', icon: IconMicroscope },
+  { type: 'retrospective', label: 'Retrospectives', icon: IconHistory },
   { type: 'page', label: 'Pages', icon: IconBook2 },
+  { type: 'resource', label: 'Resources', icon: IconBookmark },
   { type: 'meeting', label: 'Meetings', icon: IconCalendarEvent },
   { type: 'ceremony', label: 'Ceremonies', icon: IconCalendarRepeat },
   { type: 'contact', label: 'Contacts', icon: IconUser },
   { type: 'organization', label: 'Organizations', icon: IconBuilding },
+  { type: 'deal', label: 'Deals', icon: IconCurrencyDollar },
+  { type: 'crmList', label: 'Lists', icon: IconList },
+  { type: 'form', label: 'Forms', icon: IconForms },
+  { type: 'automation', label: 'Automations', icon: IconSettingsAutomation },
+  { type: 'team', label: 'Teams', icon: IconUsersGroup },
+  { type: 'person', label: 'People', icon: IconUserCircle },
 ];
 
 // Which entity types each filter chip keeps. `all` keeps everything.
 const MODE_TYPES: Record<Exclude<Mode, 'ai'>, SearchType[] | null> = {
   all: null,
   tasks: ['action', 'ticket', 'epic'],
-  projects: ['project', 'product'],
+  projects: ['project', 'product', 'pillar'],
   goals: ['goal', 'keyResult'],
 };
 
