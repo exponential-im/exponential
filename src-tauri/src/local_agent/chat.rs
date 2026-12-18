@@ -53,8 +53,9 @@ const MAX_ID_CHARS: usize = 200;
 const WIKI_RULE: &str = "\
 # The owner's wiki
 
-You can read your owner's local wiki with the tools wiki_list_pages, wiki_search and wiki_read_page. It is a folder \
-of private notes on this device. Look in it when it can help you answer.
+If you have the tools wiki_list_pages, wiki_search and wiki_read_page, you can read your owner's local wiki. It is a \
+folder of private notes on this device. Look in it when it can help you answer. If the tools are missing and the \
+answer needs the wiki, say that you cannot reach it now.
 
 You can also change it with wiki_write_page, wiki_rename_page and wiki_delete_page. Do that when your owner asks for \
 it, or tells you something that they clearly want to keep. Read the page schema.md before you write: it says how your \
@@ -176,8 +177,11 @@ pub struct ChatPayload {
 }
 
 impl ChatEvent {
-    fn of(event: AgentEvent, key_id: &str) -> Self {
-        match event {
+    /// `None` for a notice: in a conversation the owner reads the answer as it
+    /// comes, and the session is told to say itself when the wiki tools are
+    /// missing. The shell's log keeps the notice.
+    fn of(event: AgentEvent, key_id: &str) -> Option<Self> {
+        Some(match event {
             AgentEvent::Text(text) => Self::Text { text },
             AgentEvent::ToolCall { id, server, tool, input } => Self::ToolCall { id, server, tool, input },
             AgentEvent::ToolResult { call_id, output, is_error } => {
@@ -193,7 +197,8 @@ impl ChatEvent {
             },
             AgentEvent::Error(message) => Self::Error { message },
             AgentEvent::SessionGone => Self::Error { message: "the session did not start".to_owned() },
-        }
+            AgentEvent::Notice(_) => return None,
+        })
     }
 }
 
@@ -395,7 +400,9 @@ fn watch_session(
                     }
                     _ => {}
                 }
-                emit(ChatEvent::of(event, context.key_id));
+                if let Some(event) = ChatEvent::of(event, context.key_id) {
+                    emit(event);
+                }
             }
             Next::Idle if context.clock.now().duration_since(last_sign_of_life) >= SILENCE_LIMIT => {
                 session.stop();
@@ -966,7 +973,8 @@ mod tests {
                 usage: Usage { input_tokens: Some(3), output_tokens: Some(2), cost_usd: Some(0.1) },
             },
             "key_1",
-        );
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_value(ChatPayload { turn_id: "turn_1".to_owned(), event: done }).unwrap(),
             serde_json::json!({
@@ -987,6 +995,8 @@ mod tests {
             serde_json::json!({ "type": "tool_result", "callId": "c", "error": null })
         );
         assert_eq!(serde_json::to_value(ChatEvent::Closed).unwrap(), serde_json::json!({ "type": "closed" }));
+        // The page reads no notices: the bridge stays as it is.
+        assert!(ChatEvent::of(AgentEvent::Notice("The wiki tools are not available.".to_owned()), "key_1").is_none());
     }
 
     /// The page's transport is tested against this same file

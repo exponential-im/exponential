@@ -172,6 +172,8 @@ fn translate(event: &AgentEvent) -> Option<(&'static str, Value)> {
             Some(("error", json!({ "message": clip(output, MAX_TOOL_CHARS) })))
         }
         AgentEvent::Error(message) => Some(("error", json!({ "message": clip(message, MAX_TEXT_CHARS) }))),
+        // The transcript shows a `log` event's text as it is.
+        AgentEvent::Notice(notice) => Some(("log", json!({ "text": clip(notice, MAX_TEXT_CHARS) }))),
         AgentEvent::Done { .. } | AgentEvent::SessionGone => None,
     }
 }
@@ -213,18 +215,21 @@ mod tests {
                 AgentEvent::ToolCall { id: None, server: None, tool: "WebSearch".to_owned(), input: json!({ "query": "x" }) },
                 AgentEvent::ToolResult { call_id: None, output: "no such page".to_owned(), is_error: true },
                 AgentEvent::Error("Not signed in".to_owned()),
+                AgentEvent::Notice("The wiki tools are not available.".to_owned()),
                 AgentEvent::Done { session_id: None, model: None, result: None, usage: Usage::default() },
             ],
             1,
         );
         let batch = log.next_batch();
 
-        assert_eq!(batch.len(), 4, "the end of the turn is not a transcript entry");
+        assert_eq!(batch.len(), 5, "the end of the turn is not a transcript entry");
         assert_eq!((batch[0].kind, &batch[0].payload), ("text", &json!({ "text": "Looking." })));
         assert_eq!(batch[1].kind, "tool_call");
         assert_eq!(batch[1].payload, json!({ "tool": "WebSearch", "input": r#"{"query":"x"}"# }));
         assert_eq!((batch[2].kind, &batch[2].payload), ("error", &json!({ "message": "no such page" })));
         assert_eq!((batch[3].kind, &batch[3].payload), ("error", &json!({ "message": "Not signed in" })));
+        // A notice is the shell's own line: not the session's words, not a failure.
+        assert_eq!((batch[4].kind, &batch[4].payload), ("log", &json!({ "text": "The wiki tools are not available." })));
     }
 
     #[test]

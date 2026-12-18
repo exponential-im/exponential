@@ -147,6 +147,9 @@ pub enum AgentEvent {
         usage: Usage,
     },
     Error(String),
+    /// Something the owner should know about the session, in the shell's own
+    /// words. It is not the session's text, and the turn goes on.
+    Notice(String),
     /// The CLI has no session with the id it was to resume. The turn did not
     /// run, and nothing follows.
     SessionGone,

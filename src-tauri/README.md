@@ -190,8 +190,15 @@ device without a wiki folder gets no wiki tools, and a session never creates one
   changed in the folder by then.
 - The transcript that a run sends to the app names the page that was read. It
   never carries the text of the tool's answer (`src/local_agent/events.rs`).
-- The session is told never to quote the wiki where other people can read it.
-  Nothing enforces that: a comment is not checked for wiki text.
+  Everything else the session writes goes to the app as usual: its own messages
+  while it works, its progress notes, its summary, and what it sends to other
+  tools.
+- The session is told never to quote the wiki in any of those. Nothing enforces
+  that: no text is checked for wiki text.
+- The wiki server is not required. When it does not connect, the session goes
+  on without the wiki tools. A run's transcript then says so, and so does the
+  shell's log. A conversation does not show it: the session is told to say it
+  cannot reach the wiki when the answer needs it.
 - What a session reads goes to the CLI's vendor, as everything in a session does.
 
 To try it against a local app without the window, with a signed-in CLI:
