@@ -30,6 +30,10 @@ agent logged directly skipped that step.
   credential, not by the `source` label, and every agent's decision is labelled `AGENT`. Agent
   principals also cannot move a confirmed decision's status (`setStatus`) or rewrite its statement,
   body or decided date (`update`); they propose the change as a new draft instead.
+- *Added 2026-12-18:* a meeting-less draft that an agent account logged notifies the agent's owner
+  (`decision_draft`). It is still no activity event: the feed has no per-viewer check, the
+  notification pipeline does, and it drops a recipient who cannot confirm the draft. The Decision
+  Log shows the reviewer one line with the number of drafts waiting, and still lists none.
 
 ## Rejected
 

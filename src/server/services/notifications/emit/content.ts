@@ -70,6 +70,14 @@ export function decisionApprovalDedupeKey(subject: {
   return `decision_approval:${subject.kind}:${subject.approverId}:${subject.eventKey}`;
 }
 
+/**
+ * The key of a draft decision's notification, without the recipient: one per
+ * draft per person, and what marks it read once the draft is settled.
+ */
+export function decisionDraftDedupePrefix(decisionId: string): string {
+  return `decision_draft:${decisionId}:`;
+}
+
 export function draftDecisionsDedupePrefix(sessionId: string): string {
   return `meeting_ready:decisions:${sessionId}:`;
 }
@@ -434,6 +442,47 @@ export async function buildContent(
         },
         workspaceId: ws.id,
         dedupeKey: decisionApprovalDedupeKey(input.subject),
+      };
+    }
+    case NOTIFICATION_CATEGORIES.DECISION_DRAFT: {
+      const { decisionId } = input.subject;
+      const decision = await db.decision.findUnique({
+        where: { id: decisionId },
+        select: {
+          id: true,
+          number: true,
+          title: true,
+          statement: true,
+          status: true,
+          reviewState: true,
+          createdBy: { select: { name: true } },
+          workspace: { select: { id: true, slug: true, name: true } },
+        },
+      });
+      // Settled between the write and the send: nothing left to review.
+      if (decision?.reviewState !== "DRAFT") return null;
+
+      const label = formatDecisionLabel(decision.number);
+      const agentName = decision.createdBy.name ?? "Your agent";
+      const ws = decision.workspace;
+      return {
+        category: NOTIFICATION_CATEGORIES.DECISION_DRAFT,
+        title:
+          decision.status === "OPEN"
+            ? `${agentName} logged a draft open question for you to review`
+            : `${agentName} logged a draft decision for you to review`,
+        message: `${label} ${decision.title ?? decision.statement}`,
+        // By id: a draft does not resolve by its label until it is confirmed.
+        deeplink: `/w/${ws.slug}/decisions/d/${decision.id}`,
+        metadata: {
+          decisionId,
+          decisionLabel: label,
+          workspaceId: ws.id,
+          workspaceSlug: ws.slug,
+          workspaceName: ws.name,
+        },
+        workspaceId: ws.id,
+        dedupeKey: `${decisionDraftDedupePrefix(decisionId)}${recipientId}`,
       };
     }
     case NOTIFICATION_CATEGORIES.PAGE_SHARED: {

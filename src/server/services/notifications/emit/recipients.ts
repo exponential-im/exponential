@@ -150,6 +150,22 @@ export async function resolveRecipients(
       const isPerson = new Set(people.map((person) => person.id));
       return ids.filter((id) => isPerson.has(id));
     }
+    case NOTIFICATION_CATEGORIES.DECISION_DRAFT: {
+      // Draft decision → the owner of the agent that logged it: the reviewer
+      // the Inbox lists it for (`agentDraftsToReviewWhere`). Nobody once it
+      // is confirmed or rejected, and nobody for a meeting's draft.
+      const draft = await input.db.decision.findUnique({
+        where: { id: input.subject.decisionId },
+        select: {
+          reviewState: true,
+          transcriptionSessionId: true,
+          createdBy: { select: { externalAgentShadow: { select: { ownerId: true } } } },
+        },
+      });
+      if (draft?.reviewState !== "DRAFT" || draft.transcriptionSessionId) return [];
+      const ownerId = draft.createdBy.externalAgentShadow?.ownerId;
+      return ownerId ? [ownerId] : [];
+    }
     default:
       return Promise.resolve([]);
   }

@@ -28,6 +28,7 @@ const CATEGORY_ORDER = [
   'position_assigned',
   'billing',
   'decision_approval',
+  'decision_draft',
   'project_driver',
 ] as const;
 type Category = (typeof CATEGORY_ORDER)[number];
@@ -50,6 +51,7 @@ const CATEGORY_LABELS: Record<Category, string> = {
   position_assigned: 'Your Assistant given a Position',
   billing: 'Billing and Assistant usage',
   decision_approval: 'Decision approvals',
+  decision_draft: 'Draft decisions from your agents',
   project_driver: 'Project driver',
 };
 

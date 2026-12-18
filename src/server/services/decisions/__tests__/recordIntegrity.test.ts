@@ -22,6 +22,8 @@ vi.mock("~/server/services/access/resolvers/decisionResolver", () => ({
 }));
 const recordActivity = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("~/server/services/activity/recordActivity", () => ({ recordActivity }));
+const notifyDraftDecisionLogged = vi.hoisted(() => vi.fn());
+vi.mock("~/server/services/decisions/draftDecisionNotification", () => ({ notifyDraftDecisionLogged }));
 
 import { confirmDraft, createDecision, setStatus, updateDecision } from "../decisionService";
 
@@ -145,6 +147,20 @@ describe("record integrity: agents cannot move or rewrite a confirmed decision",
       withCreate();
       await create(HUMAN);
       expect(created()).toMatchObject({ reviewState: "CONFIRMED", source: "MANUAL", confirmedById: PERSON_ID });
+    });
+
+    it("a meeting-less draft tells its reviewer; a confirmed decision does not", async () => {
+      withCreate();
+      notifyDraftDecisionLogged.mockClear();
+      await create(AGENT);
+      expect(notifyDraftDecisionLogged).toHaveBeenCalledExactlyOnceWith(db, {
+        decisionId: "dec-4",
+        createdById: AGENT.userId,
+      });
+
+      notifyDraftDecisionLogged.mockClear();
+      await create(HUMAN);
+      expect(notifyDraftDecisionLogged).not.toHaveBeenCalled();
     });
   });
 
