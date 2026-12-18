@@ -1,15 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-  SegmentedControl,
-  Badge,
-  Button,
-  Group,
-  Menu,
-  ActionIcon,
-} from "@mantine/core";
-import { IconPaperclip } from "@tabler/icons-react";
+import { SegmentedControl, Badge, Button, Group, Menu } from "@mantine/core";
 import { CommentInput } from "~/app/_components/shared/CommentInput";
 import { MarkdownInput } from "~/app/_components/shared/MarkdownInput";
 import type { StatusOption } from "./activityTypes";
@@ -111,101 +103,96 @@ export function ActivityComposer({
     );
   }
 
+  // The Comment/Update switch and the status picker ride inside the composer's
+  // frame, above its toolbar, so both modes are one box with the buttons at
+  // the bottom right.
+  const header = (
+    <Group gap="sm">
+      <SegmentedControl
+        size="xs"
+        value={mode}
+        onChange={(val) => setMode(val as "comment" | "update")}
+        data={[
+          { label: "Comment", value: "comment" },
+          { label: "Update", value: "update" },
+        ]}
+      />
+      {mode === "update" && currentStatus && CurrentStatusIcon && (
+        <Menu shadow="md" width={180}>
+          <Menu.Target>
+            <Badge
+              variant="outline"
+              color={currentStatus.mantineColor}
+              leftSection={<CurrentStatusIcon size={14} />}
+              className="cursor-pointer"
+              size="lg"
+            >
+              {currentStatus.label}
+            </Badge>
+          </Menu.Target>
+          <Menu.Dropdown>
+            {statusOptions?.map((opt) => {
+              const OptIcon = opt.icon;
+              return (
+                <Menu.Item
+                  key={opt.key}
+                  leftSection={<OptIcon size={16} style={{ color: opt.color }} />}
+                  onClick={() => setSelectedStatus(opt.key)}
+                >
+                  {opt.label}
+                </Menu.Item>
+              );
+            })}
+          </Menu.Dropdown>
+        </Menu>
+      )}
+    </Group>
+  );
+
   return (
-    <div ref={rootRef} className="rounded-lg border border-border-primary">
-      {/* Top bar: Comment/Update toggle + status dropdown */}
-      <div className="border-b border-border-primary px-4 py-3">
-        <Group gap="sm">
-          <SegmentedControl
-            size="xs"
-            value={mode}
-            onChange={(val) => setMode(val as "comment" | "update")}
-            data={[
-              { label: "Comment", value: "comment" },
-              { label: "Update", value: "update" },
-            ]}
-          />
-          {mode === "update" && currentStatus && CurrentStatusIcon && (
-            <Menu shadow="md" width={180}>
-              <Menu.Target>
-                <Badge
-                  variant="outline"
-                  color={currentStatus.mantineColor}
-                  leftSection={<CurrentStatusIcon size={14} />}
-                  className="cursor-pointer"
-                  size="lg"
-                >
-                  {currentStatus.label}
-                </Badge>
-              </Menu.Target>
-              <Menu.Dropdown>
-                {statusOptions?.map((opt) => {
-                  const OptIcon = opt.icon;
-                  return (
-                    <Menu.Item
-                      key={opt.key}
-                      leftSection={
-                        <OptIcon
-                          size={16}
-                          style={{ color: opt.color }}
-                        />
-                      }
-                      onClick={() => setSelectedStatus(opt.key)}
-                    >
-                      {opt.label}
-                    </Menu.Item>
-                  );
-                })}
-              </Menu.Dropdown>
-            </Menu>
-          )}
-        </Group>
-      </div>
-
-      {/* Content area */}
-      <div className="px-4 pt-3 pb-2">
-        {mode === "comment" ? (
-          <CommentInput
-            onSubmit={onAddComment}
-            isSubmitting={isSubmittingComment}
-            placeholder={commentPlaceholder}
-            mentionCandidates={mentionCandidates}
-            actionId={entityId}
-          />
-        ) : (
-          <>
-            <MarkdownInput
-              value={updateContent}
-              onChange={(value) => setUpdateContent(value)}
-              placeholder={updatePlaceholder}
-              minRows={4}
-              maxRows={8}
-              variant="unstyled"
-              disabled={isSubmittingUpdate}
-              mentionNames={mentionCandidates?.map((c) => c.name)}
-            />
-
-            {/* Bottom bar: attachment + actions */}
-            <div className="border-t border-border-primary pt-3 mt-2">
-              <Group justify="flex-end" gap="sm">
-                <ActionIcon
-                  variant="subtle"
-                  color="gray"
-                  size="md"
-                  className="mr-auto"
-                >
-                  <IconPaperclip size={18} />
-                </ActionIcon>
+    <div ref={rootRef}>
+      {mode === "comment" ? (
+        <CommentInput
+          onSubmit={onAddComment}
+          isSubmitting={isSubmittingComment}
+          placeholder={commentPlaceholder}
+          mentionCandidates={mentionCandidates}
+          actionId={entityId}
+          header={header}
+        />
+      ) : (
+        <div className="mt-2">
+          <MarkdownInput
+            value={updateContent}
+            onChange={(value) => setUpdateContent(value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                handlePostUpdate();
+              }
+            }}
+            placeholder={updatePlaceholder}
+            minRows={4}
+            maxRows={8}
+            disabled={isSubmittingUpdate}
+            mentionNames={mentionCandidates?.map((c) => c.name)}
+            header={header}
+            hint="⌘↵ to post"
+            actions={
+              <>
+                {/* Only with text to clear: a disabled subtle button draws as a grey slab. */}
+                {updateContent && (
+                  <Button
+                    variant="subtle"
+                    color="gray"
+                    size="xs"
+                    onClick={() => setUpdateContent("")}
+                    disabled={isSubmittingUpdate}
+                  >
+                    Clear
+                  </Button>
+                )}
                 <Button
-                  variant="subtle"
-                  size="xs"
-                  onClick={() => setUpdateContent("")}
-                  disabled={isSubmittingUpdate}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  variant="filled"
                   size="xs"
                   color="brand"
                   onClick={handlePostUpdate}
@@ -214,11 +201,11 @@ export function ActivityComposer({
                 >
                   Post update
                 </Button>
-              </Group>
-            </div>
-          </>
-        )}
-      </div>
+              </>
+            }
+          />
+        </div>
+      )}
     </div>
   );
 }

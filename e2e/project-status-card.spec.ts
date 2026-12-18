@@ -61,7 +61,7 @@ test("posts a Project update and shows it at the top of the Status card", async 
   await expect(card.getByText("No update posted yet.", { exact: false })).toBeVisible();
 
   await card.getByRole("button", { name: "Post an update" }).click();
-  await card.locator("label", { hasText: "At risk" }).click();
+  await card.getByRole("radio", { name: "At risk" }).click();
   await card.getByRole("textbox").fill("Waiting on the partner's written yes.");
   await card.getByRole("button", { name: "Post update" }).click();
 

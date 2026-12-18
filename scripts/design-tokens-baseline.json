@@ -103,7 +103,7 @@
   "src/app/_components/wheel-of-life/PriorityGapChart.tsx": 1,
   "src/app/dev/mastra-client-tools/ClientToolsSpike.tsx": 1,
   "src/plugins/okr/client/components/ObjectiveCardV2.tsx": 1,
-  "src/plugins/okr/client/components/OkrDetailDrawer.tsx": 12,
+  "src/plugins/okr/client/components/OkrDetailDrawer.tsx": 11,
   "src/plugins/okr/client/components/OkrObjectivesView.tsx": 2,
   "src/plugins/okr/client/components/OkrTimeline.css": 4,
   "src/styles/auth-surface.css": 9
