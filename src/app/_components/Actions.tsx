@@ -69,6 +69,21 @@ const ACTION_FILTER_CONFIG: FilterBarConfig = {
 
 const RESERVED_FILTER_PARAMS: ReadonlySet<string> = new Set(["tab", "view"]);
 
+/**
+ * The inbox's workspace filter: an action is in the workspace it names, or in
+ * its project's when it names none. No workspace picked keeps every action.
+ */
+function inWorkspace<
+  T extends { workspaceId: string | null; project?: { workspaceId: string | null } | null },
+>(actions: T[], workspaceId: string | null | undefined): T[] {
+  if (!workspaceId) return actions;
+  return actions.filter((action) =>
+    action.workspaceId
+      ? action.workspaceId === workspaceId
+      : action.project?.workspaceId === workspaceId,
+  );
+}
+
 interface ActionsProps {
   viewName: string;
   defaultView?: 'list' | 'alignment' | 'kanban';
@@ -289,20 +304,20 @@ export function Actions({ viewName, defaultView = 'list', projectId, displayAlig
   // plate there. The project's own page lists all of its actions.
   const myPlateActions = useMemo(() => {
     if (!allActionsQuery.data) return undefined;
-    const onPlate = withoutPausedProjects(allActionsQuery.data);
-    if (!workspaceId) return onPlate;
-    return onPlate.filter((action) =>
-      action.workspaceId
-        ? action.workspaceId === workspaceId
-        : action.project?.workspaceId === workspaceId,
-    );
+    return inWorkspace(withoutPausedProjects(allActionsQuery.data), workspaceId);
   }, [allActionsQuery.data, workspaceId]);
+
+  // The workspace filter applies to the Notion-unassigned list too.
+  const notionUnassignedInWorkspace = useMemo(
+    () => inWorkspace(notionUnassignedTodayData, workspaceId),
+    [notionUnassignedTodayData, workspaceId],
+  );
 
   // Use filtered results if Notion unassigned filter is active, otherwise use normal query
   // All three queries return the same shape, so we can safely union them
   const actionsBeforeTagFilter = projectId
     ? projectActionsQuery.data
-    : (showNotionUnassigned ? notionUnassignedTodayData : myPlateActions);
+    : (showNotionUnassigned ? notionUnassignedInWorkspace : myPlateActions);
 
   // Apply tag filter if tags are selected
   const actions = useMemo(() => {

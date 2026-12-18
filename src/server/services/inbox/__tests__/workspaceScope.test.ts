@@ -62,12 +62,15 @@ describe("actionInWorkspaceWhere and scopeTo", () => {
 describe("notificationInWorkspaceWhere", () => {
   beforeEach(() => mockReset(db));
 
-  it("matches the metadata's workspaceId or a deeplink into the workspace", async () => {
+  it("matches the metadata's workspaceId or a deeplink into the workspace, its root included", async () => {
     db.workspace.findUnique.mockResolvedValue({ slug: "acme" } as never);
     expect(await notificationInWorkspaceWhere(db, WS)).toEqual({
       OR: [
         { metadata: { path: ["workspaceId"], equals: WS } },
+        { deeplink: "/w/acme" },
         { deeplink: { startsWith: "/w/acme/" } },
+        { deeplink: { startsWith: "/w/acme?" } },
+        { deeplink: { startsWith: "/w/acme#" } },
       ],
     });
   });

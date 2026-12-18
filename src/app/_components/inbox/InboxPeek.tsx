@@ -219,6 +219,7 @@ function TicketByRef({
     <TicketPeek
       ticketId={ticket.id}
       basePath={`/w/${workspaceSlug}/products/${productSlug}/tickets`}
+      showWorkspace
     />
   );
 }
@@ -241,6 +242,7 @@ function DecisionInWorkspace({
       workspaceSlug={workspaceSlug}
       decisionId={decisionId}
       onReviewed={onReviewed}
+      showWorkspace
     />
   );
 }

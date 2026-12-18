@@ -38,6 +38,7 @@ import {
   parseEvidence,
 } from "~/lib/decision-evidence";
 import { api } from "~/trpc/react";
+import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { useDocumentTitle } from "~/hooks/useDocumentTitle";
 import { agentDecisionAuthor } from "~/lib/decision-log";
 import { decisionRowText } from "~/lib/decision-groups";
@@ -76,6 +77,7 @@ export function DecisionDetail({
   preview,
   onReviewed,
   namesTab = false,
+  showWorkspace = false,
 }: {
   workspaceId: string;
   workspaceSlug: string;
@@ -89,7 +91,10 @@ export function DecisionDetail({
   onReviewed?: () => void;
   /** Name the browser tab after the decision — the full page only, not a peek. */
   namesTab?: boolean;
+  /** Name the workspace in the kicker row: the inbox spans workspaces and has no breadcrumb. */
+  showWorkspace?: boolean;
 }) {
+  const { workspace } = useWorkspace();
   const {
     data: decision,
     dataUpdatedAt: decisionFetchedAt,
@@ -199,6 +204,12 @@ export function DecisionDetail({
                   ? `logged by ${agentDecisionAuthor(decision) ?? "an agent"}`
                   : "manual"}
             </Badge>
+            {/* Same muted label as the inbox's action peek. */}
+            {showWorkspace && workspace?.name && (
+              <Text size="xs" className="min-w-0 truncate text-text-muted">
+                {workspace.name}
+              </Text>
+            )}
           </Group>
           {decision.canEdit ? (
             <DecisionHeadingFields
