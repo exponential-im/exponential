@@ -13,6 +13,7 @@ import {
   IconCode,
   IconFlag,
   IconFolder,
+  IconInbox,
   IconList,
   IconMicrophone,
   IconPaperclip,
@@ -632,6 +633,13 @@ export function DecisionsIndex({
   );
   // The server marks each row that is waiting on this person, by the same
   // rule the Inbox uses, so the filter needs no second list query.
+  // Drafts never reach this list (ADR-0070), so the reviewer is pointed at
+  // the Inbox, where they are confirmed or rejected.
+  const { data: draftsToReview } = api.inbox.draftDecisionsToReview.useQuery(
+    { workspaceId },
+    { enabled: !!workspaceId },
+  );
+  const draftCount = draftsToReview?.count ?? 0;
   const waitingOnMeIds = useMemo(
     () => new Set((decisions ?? []).filter((d) => d.waitingOnMe).map((d) => d.id)),
     [decisions],
@@ -896,6 +904,19 @@ export function DecisionsIndex({
               workspaceSlug={workspaceSlug}
               productId={defaultProductId ?? null}
             />
+          ) : null}
+
+          {draftCount > 0 ? (
+            <Link
+              href={`/inbox?tab=waiting&workspace=${encodeURIComponent(workspaceId)}`}
+              className="dec-drafts"
+            >
+              <IconInbox size={14} stroke={1.75} />
+              {draftCount === 1
+                ? "1 draft decision is waiting for your review"
+                : `${draftCount} draft decisions are waiting for your review`}
+              <span className="dec-drafts__go">Open Inbox</span>
+            </Link>
           ) : null}
 
           <div className="dec-bar">
