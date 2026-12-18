@@ -8,8 +8,6 @@ import {
   Group,
   Stack,
   Badge,
-  Button,
-  Textarea,
   ActionIcon,
   Avatar,
   Anchor,
@@ -37,7 +35,6 @@ import {
   IconNote,
   IconPencil,
   IconPercentage,
-  IconPlus,
   IconTargetArrow,
   IconTrash,
   IconUser,
@@ -50,6 +47,8 @@ import { notifications } from "@mantine/notifications";
 import { useWorkspace } from "~/providers/WorkspaceProvider";
 import { getAvatarColor, getInitial, getColorSeed, getTextColor } from "~/utils/avatarColors";
 import { Panel } from "~/app/_components/ui";
+import { CommentInput } from "~/app/_components/shared/CommentInput";
+import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
 
 interface PipelineStage {
   id: string;
@@ -215,7 +214,6 @@ export function DealDetailDrawer({
   pipelines,
 }: DealDetailDrawerProps) {
   const { workspace, workspaceId } = useWorkspace();
-  const [noteText, setNoteText] = useState("");
   const [isEditing, setIsEditing] = useState(false);
   const [editTitle, setEditTitle] = useState("");
   const [editValue, setEditValue] = useState<number | undefined>();
@@ -240,7 +238,6 @@ export function DealDetailDrawer({
 
   const addNoteMutation = api.pipeline.addNote.useMutation({
     onSuccess: () => {
-      setNoteText("");
       void utils.pipeline.getDeal.invalidate({ id: dealId! });
     },
   });
@@ -683,12 +680,9 @@ export function DealDetailDrawer({
                         </Text>
                       </div>
                       {activity.content && (
-                        <Text
-                          size="sm"
-                          className="text-text-secondary mt-1"
-                        >
-                          {activity.content}
-                        </Text>
+                        <div className="mt-1 text-sm text-text-secondary">
+                          <MarkdownRenderer content={activity.content} variant="compact" />
+                        </div>
                       )}
                     </div>
                   </div>
@@ -697,30 +691,14 @@ export function DealDetailDrawer({
             </div>
             {/* Add note */}
             <div className="border-t border-border-primary p-4">
-              <Textarea
-                placeholder="Write a note..."
-                value={noteText}
-                onChange={(e) => setNoteText(e.currentTarget.value)}
-                minRows={2}
+              <CommentInput
+                placeholder="Write a note…"
+                submitLabel="Add note"
+                isSubmitting={addNoteMutation.isPending}
+                onSubmit={async (content) => {
+                  await addNoteMutation.mutateAsync({ dealId: deal.id, content });
+                }}
               />
-              <Group justify="flex-end" mt="xs">
-                <Button
-                  size="xs"
-                  variant="light"
-                  leftSection={<IconPlus size={14} />}
-                  onClick={() => {
-                    if (!noteText.trim()) return;
-                    addNoteMutation.mutate({
-                      dealId: deal.id,
-                      content: noteText.trim(),
-                    });
-                  }}
-                  loading={addNoteMutation.isPending}
-                  disabled={!noteText.trim()}
-                >
-                  Add Note
-                </Button>
-              </Group>
             </div>
           </Panel>
 

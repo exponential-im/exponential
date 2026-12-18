@@ -1,8 +1,7 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
-import { ActionIcon, Button, Group } from "@mantine/core";
-import { IconSend } from "@tabler/icons-react";
+import { useState, useRef, useEffect, useCallback, type ReactNode } from "react";
+import { Button } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   useMentionAutocomplete,
@@ -28,6 +27,12 @@ interface CommentInputProps {
    * leaves the text for the caller to close the editor. Requires `onCancel`.
    */
   editing?: { initialContent: string; onCancel: () => void };
+  /** Label of the send button. Defaults to "Comment" ("Reply", "Add note"…). */
+  submitLabel?: string;
+  /** A row inside the frame above the toolbar (e.g. a Comment/Update switch). */
+  header?: ReactNode;
+  /** Receives the textarea, for callers that focus the composer from elsewhere. */
+  textareaRef?: (el: HTMLTextAreaElement | null) => void;
 }
 
 /**
@@ -36,6 +41,11 @@ interface CommentInputProps {
  * Markdown. Writing a new comment and editing an existing one in place
  * (`editing`) are this same component, so both get the same toolbar, preview
  * and mentions on every surface.
+ *
+ * It draws as the framed composer (MarkdownInput `actions`): the send button
+ * — or Save / Cancel when editing — sits in the frame's footer, bottom right,
+ * under the text it sends. Never build a comment or note box by hand; render
+ * this.
  */
 export function CommentInput({
   onSubmit,
@@ -45,6 +55,9 @@ export function CommentInput({
   actionId,
   autoFocus = false,
   editing,
+  submitLabel = "Comment",
+  header,
+  textareaRef: externalTextareaRef,
 }: CommentInputProps) {
   const hasMentions = mentionCandidates && mentionCandidates.length > 0;
   const isEditing = editing !== undefined;
@@ -195,20 +208,37 @@ export function CommentInput({
         previewContent={
           hasMentions ? expandMentions(content, mentionCandidates ?? []) : undefined
         }
-        textareaRef={(el) => (textareaRef.current = el)}
-        rightSection={
-          isEditing ? undefined : (
-            <ActionIcon
-              variant="filled"
+        textareaRef={(el) => {
+          textareaRef.current = el;
+          externalTextareaRef?.(el);
+        }}
+        header={header}
+        actions={
+          editing ? (
+            <>
+              <Button size="xs" variant="subtle" color="gray" onClick={editing.onCancel} disabled={busy}>
+                Cancel
+              </Button>
+              <Button
+                size="xs"
+                color="brand"
+                onClick={() => void handleSubmit()}
+                loading={busy}
+                disabled={!content.trim()}
+              >
+                Save
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="xs"
               color="brand"
-              size="lg"
               onClick={() => void handleSubmit()}
               loading={busy}
-              disabled={!content.trim() || busy}
-              aria-label="Send comment"
+              disabled={!content.trim()}
             >
-              <IconSend size={18} />
-            </ActionIcon>
+              {submitLabel}
+            </Button>
           )
         }
         overlay={
@@ -226,30 +256,13 @@ export function CommentInput({
         }
         hint={
           <>
-            Press Cmd+Enter to {isEditing ? "save | Esc to cancel" : "send"}
-            {hasMentions ? " | @ to mention" : ""}
-            {actionId ? " | Paste images" : ""}
-            {isUploading ? " | Uploading image..." : ""}
+            ⌘↵ to {isEditing ? "save · Esc to cancel" : "send"}
+            {hasMentions ? " · @ to mention" : ""}
+            {actionId ? " · Paste images" : ""}
+            {isUploading ? " · Uploading image…" : ""}
           </>
         }
       />
-      {editing ? (
-        <Group gap="xs" mt="xs">
-          <Button
-            size="xs"
-            variant="filled"
-            color="brand"
-            onClick={() => void handleSubmit()}
-            loading={busy}
-            disabled={!content.trim()}
-          >
-            Save
-          </Button>
-          <Button size="xs" variant="subtle" onClick={editing.onCancel} disabled={busy}>
-            Cancel
-          </Button>
-        </Group>
-      ) : null}
     </div>
   );
 }

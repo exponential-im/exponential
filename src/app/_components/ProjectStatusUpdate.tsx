@@ -116,44 +116,50 @@ export function ProjectStatusUpdate({ projectId }: { projectId: string }) {
             }
           }}
         >
-          <div className={styles.healthPicker} role="radiogroup" aria-label="Health">
-            {HEALTH_OPTIONS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={health === option.value}
-                data-health={option.value}
-                className={styles.healthOption}
-                onClick={() => setHealth(option.value)}
-              >
-                <span className={styles.healthDot} aria-hidden />
-                {option.label}
-              </button>
-            ))}
-          </div>
           <MarkdownInput
             value={content}
             onChange={(value) => setContent(value)}
             placeholder="Where does this project stand, and what is it waiting on?"
             minRows={3}
             autoFocus
+            header={
+              <div className={styles.healthPicker} role="radiogroup" aria-label="Health">
+                {HEALTH_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={health === option.value}
+                    data-health={option.value}
+                    className={styles.healthOption}
+                    onClick={() => setHealth(option.value)}
+                  >
+                    <span className={styles.healthDot} aria-hidden />
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            }
+            hint={
+              <>
+                <kbd className={styles.kbd}>⌘</kbd> <kbd className={styles.kbd}>↵</kbd> to post ·{" "}
+                <kbd className={styles.kbd}>Esc</kbd> to cancel
+              </>
+            }
+            actions={
+              <>
+                <Button size="xs" variant="subtle" color="gray" onClick={() => setIsComposing(false)}>
+                  Cancel
+                </Button>
+                <Button size="xs" color="brand" loading={addUpdate.isPending} disabled={!canSubmit} onClick={submit}>
+                  Post update
+                </Button>
+              </>
+            }
           />
           {addUpdate.error && (
             <div className={styles.statusUpdateStale}>{addUpdate.error.message}</div>
           )}
-          <div className={styles.composerFooter}>
-            <span className={styles.composerHint}>
-              <kbd className={styles.kbd}>⌘</kbd> <kbd className={styles.kbd}>↵</kbd> to post ·{" "}
-              <kbd className={styles.kbd}>Esc</kbd> to cancel
-            </span>
-            <Button size="xs" variant="subtle" color="gray" onClick={() => setIsComposing(false)}>
-              Cancel
-            </Button>
-            <Button size="xs" loading={addUpdate.isPending} disabled={!canSubmit} onClick={submit}>
-              Post update
-            </Button>
-          </div>
         </div>
       ) : (
         <>

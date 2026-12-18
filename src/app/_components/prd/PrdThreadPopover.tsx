@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ActionIcon, Button, Menu, Paper, Textarea } from "@mantine/core";
+import { ActionIcon, Menu, Paper } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconCheck,
@@ -21,7 +21,6 @@ import {
 } from "~/utils/avatarColors";
 import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
 import { CommentInput } from "~/app/_components/shared/CommentInput";
-import { collapseMentions, expandMentions } from "~/lib/content/mentionText";
 import type { FeatureCommentRow } from "~/app/_components/prd/PrdCommentsPanel";
 import type { ThreadStatus } from "~/lib/prd/thread-reconciliation";
 import type { MentionCandidate } from "~/hooks/useMentionAutocomplete";
@@ -86,8 +85,6 @@ export function PrdThreadPopover({
 }: PrdThreadPopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editValue, setEditValue] = useState("");
-  const [savingEdit, setSavingEdit] = useState(false);
 
   // Close on outside click / Escape. Ignore clicks inside the card or inside a
   // portalled Mantine menu (role="menu"), which live outside the card's DOM.
@@ -121,25 +118,12 @@ export function PrdThreadPopover({
     notifications.show({ message, color: "gray" });
   };
 
-  const startEdit = (c: FeatureCommentRow) => {
-    setEditingId(c.id);
-    setEditValue(
-      mentionCandidates ? collapseMentions(c.body, mentionCandidates) : c.body,
-    );
-  };
-
-  const saveEdit = async () => {
-    if (!editingId || !editValue.trim()) return;
-    setSavingEdit(true);
-    try {
-      const body = mentionCandidates
-        ? expandMentions(editValue.trim(), mentionCandidates)
-        : editValue.trim();
-      await onEdit(editingId, body);
-      setEditingId(null);
-    } finally {
-      setSavingEdit(false);
-    }
+  // CommentInput's editing mode shows stored mentions as @Name and writes
+  // them back as markup, so the body it hands over is ready to store.
+  const saveEdit = async (body: string) => {
+    if (!editingId) return;
+    await onEdit(editingId, body);
+    setEditingId(null);
   };
 
   return (
@@ -209,7 +193,7 @@ export function PrdThreadPopover({
                     {isOwn && (
                       <Menu.Item
                         leftSection={<IconPencil size={14} />}
-                        onClick={() => startEdit(c)}
+                        onClick={() => setEditingId(c.id)}
                       >
                         Edit
                       </Menu.Item>
@@ -266,32 +250,12 @@ export function PrdThreadPopover({
 
             <div className="mt-1 pl-8">
               {editingId === c.id ? (
-                <div>
-                  <Textarea
-                    value={editValue}
-                    onChange={(e) => setEditValue(e.currentTarget.value)}
-                    autosize
-                    minRows={2}
-                    size="sm"
-                  />
-                  <div className="mt-1 flex justify-end gap-2">
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      color="gray"
-                      onClick={() => setEditingId(null)}
-                    >
-                      Cancel
-                    </Button>
-                    <Button
-                      size="compact-xs"
-                      onClick={() => void saveEdit()}
-                      loading={savingEdit}
-                    >
-                      Save
-                    </Button>
-                  </div>
-                </div>
+                <CommentInput
+                  autoFocus
+                  editing={{ initialContent: c.body, onCancel: () => setEditingId(null) }}
+                  mentionCandidates={mentionCandidates}
+                  onSubmit={saveEdit}
+                />
               ) : (
                 <MarkdownRenderer
                   content={c.body}

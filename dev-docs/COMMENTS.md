@@ -14,7 +14,7 @@ Tickets, Features, Scopes, Insights, Actions, Goals, Pages and Decisions all tak
 | `ActivityTimeline` | `src/app/_components/shared/ActivityTimeline.tsx` | Feed plus composer, without the header. Use it only when a surface draws its own header. |
 | `ActivityFeed` | `src/app/_components/shared/ActivityFeed.tsx` | The list: comment cards, update threads, audit-event rows. |
 | `CommentThread` | `src/app/_components/shared/CommentThread.tsx` | One comment card: avatar, time, "(edited)", edit and delete for the author. |
-| `CommentInput` | `src/app/_components/shared/CommentInput.tsx` | **The** comment editor: Markdown toolbar, Write / Preview, @mention, image paste. Used to write a new comment and, with `editing`, to edit one in place. |
+| `CommentInput` | `src/app/_components/shared/CommentInput.tsx` | **The** comment editor: Markdown toolbar, Write / Preview, @mention, image paste. Used to write a new comment and, with `editing`, to edit one in place. `submitLabel` names the send button ("Reply", "Add note"); `header` puts a row (a mode switch) inside the frame. |
 | `InlineCommentComposer` | `src/app/_components/shared/InlineCommentComposer.tsx` | The quiet one-line "Add a comment…" row that opens into `CommentInput`. |
 | `UseActivityReturn` | `src/app/_components/shared/activityTypes.ts` | The contract between an entity's hook and the section. |
 
@@ -41,6 +41,7 @@ Tickets, Features, Scopes, Insights, Actions, Goals, Pages and Decisions all tak
 
 - Comment bodies are Markdown. Mentions are stored as `@[Name](userId)` and shown as `@Name` while writing.
 - Editing in place uses `CommentInput`. Never a bare `<Textarea>`.
+- Every box that posts into a feed (a comment, a reply, a note, a status update) is one framed composer: toolbar on top, text in the middle, and a footer with the hint on the left and the buttons at the bottom right, inside the frame. `CommentInput` draws it; an update box that is not a comment draws it with `MarkdownInput`'s `actions` (and `header`) props. Never put the send button on the toolbar row, and never build a note or comment box from a `Textarea` and a button.
 - A comment never changes what the entity says. It needs no record-integrity rule (ADR-0071).
 
 ## Known gaps

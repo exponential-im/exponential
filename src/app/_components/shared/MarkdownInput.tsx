@@ -9,6 +9,7 @@ import {
   IconLink,
 } from "@tabler/icons-react";
 import { MarkdownRenderer } from "~/app/_components/shared/MarkdownRenderer";
+import { Panel } from "~/app/_components/ui";
 import { handleLinkPaste } from "~/lib/content/pasteLink";
 
 interface MarkdownInputProps {
@@ -34,8 +35,19 @@ interface MarkdownInputProps {
   onPaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
   /** Hint / helper row under the editor (e.g. "Cmd+Enter to send"). */
   hint?: ReactNode;
-  /** Slot rendered on the toolbar's right (e.g. a send button). */
+  /** Slot rendered on the toolbar's right (e.g. a cancel icon). */
   rightSection?: ReactNode;
+  /**
+   * The composer's buttons (Comment, Save, Cancel, Post update). Setting it
+   * draws the input as one framed composer: toolbar on top, text in the
+   * middle, and a footer with the `hint` on the left and these buttons at the
+   * bottom right, inside the frame. Every box that posts into a feed
+   * (comments, replies, notes, status updates) uses this mode, so they all
+   * look and behave the same.
+   */
+  actions?: ReactNode;
+  /** In composer mode, a row drawn inside the frame above the toolbar (e.g. a status picker). */
+  header?: ReactNode;
   /** Overlay rendered inside the editor's relative container (mention dropdown). */
   overlay?: ReactNode;
   /** Visual style of the textarea. */
@@ -51,6 +63,10 @@ type ToolbarAction = "bold" | "italic" | "list" | "link";
  * formatting toolbar and a Write|Preview toggle. Always emits Markdown — never
  * HTML. Preview renders through the canonical MarkdownRenderer (compact), so
  * what you preview is exactly what the feed will show.
+ *
+ * Two looks: a field (toolbar, then a bordered textarea) for forms and
+ * in-place editors, and a framed composer (`actions` set) for anything that
+ * posts into a feed — one box with the buttons in its footer, bottom right.
  *
  * Controlled: the parent owns `value`. Mentions and image paste are layered on
  * by the parent via onChange/onKeyDown/onPaste (see CommentInput). Pasting a
@@ -71,9 +87,12 @@ export function MarkdownInput({
   autoFocus = false,
   hint,
   rightSection,
+  actions,
+  header,
   overlay,
   variant = "default",
 }: MarkdownInputProps) {
+  const framed = actions !== undefined;
   const [tab, setTab] = useState<"write" | "preview">("write");
   const elRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -149,74 +168,110 @@ export function MarkdownInput({
     </Tooltip>
   );
 
+  const toolbar = (
+    <div className={framed ? "flex items-center gap-1 px-2 pt-2" : "mb-2 flex items-center gap-1"}>
+      <SegmentedControl
+        size="xs"
+        value={tab}
+        onChange={(v) => setTab(v as "write" | "preview")}
+        data={[
+          { label: "Write", value: "write" },
+          { label: "Preview", value: "preview" },
+        ]}
+      />
+      {tab === "write" && (
+        <div className="flex items-center gap-0.5">
+          {toolbarButton("bold", "Bold", IconBold)}
+          {toolbarButton("italic", "Italic", IconItalic)}
+          {toolbarButton("list", "Bullet list", IconList)}
+          {toolbarButton("link", "Link", IconLink)}
+        </div>
+      )}
+      {rightSection && <div className="ml-auto">{rightSection}</div>}
+    </div>
+  );
+
+  // In composer mode the frame draws the box, so the textarea is unstyled.
+  const unstyled = framed || variant === "unstyled";
+  const editor = (
+    <div className={framed ? "relative px-3 py-2" : "relative"}>
+      <Textarea
+        ref={setRef}
+        value={value}
+        onChange={(e) =>
+          onChange(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)
+        }
+        onKeyDown={onKeyDown}
+        onPaste={(e) => {
+          onPaste?.(e);
+          handleLinkPaste(e, onChange);
+        }}
+        placeholder={placeholder}
+        minRows={minRows}
+        maxRows={maxRows}
+        autosize
+        autoFocus={autoFocus}
+        variant={unstyled ? "unstyled" : "default"}
+        disabled={disabled}
+        styles={
+          unstyled
+            ? // The frame (or the host) shows focus; no second ring inside it.
+              { input: { color: "var(--color-text-primary)", padding: 0, border: "none" } }
+            : {
+                input: {
+                  backgroundColor: "var(--color-surface-secondary)",
+                  borderColor: "var(--color-border-primary)",
+                  color: "var(--color-text-primary)",
+                },
+              }
+        }
+      />
+      {overlay}
+    </div>
+  );
+
+  const previewBody = value.trim() ? (
+    <MarkdownRenderer
+      content={previewContent ?? value}
+      variant="compact"
+      mentionNames={mentionNames}
+    />
+  ) : (
+    <p className="text-sm text-text-muted">Nothing to preview yet.</p>
+  );
+
+  if (framed) {
+    return (
+      <Panel
+        padding="none"
+        radius="md"
+        className="transition-colors focus-within:border-border-focus"
+        data-testid="markdown-composer"
+      >
+        {header && <div className="px-3 pt-3">{header}</div>}
+        {toolbar}
+        {tab === "write" ? (
+          editor
+        ) : (
+          <div className="min-h-[4rem] px-3 py-2">{previewBody}</div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 border-t border-border-primary px-3 py-2">
+          <div className="min-w-0 flex-1 text-xs text-text-muted">{hint}</div>
+          <div className="ml-auto flex items-center gap-2">{actions}</div>
+        </div>
+      </Panel>
+    );
+  }
+
   return (
     <div>
-      <div className="mb-2 flex items-center gap-1">
-        <SegmentedControl
-          size="xs"
-          value={tab}
-          onChange={(v) => setTab(v as "write" | "preview")}
-          data={[
-            { label: "Write", value: "write" },
-            { label: "Preview", value: "preview" },
-          ]}
-        />
-        {tab === "write" && (
-          <div className="flex items-center gap-0.5">
-            {toolbarButton("bold", "Bold", IconBold)}
-            {toolbarButton("italic", "Italic", IconItalic)}
-            {toolbarButton("list", "Bullet list", IconList)}
-            {toolbarButton("link", "Link", IconLink)}
-          </div>
-        )}
-        {rightSection && <div className="ml-auto">{rightSection}</div>}
-      </div>
+      {toolbar}
 
       {tab === "write" ? (
-        <div className="relative">
-          <Textarea
-            ref={setRef}
-            value={value}
-            onChange={(e) =>
-              onChange(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)
-            }
-            onKeyDown={onKeyDown}
-            onPaste={(e) => {
-              onPaste?.(e);
-              handleLinkPaste(e, onChange);
-            }}
-            placeholder={placeholder}
-            minRows={minRows}
-            maxRows={maxRows}
-            autosize
-            autoFocus={autoFocus}
-            variant={variant === "unstyled" ? "unstyled" : "default"}
-            disabled={disabled}
-            styles={
-              variant === "unstyled"
-                ? { input: { color: "var(--color-text-primary)", padding: 0 } }
-                : {
-                    input: {
-                      backgroundColor: "var(--color-surface-secondary)",
-                      borderColor: "var(--color-border-primary)",
-                      color: "var(--color-text-primary)",
-                    },
-                  }
-            }
-          />
-          {overlay}
-        </div>
+        editor
       ) : (
         <div className="min-h-[4rem] rounded-md border border-border-primary bg-surface-secondary px-3 py-2">
-          {value.trim() ? (
-            <MarkdownRenderer
-              content={previewContent ?? value}
-              variant="compact"
-              mentionNames={mentionNames}
-            />
-          ) : (
-            <p className="text-sm text-text-muted">Nothing to preview yet.</p>
-          )}
+          {previewBody}
         </div>
       )}
 
