@@ -334,7 +334,10 @@ export function ActionDetailContent({
             live, ADR-0067), a copyable id and, in the peek, where the action
             lives. The status pill is the same menu as the ticket peek's
             type pill, so it changes in place. */}
-        <Group gap="xs" mb="md" wrap="nowrap" className="min-w-0">
+        {/* Wraps: a full cuid in monospace is ~180px, so in a narrow drawer
+            the workspace/project context moves to its own line instead of
+            truncating to nothing or overflowing. */}
+        <Group gap="xs" mb="md" className="min-w-0" style={{ rowGap: 4 }}>
           {action.activeRun ? (
             <Group gap={6} data-testid="action-running-ring" wrap="nowrap">
               <Loader size={14} />
