@@ -36,9 +36,10 @@ Use this for meetings Fireflies did not record: pasted notes, a transcript from 
 
 ![A meeting page: summary, actions, participants and links](/doc-assets/meeting-detail.png)
 
-A meeting page has four tabs and a side rail.
+A meeting page has five tabs and a side rail.
 
 - **Summary** — the AI summary (**Copy**, **Edit**, **Regenerate**), then two blocks: **Actions**, which lists the meeting's actions, and **Product features**, where **Ideate Features** proposes features for a product.
+- **Notes** — the notes people wrote for the meeting, in Markdown. People who can edit the meeting can add or edit them here.
 - **Transcript** — the full, speaker-attributed transcript with search; **Export transcript** in the rail downloads it.
 - **Outputs** — the actions, decisions and open questions from this meeting. **Extract outputs** in the rail asks Zoe to draft them from the notes and the transcript; you confirm or reject the drafts here, under **To review**. A decision reaches the Decision Log only when a person confirms it.
 - **Screenshots** — images attached to the meeting.

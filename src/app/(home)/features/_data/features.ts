@@ -716,7 +716,7 @@ export const features: FeatureData[] = [
       {
         heading: "Every meeting in one place",
         body: [
-          "Meetings come in from Fireflies through a webhook, from recordings made with the Chrome extension, from a transcript or notes you paste in, or from an agent through the MCP server's create_meeting and append_meeting_notes tools. Each meeting page has a Summary, a speaker-attributed Transcript you can search and export, Decisions and Screenshots, and shows participants with their talk time.",
+          "Meetings come in from Fireflies through a webhook, from recordings made with the Chrome extension, from a transcript or notes you paste in, or from an agent through the MCP server's create_meeting and append_meeting_notes tools. Each meeting page has a Summary, Notes, a speaker-attributed Transcript you can search and export, Outputs and Screenshots, and shows participants with their talk time.",
           "Link a meeting to a project, a recurring ceremony or product features. The list has tabs for All, Mine, 1:1s, Internal and Archive, and summaries are written automatically.",
         ],
       },
